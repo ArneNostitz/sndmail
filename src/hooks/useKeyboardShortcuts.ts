@@ -3,14 +3,14 @@ import { useUIStore } from "@/stores/uiStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { useAccountStore } from "@/stores/accountStore";
+import { reportError } from "@/stores/toastStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { navigateToLabel, navigateToThread, navigateBack, getActiveLabel, getSelectedThreadId } from "@/router/navigate";
 import { archiveThread, trashThread, permanentDeleteThread, starThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
 import { confirmDelete } from "@/utils/confirmDelete";
-import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
+import { pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
 import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
-import { getGmailClient } from "@/services/gmail/tokenManager";
 import { getMessagesForThread } from "@/services/db/messages";
 import { parseUnsubscribeUrl } from "@/components/email/MessageItem";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -400,15 +400,9 @@ async function executeAction(actionId: string): Promise<void> {
         await runBulkAction(
           targets,
           async ({ accountId, threadId }) => {
-            if (isTrashView) {
-              await permanentDeleteThread(accountId, threadId, []);
-              await deleteThreadFromDb(accountId, threadId);
-            } else if (isDraftsView) {
-              const client = await getGmailClient(accountId);
-              await deleteDraftsForThread(client, accountId, threadId);
-            } else {
-              await trashThread(accountId, threadId, []);
-            }
+            if (isTrashView) return permanentDeleteThread(accountId, threadId, []);
+            if (isDraftsView) return deleteDraftsForThread(accountId, threadId);
+            return trashThread(accountId, threadId, []);
           },
           { removes: true },
         );
@@ -416,14 +410,12 @@ async function executeAction(actionId: string): Promise<void> {
         if (isTrashView && !(await confirmDelete(1, true))) break;
         if (isTrashView) {
           await permanentDeleteThread(activeAccountId, selectedId, []);
-          await deleteThreadFromDb(activeAccountId, selectedId);
         } else if (isDraftsView) {
           try {
-            const client = await getGmailClient(activeAccountId);
-            await deleteDraftsForThread(client, activeAccountId, selectedId);
+            await deleteDraftsForThread(activeAccountId, selectedId);
             useThreadStore.getState().removeThread(selectedId);
           } catch (err) {
-            console.error("Draft delete failed:", err);
+            reportError("Could not delete the draft", err);
           }
         } else {
           await trashThread(activeAccountId, selectedId, []);

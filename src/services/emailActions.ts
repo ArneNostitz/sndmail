@@ -784,6 +784,25 @@ export function moveThread(
   });
 }
 
+/**
+ * On IMAP a label is a folder, so applying one is a move. The provider turns
+ * the label id into the folder path; the local labels are updated here because
+ * a move writes none. The server ignores those two calls.
+ */
+export async function moveImapThread(
+  accountId: string,
+  threadId: string,
+  messageIds: string[],
+  labelId: string,
+  fromLabelId = "INBOX",
+): Promise<ActionResult> {
+  const moved = await moveThread(accountId, threadId, messageIds, labelId);
+  if (!moved.success) return moved;
+  await addThreadLabel(accountId, threadId, labelId);
+  if (labelId !== fromLabelId) await removeThreadLabel(accountId, threadId, fromLabelId);
+  return moved;
+}
+
 export function addThreadLabel(
   accountId: string,
   threadId: string,

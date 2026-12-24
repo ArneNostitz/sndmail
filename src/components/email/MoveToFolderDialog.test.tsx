@@ -44,7 +44,7 @@ vi.mock("@/services/emailActions", () => ({
   spamThread: vi.fn(() => Promise.resolve({ success: true })),
   addThreadLabel: vi.fn(() => Promise.resolve({ success: true })),
   removeThreadLabel: vi.fn(() => Promise.resolve({ success: true })),
-  moveThread: vi.fn(() => Promise.resolve({ success: true })),
+  moveImapThread: vi.fn(() => Promise.resolve({ success: true })),
 }));
 
 vi.mock("@/hooks/useRouteNavigation", () => ({
@@ -63,7 +63,7 @@ vi.mock("react-transition-group", () => ({
   },
 }));
 
-import { archiveThread, trashThread, spamThread, addThreadLabel, removeThreadLabel, moveThread } from "@/services/emailActions";
+import { archiveThread, trashThread, spamThread, addThreadLabel, removeThreadLabel, moveImapThread } from "@/services/emailActions";
 
 const defaultProps = {
   isOpen: true,
@@ -164,17 +164,16 @@ describe("MoveToFolderDialog", () => {
     expect(addThreadLabel).toHaveBeenCalledWith("acc-1", "thread-1", "INBOX");
   });
 
-  it("moves on IMAP and records the new folder locally", async () => {
+  it("moves on IMAP instead of labelling", async () => {
     mockProvider.current = "imap";
     render(<MoveToFolderDialog {...defaultProps} />);
 
     fireEvent.click(screen.getByText("Work"));
 
     await vi.waitFor(() => {
-      expect(removeThreadLabel).toHaveBeenCalledWith("acc-1", "thread-1", "INBOX");
+      expect(moveImapThread).toHaveBeenCalledWith("acc-1", "thread-1", [], "label-1");
     });
-    expect(moveThread).toHaveBeenCalledWith("acc-1", "thread-1", [], "label-1");
-    expect(addThreadLabel).toHaveBeenCalledWith("acc-1", "thread-1", "label-1");
+    expect(addThreadLabel).not.toHaveBeenCalled();
   });
 
   it("closes on Escape key", () => {

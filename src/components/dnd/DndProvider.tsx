@@ -10,7 +10,16 @@ import {
 } from "@dnd-kit/core";
 import { useThreadStore } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
-import { addThreadLabel, removeThreadLabel } from "@/services/emailActions";
+import { reportError } from "@/stores/toastStore";
+import {
+  addThreadLabel,
+  removeThreadLabel,
+  moveImapThread,
+  spamThread,
+  starThread,
+  trashThread,
+  type ActionResult,
+} from "@/services/emailActions";
 
 // Map sidebar IDs to Gmail label IDs (same as EmailList)
 const LABEL_MAP: Record<string, string> = {
@@ -43,6 +52,9 @@ export function resolveLabelChange(
   // No-op if same label
   if (targetGmailId === sourceGmailId) return null;
 
+  // Snoozing needs a time, which a drop cannot give
+  if (targetGmailId === "SNOOZED") return null;
+
   // Dragging to trash: add TRASH, remove source (if specific)
   if (targetGmailId === "TRASH") {
     const removeLabelIds = sourceGmailId && sourceGmailId !== "" ? [sourceGmailId] : [];
@@ -58,6 +70,20 @@ export function resolveLabelChange(
   // Normal case: add target, remove source
   if (!targetGmailId) return null;
   return { addLabelIds: [targetGmailId], removeLabelIds: [sourceGmailId] };
+}
+
+/** IMAP has folders instead of labels, so a drop is a move or a flag. */
+function dropOnImap(accountId: string, threadId: string, labelId: string): Promise<ActionResult> {
+  switch (labelId) {
+    case "TRASH":
+      return trashThread(accountId, threadId, []);
+    case "SPAM":
+      return spamThread(accountId, threadId, [], true);
+    case "STARRED":
+      return starThread(accountId, threadId, [], true);
+    default:
+      return moveImapThread(accountId, threadId, [], labelId);
+  }
 }
 
 interface DndProviderProps {
@@ -92,20 +118,42 @@ export function DndProvider({ children }: DndProviderProps) {
     const change = resolveLabelChange(targetLabel, dragData.sourceLabel);
     if (!change) return;
 
+    // Refusals are reported by the actions themselves; those rows stay
+    const moved: string[] = [];
     try {
+      const { threadMap } = useThreadStore.getState();
+      const { accounts } = useAccountStore.getState();
       for (const threadId of dragData.threadIds) {
-        for (const labelId of change.addLabelIds) {
-          await addThreadLabel(activeAccountId, threadId, labelId);
+        const accountId = threadMap.get(threadId)?.accountId ?? activeAccountId;
+        const results: ActionResult[] = [];
+        if (accounts.find((a) => a.id === accountId)?.provider === "imap") {
+          for (const labelId of change.addLabelIds) {
+            results.push(await dropOnImap(accountId, threadId, labelId));
+          }
+          if (change.addLabelIds.includes("STARRED")) continue;
+          if (results.every((r) => r.success)) {
+            // Local only: the old folder no longer holds it
+            for (const labelId of change.removeLabelIds.filter((id) => id !== "STARRED")) {
+              await removeThreadLabel(accountId, threadId, labelId);
+            }
+          }
+        } else {
+          for (const labelId of change.addLabelIds) {
+            results.push(await addThreadLabel(accountId, threadId, labelId));
+          }
+          // Not added means not moved: keep it where it is
+          if (results.every((r) => r.success)) {
+            for (const labelId of change.removeLabelIds) {
+              results.push(await removeThreadLabel(accountId, threadId, labelId));
+            }
+          }
         }
-        for (const labelId of change.removeLabelIds) {
-          await removeThreadLabel(activeAccountId, threadId, labelId);
-        }
+        if (results.every((r) => r.success)) moved.push(threadId);
       }
-      // Remove from current view
-      removeThreads(dragData.threadIds);
     } catch (err) {
-      console.error("Failed to move threads:", err);
+      reportError("Could not move the conversation", err);
     }
+    removeThreads(moved);
   };
 
   return (

@@ -6,10 +6,9 @@ import {
   removeThreadLabel,
   markThreadRead,
   starThread,
-  moveThread,
+  moveImapThread,
   archiveThread,
   trashThread,
-  type ActionResult,
 } from "../emailActions";
 import { getAccount } from "../db/accounts";
 import { reportError } from "@/stores/toastStore";
@@ -102,25 +101,18 @@ async function applyImapFilterResult(
   messageIds: string[],
   result: FilterResult,
 ): Promise<void> {
-  const run = async (action: Promise<ActionResult>) => {
-    const outcome = await action;
-    if (!outcome.success) throw new Error(outcome.error);
-  };
-
+  // A refusal is reported by the action itself
   // Flags first: a move gives the message a new UID
-  if (result.markRead) await run(markThreadRead(accountId, threadId, messageIds, true));
-  if (result.star) await run(starThread(accountId, threadId, messageIds, true));
+  if (result.markRead) await markThreadRead(accountId, threadId, messageIds, true);
+  if (result.star) await starThread(accountId, threadId, messageIds, true);
 
   const folderLabel = result.addLabelIds.find((id) => id !== "TRASH" && id !== "STARRED");
   if (result.addLabelIds.includes("TRASH")) {
-    await run(trashThread(accountId, threadId, messageIds));
+    await trashThread(accountId, threadId, messageIds);
   } else if (folderLabel) {
-    await run(moveThread(accountId, threadId, messageIds, folderLabel));
-    // A move writes nothing locally, so record where the thread went
-    await run(addThreadLabel(accountId, threadId, folderLabel));
-    await run(removeThreadLabel(accountId, threadId, "INBOX"));
+    await moveImapThread(accountId, threadId, messageIds, folderLabel);
   } else if (result.removeLabelIds.includes("INBOX")) {
-    await run(archiveThread(accountId, threadId, messageIds));
+    await archiveThread(accountId, threadId, messageIds);
   }
 }
 

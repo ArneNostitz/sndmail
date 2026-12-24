@@ -819,7 +819,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Snooze",
         summary: "Temporarily hide a thread, resurface it later.",
         description:
-          "Snooze removes a thread from your inbox and brings it back at a date and time you choose. This lets you defer emails you can't handle right now without losing track of them. When the snooze time arrives, the thread reappears in your inbox as if it just arrived. Snoozed threads are visible in the Snoozed folder in the sidebar. Technically, snoozing removes the INBOX label and adds a SNOOZED label.",
+          "Snooze removes a thread from your inbox and brings it back at a date and time you choose. This lets you defer emails you can't handle right now without losing track of them. When the snooze time arrives, the thread reappears in your inbox as if it just arrived. Snoozed threads are visible in the Snoozed folder in the sidebar. A Gmail thread is also archived in Gmail until then, so it leaves the inbox on your other devices. Threads in IMAP accounts are snoozed on this computer only.",
         tips: [
           { text: "Click the snooze icon in the thread action bar." },
           { text: "Choose from presets (later today, tomorrow, next week) or pick a custom time." },

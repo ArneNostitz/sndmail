@@ -50,10 +50,8 @@ let draining = false;
 const MAX_ATTEMPTS = 3;
 const attempts = new Map<string, number>();
 
-async function archive(accountId: string, threadId: string): Promise<void> {
-  const result = await archiveThread(accountId, threadId, []);
-  if (!result.success) reportError("Could not auto-archive", result.error);
-}
+/** Muted threads the server refused to archive; asking every drain would not help. */
+const refusedMuted = new Set<string>();
 
 /**
  * Auto-archive and delivery schedules, for one newly arrived message.
@@ -67,7 +65,8 @@ async function archiveOrHold(row: QueuedMessage, threadId: string, category: str
   let changed = false;
   const autoArchive = (await getSetting("auto_archive_categories"))?.split(",").map((s) => s.trim()) ?? [];
   if (autoArchive.includes(category)) {
-    await archive(row.account_id, threadId);
+    // A refusal is reported by archiveThread itself
+    await archiveThread(row.account_id, threadId, []);
     changed = true;
   }
   const rule = await getBundleRule(row.account_id, category);
@@ -90,8 +89,15 @@ async function archiveMutedThreads(): Promise<boolean> {
     JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id AND tl.label_id = 'INBOX'
     WHERE t.is_muted = 1
   `);
-  for (const thread of muted) await archive(thread.account_id, thread.id);
-  return muted.length > 0;
+  let changed = false;
+  for (const thread of muted) {
+    const key = `${thread.account_id}/${thread.id}`;
+    if (refusedMuted.has(key)) continue;
+    const result = await archiveThread(thread.account_id, thread.id, []);
+    if (result.success) changed = true;
+    else refusedMuted.add(key);
+  }
+  return changed;
 }
 
 /** Finish UI-owned rules for worker-delivered mail when the main app is open. */

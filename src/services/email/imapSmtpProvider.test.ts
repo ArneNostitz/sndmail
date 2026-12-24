@@ -1,3 +1,4 @@
+import { buildRawEmail } from "@/utils/emailBuilder";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ImapSmtpProvider } from "./imapSmtpProvider";
 
@@ -71,7 +72,6 @@ import {
   smtpTestConnection,
 } from "../imap/tauriCommands";
 import { findSpecialFolder, resolveFolderPath } from "../imap/messageHelper";
-import { reportError } from "@/stores/toastStore";
 import { upsertMessage } from "../db/messages";
 import { upsertThread, setThreadLabels, getThreadLabelIds } from "../db/threads";
 
@@ -287,9 +287,7 @@ describe("ImapSmtpProvider", () => {
 
       await expect(
         provider.archive("thread-1", ["imap-acc-1-INBOX-100"]),
-      ).rejects.toBeDefined();
-
-      expect(reportError).toHaveBeenCalledWith("Could not archive", expect.stringContaining("Archive"));
+      ).rejects.toThrow("No Archive folder was found");
     });
   });
 
@@ -506,6 +504,31 @@ describe("ImapSmtpProvider", () => {
         "(\\Seen)",
       );
       expect(result.id).toMatch(/^imap-sent-/);
+    });
+
+    it("stores readable text of a mail built by the composer", async () => {
+      vi.mocked(smtpSendEmail).mockResolvedValue({ success: true, message: "OK" });
+      vi.mocked(findSpecialFolder).mockResolvedValue("Sent");
+      vi.mocked(imapAppendMessage).mockResolvedValue(undefined);
+
+      await provider.sendMessage(buildRawEmail({
+        from: "user@example.com",
+        fromName: "Jörg",
+        to: Array.from({ length: 6 }, (_, i) => `recipient-${i}@example.com`),
+        subject: "Grüße",
+        htmlBody: "<p>Schöne Grüße = gut</p>",
+      }));
+
+      expect(upsertMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fromName: "Jörg",
+          fromAddress: "user@example.com",
+          toAddresses: Array.from({ length: 6 }, (_, i) => `recipient-${i}@example.com`).join(", "),
+          subject: "Grüße",
+          snippet: "Schöne Grüße = gut",
+          bodyHtml: "<p>Schöne Grüße = gut</p>",
+        }),
+      );
     });
 
     it("adds SENT label to existing thread when replying", async () => {

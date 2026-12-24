@@ -15,7 +15,7 @@ vi.mock("../emailActions", () => {
     removeThreadLabel: ok(),
     markThreadRead: ok(),
     starThread: ok(),
-    moveThread: ok(),
+    moveImapThread: ok(),
     archiveThread: ok(),
     trashThread: ok(),
   };
@@ -41,10 +41,10 @@ describe("applyFiltersToMessages", () => {
   it("moves once to the label's folder when a rule labels and archives", async () => {
     await run("imap", { applyLabel: "folder-Projects", archive: true, markRead: true });
 
-    expect(actions.moveThread).toHaveBeenCalledWith("acc-1", "thread-1", ["msg-1"], "folder-Projects");
+    expect(actions.moveImapThread).toHaveBeenCalledWith("acc-1", "thread-1", ["msg-1"], "folder-Projects");
     expect(actions.archiveThread).not.toHaveBeenCalled();
     expect(vi.mocked(actions.markThreadRead).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(actions.moveThread).mock.invocationCallOrder[0]!,
+      vi.mocked(actions.moveImapThread).mock.invocationCallOrder[0]!,
     );
   });
 
@@ -52,7 +52,7 @@ describe("applyFiltersToMessages", () => {
     await run("imap", { applyLabel: "folder-Projects", archive: true, trash: true });
 
     expect(actions.trashThread).toHaveBeenCalledWith("acc-1", "thread-1", ["msg-1"]);
-    expect(actions.moveThread).not.toHaveBeenCalled();
+    expect(actions.moveImapThread).not.toHaveBeenCalled();
     expect(actions.archiveThread).not.toHaveBeenCalled();
   });
 

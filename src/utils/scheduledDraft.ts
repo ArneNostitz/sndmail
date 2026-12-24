@@ -17,7 +17,8 @@ export function scheduledEmailToDraft(email: DbScheduledEmail): ComposerDraft {
     : [];
 
   return {
-    mode: email.thread_id ? "reply" : "new",
+    // A forward has a thread too, but answers no message
+    mode: email.reply_to_message_id ? "reply" : "new",
     to: splitAddresses(email.to_addresses),
     cc: splitAddresses(email.cc_addresses),
     bcc: splitAddresses(email.bcc_addresses),

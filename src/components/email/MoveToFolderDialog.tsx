@@ -10,9 +10,8 @@ import {
   spamThread,
   addThreadLabel,
   removeThreadLabel,
-  moveThread,
+  moveImapThread,
 } from "@/services/emailActions";
-import { reportError } from "@/stores/toastStore";
 import {
   Inbox,
   Archive,
@@ -117,17 +116,9 @@ export function MoveToFolderDialog({
           await trashThread(threadAccountId, threadId, []);
         } else if (dest.id === "SPAM") {
           await spamThread(threadAccountId, threadId, [], true);
+        } else if (threadIsImap) {
+          await moveImapThread(threadAccountId, threadId, [], dest.id);
         } else {
-          if (threadIsImap) {
-            // The provider turns the label id into the folder path
-            const moved = await moveThread(threadAccountId, threadId, [], dest.id);
-            if (!moved.success) {
-              reportError("Could not move the conversation", moved.error);
-              continue;
-            }
-          }
-          // For Gmail this is the move; for IMAP (where it is local only) it
-          // keeps the list in step until the next sync
           await addThreadLabel(threadAccountId, threadId, dest.id);
           // Remove INBOX to complete the "move" semantics
           if (dest.id !== "INBOX" && thread?.labelIds.includes("INBOX")) {

@@ -8,10 +8,9 @@ import { listedAccountIds, useAccountStore } from "@/stores/accountStore";
 import { getActiveLabel, navigateToLabel } from "@/router/navigate";
 import { useComposerStore } from "@/stores/composerStore";
 import { useLabelStore } from "@/stores/labelStore";
-import { archiveThread, trashThread, permanentDeleteThread, markThreadRead, starThread, spamThread, addThreadLabel, removeThreadLabel, runBulkAction, type BulkTarget } from "@/services/emailActions";
-import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
+import { archiveThread, trashThread, permanentDeleteThread, markThreadRead, starThread, spamThread, addThreadLabel, removeThreadLabel, moveImapThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
+import { pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
 import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
-import { getGmailClient } from "@/services/gmail/tokenManager";
 import { snoozeThread } from "@/services/snooze/snoozeManager";
 import { getEnabledQuickStepsForAccount, type DbQuickStep } from "@/services/db/quickSteps";
 import { executeQuickStep } from "@/services/quickSteps/executor";
@@ -389,15 +388,9 @@ function ThreadMenu({
     await runBulkAction(
       targets(),
       async ({ accountId, threadId }) => {
-        if (isTrashView) {
-          await permanentDeleteThread(accountId, threadId, []);
-          await deleteThreadFromDb(accountId, threadId);
-        } else if (isDraftsView) {
-          const client = await getGmailClient(accountId);
-          await deleteDraftsForThread(client, accountId, threadId);
-        } else {
-          await trashThread(accountId, threadId, []);
-        }
+        if (isTrashView) return permanentDeleteThread(accountId, threadId, []);
+        if (isDraftsView) return deleteDraftsForThread(accountId, threadId);
+        return trashThread(accountId, threadId, []);
       },
       { removes: true },
     );
@@ -491,6 +484,13 @@ function ThreadMenu({
       const t = useThreadStore.getState().threads.find((th) => th.id === id);
       if (!t) continue;
       const hasLabel = t.labelIds.includes(labelId);
+      if (useAccountStore.getState().accounts.find((a) => a.id === accountFor(id))?.provider === "imap") {
+        // A label is a folder there: ticking it moves the mail in, unticking out
+        await (hasLabel
+          ? moveImapThread(accountFor(id), id, [], "INBOX", labelId)
+          : moveImapThread(accountFor(id), id, [], labelId));
+        continue;
+      }
       if (hasLabel) {
         await removeThreadLabel(accountFor(id), id, labelId);
         useThreadStore.getState().updateThread(id, {

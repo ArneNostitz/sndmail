@@ -72,7 +72,7 @@ sndmail/
 │   │   │                     # TaskEmailSidebar,
 │   │   │                     # AiTaskExtractDialog
 │   │   ├── help/             # HelpPage, HelpSidebar, HelpSearchBar,
-│   │   │                     # HelpCard, HelpCardGrid, HelpTooltip
+│   │   │                     # HelpCard, HelpCardGrid
 │   │   ├── labels/           # LabelForm
 │   │   ├── dnd/              # DndProvider (drag threads → sidebar labels)
 │   │   └── ui/               # EmptyState, Skeleton, ContextMenu, OfflineBanner, illustrations/

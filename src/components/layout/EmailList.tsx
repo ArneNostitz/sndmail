@@ -9,7 +9,7 @@ import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
 import { useUIStore } from "@/stores/uiStore";
 import { useActiveLabel, useSelectedThreadId, useActiveCategory } from "@/hooks/useRouteNavigation";
 import { navigateToThread, navigateToLabel } from "@/router/navigate";
-import { getThreadsForAccounts, getThreadsForCategoryAcrossAccounts, getThreadsByIds, deleteThread as deleteThreadFromDb, mergeThreads } from "@/services/db/threads";
+import { getThreadsForAccounts, getThreadsForCategoryAcrossAccounts, getThreadsByIds, mergeThreads } from "@/services/db/threads";
 import { getCategoriesForThreads, getCategoryUnreadCounts } from "@/services/db/threadCategories";
 import { getTaskThreadIds, getReminderThreadIds } from "@/services/db/tasks";
 import { getBundleRules, getHeldThreadIds, getBundleSummaries, type DbBundleRule } from "@/services/db/bundleRules";
@@ -195,7 +195,10 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
 
       // Look up the Gmail draft ID so auto-save can update the existing draft
       let draftId: string | null = null;
-      try {
+      const isImap =
+        useAccountStore.getState().accounts.find((a) => a.id === threadAccountId)?.provider === "imap";
+      if (isImap) draftId = draftMsg.id;
+      else try {
         const client = await getGmailClient(threadAccountId);
         const drafts = await client.listDrafts();
         const match = drafts.find((d) => d.message.id === draftMsg.id);
@@ -214,8 +217,15 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
         ? draftMsg.bcc_addresses.split(",").map((a) => a.trim()).filter(Boolean)
         : [];
 
+      // A reply stays a reply, or it would be sent without its threading headers
+      const bare = (id: string | null) => id?.trim().replace(/^<|>$/g, "");
+      const original = draftMsg.in_reply_to_header
+        ? messages.find((m) => m.message_id_header && bare(m.message_id_header) === bare(draftMsg.in_reply_to_header))
+        : undefined;
+
       openComposer({
-        mode: "new",
+        mode: original ? "reply" : "new",
+        inReplyToMessageId: original?.id ?? null,
         to,
         cc,
         bcc,
@@ -283,12 +293,8 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     await runBulkAction(
       targets,
       async ({ accountId, threadId }) => {
-        if (isTrashView) {
-          await permanentDeleteThread(accountId, threadId, []);
-          await deleteThreadFromDb(accountId, threadId);
-        } else {
-          await trashThread(accountId, threadId, []);
-        }
+        if (isTrashView) return permanentDeleteThread(accountId, threadId, []);
+        return trashThread(accountId, threadId, []);
       },
       { removes: true },
     );

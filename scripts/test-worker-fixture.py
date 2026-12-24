@@ -152,6 +152,7 @@ def database(path):
         CREATE TABLE threads(id TEXT, account_id TEXT, subject TEXT, snippet TEXT,
             last_message_at INTEGER, message_count INTEGER, is_read INTEGER, is_starred INTEGER,
             is_important INTEGER, has_attachments INTEGER, is_muted INTEGER DEFAULT 0,
+            is_snoozed INTEGER DEFAULT 0, snooze_until INTEGER,
             PRIMARY KEY(account_id,id));
         CREATE TABLE thread_labels(account_id TEXT, thread_id TEXT, label_id TEXT,
             PRIMARY KEY(account_id,thread_id,label_id));

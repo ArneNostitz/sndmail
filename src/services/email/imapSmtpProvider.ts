@@ -21,8 +21,7 @@ import {
 } from "../imap/tauriCommands";
 import { getAccount, type DbAccount } from "../db/accounts";
 import { findSpecialFolder, resolveFolderPath } from "../imap/messageHelper";
-import { base64UrlEncode } from "@/utils/emailBuilder";
-import { reportError } from "@/stores/toastStore";
+import { base64UrlEncode, readBuiltEmail } from "@/utils/emailBuilder";
 import { ensureFreshToken } from "../oauth/oauthTokenManager";
 import { upsertMessage } from "../db/messages";
 import { upsertThread, setThreadLabels, getThreadLabelIds } from "../db/threads";
@@ -64,41 +63,6 @@ function parseBasicHeaders(raw: string): Map<string, string> {
   }
 
   return headers;
-}
-
-/**
- * Extract a plain-text snippet from a raw RFC 2822 email body.
- */
-function extractSnippet(raw: string, maxLen = 200): string {
-  const bodyStart = raw.indexOf("\r\n\r\n");
-  if (bodyStart === -1) return "";
-
-  let body = raw.slice(bodyStart + 4);
-
-  // For multipart messages, try to find the text/plain part
-  const contentType = parseBasicHeaders(raw).get("content-type") ?? "";
-  const boundaryMatch = contentType.match(/boundary="?([^";\s]+)"?/);
-  if (boundaryMatch) {
-    const boundary = boundaryMatch[1]!;
-    const parts = body.split(`--${boundary}`);
-    for (const part of parts) {
-      if (part.toLowerCase().includes("content-type: text/plain")) {
-        const partBodyStart = part.indexOf("\r\n\r\n");
-        if (partBodyStart !== -1) {
-          body = part.slice(partBodyStart + 4);
-          break;
-        }
-      }
-    }
-  }
-
-  // Strip HTML tags if present, trim, and truncate
-  return body
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, maxLen);
 }
 
 const DRAFT_ID_PREFIX = "imap-draft:";
@@ -300,8 +264,7 @@ export class ImapSmtpProvider implements EmailProvider {
       }
     } catch (err) {
       if (!special) {
-        reportError(
-          "Could not archive",
+        throw new Error(
           `No Archive folder was found on the server. Create a folder named "Archive", then sync and try again. (${String(err)})`,
         );
       }
@@ -468,12 +431,11 @@ export class ImapSmtpProvider implements EmailProvider {
   ): Promise<void> {
     const raw = base64UrlDecode(rawBase64Url);
     const headers = parseBasicHeaders(raw);
-    const snippet = extractSnippet(raw);
+    const { fromName, fromAddress, subject, bodyText, bodyHtml } = readBuiltEmail(raw);
+    const snippet = (bodyText ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
 
-    const from = headers.get("from") ?? "";
     const to = headers.get("to") ?? "";
     const cc = headers.get("cc") ?? null;
-    const subject = headers.get("subject") ?? null;
     const messageIdHeader = headers.get("message-id") ?? null;
     const inReplyTo = headers.get("in-reply-to") ?? null;
     const references = headers.get("references") ?? null;
@@ -506,15 +468,6 @@ export class ImapSmtpProvider implements EmailProvider {
       await setThreadLabels(this.accountId, effectiveThreadId, ["SENT"]);
     }
 
-    // Extract sender name from "Name <email>" format
-    const fromNameMatch = from.match(/^([^<]*)<[^>]+>/);
-    const fromName = fromNameMatch ? fromNameMatch[1]!.trim() : null;
-    const fromAddress = from.replace(/.*<([^>]+)>.*/, "$1").trim();
-
-    // Parse body for HTML and text
-    const bodyStart = raw.indexOf("\r\n\r\n");
-    const bodyHtml = bodyStart !== -1 ? raw.slice(bodyStart + 4) : null;
-
     await upsertMessage({
       id: messageId,
       accountId: this.accountId,
@@ -531,7 +484,7 @@ export class ImapSmtpProvider implements EmailProvider {
       isRead: true,
       isStarred: false,
       bodyHtml: bodyHtml ? bodyHtml.slice(0, 50000) : null, // Limit stored body size
-      bodyText: snippet,
+      bodyText,
       rawSize: raw.length,
       internalDate: now,
       messageIdHeader,

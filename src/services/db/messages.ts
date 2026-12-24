@@ -77,6 +77,20 @@ export async function getMessagesForThreads(
   );
 }
 
+/** Just the text of the given messages, which may sit in different mailboxes. */
+export async function getMessageBodies(
+  messages: { accountId: string; messageId: string }[],
+): Promise<Pick<DbMessage, "account_id" | "id" | "body_text" | "body_html" | "snippet">[]> {
+  if (messages.length === 0) return [];
+  const db = await getDb();
+  const pairs = messages.map((_, i) => `($${i * 2 + 1}, $${i * 2 + 2})`).join(", ");
+  return db.select(
+    `SELECT account_id, id, body_text, body_html, snippet FROM messages
+     WHERE (account_id, id) IN (VALUES ${pairs})`,
+    messages.flatMap((m) => [m.accountId, m.messageId]),
+  );
+}
+
 export async function upsertMessage(msg: {
   id: string;
   accountId: string;

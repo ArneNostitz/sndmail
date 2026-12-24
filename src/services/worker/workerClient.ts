@@ -19,8 +19,9 @@ export async function attachBackgroundWorker(): Promise<boolean> {
     return true;
   }
   try {
-    const alreadyReady = await invoke<boolean>("worker_is_ready");
-    const installed = alreadyReady || await invoke<boolean>("worker_ensure_installed");
+    // Asked even when a helper already answers: after an update it is still the
+    // old one, and this is what replaces it. A current helper is left running.
+    const installed = await invoke<boolean>("worker_ensure_installed");
     if (!installed) return false;
     // A registered worker is the sole background sync owner even while it is
     // warming or reporting an error. Starting JS sync then would race its DB.

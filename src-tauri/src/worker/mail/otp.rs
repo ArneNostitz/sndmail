@@ -3,41 +3,46 @@
 
 use regex::Regex;
 use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteConnectOptions};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 const MAX_AGE_MS: i64 = 10 * 60 * 1000;
 
+/// Announces a fresh one-time code or sign-in link. Returns whether this mail is
+/// one, in which case it is not also announced as ordinary new mail.
 pub(super) async fn maybe_notify(
     db: &mut SqliteConnection,
     account: &str,
     thread: &str,
     message: &str,
     subject: Option<&str>,
-    body: Option<&str>,
+    body_text: Option<&str>,
     body_html: Option<&str>,
     date_ms: i64,
     sender: Option<&str>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let now = chrono::Utc::now().timestamp_millis();
     if date_ms <= 0 || date_ms > now + 60_000 || now - date_ms > MAX_AGE_MS {
-        return Ok(());
+        return Ok(false);
     }
     let enabled: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'otp_detection'")
         .fetch_optional(&mut *db).await.map_err(|e| format!("OTP setting: {e}"))?;
-    if enabled.as_deref() == Some("false") { return Ok(()); }
+    if enabled.as_deref() == Some("false") { return Ok(false); }
     let notifications_enabled: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'notifications_enabled'")
         .fetch_optional(&mut *db).await.map_err(|e| format!("OTP setting: {e}"))?;
     let notifications_enabled = notifications_enabled.as_deref() != Some("false");
+    let body = readable_body(body_text, body_html);
+    let body = body.as_deref();
     let code = subject.and_then(detect).or_else(|| body.and_then(detect));
     let sign_in_link = body_html.and_then(|html| detect_sign_in_link(html, subject, body));
-    if code.is_none() && sign_in_link.is_none() { return Ok(()); }
+    if code.is_none() && sign_in_link.is_none() { return Ok(false); }
     sqlx::query("INSERT OR IGNORE INTO worker_otp_notifications (account_id, message_id) VALUES (?, ?)")
         .bind(account).bind(message).execute(&mut *db).await.map_err(|e| format!("OTP dedup: {e}"))?;
     let delivered: i64 = sqlx::query("SELECT delivered FROM worker_otp_notifications WHERE account_id = ? AND message_id = ?")
         .bind(account).bind(message).fetch_one(&mut *db).await.map_err(|e| format!("OTP dedup: {e}"))?
         .get("delivered");
-    if delivered != 0 { return Ok(()); }
+    if delivered != 0 { return Ok(true); }
     let mut url = reqwest::Url::parse("sndmail://open").expect("fixed mail link base");
     url.query_pairs_mut().append_pair("account", account).append_pair("thread", thread).append_pair("message", message);
     dispatch(db, NotificationJob::Code {
@@ -45,7 +50,7 @@ pub(super) async fn maybe_notify(
         sender: sender.unwrap_or("Your mail").to_owned(),
         account: account.to_owned(), message: message.to_owned(), link: url.to_string(),
     }).await?;
-    Ok(())
+    Ok(true)
 }
 
 pub(super) async fn maybe_notify_mail(
@@ -54,13 +59,11 @@ pub(super) async fn maybe_notify_mail(
     thread: &str,
     message: &str,
     subject: Option<&str>,
-    body: Option<&str>,
     date_ms: i64,
     from_address: Option<&str>,
 ) -> Result<(), String> {
     let now = chrono::Utc::now().timestamp_millis();
     if date_ms <= 0 || date_ms > now + 60_000 || now - date_ms > MAX_AGE_MS { return Ok(()); }
-    if subject.and_then(detect).or_else(|| body.and_then(detect)).is_some() { return Ok(()); }
     let enabled: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'notifications_enabled'")
         .fetch_optional(&mut *db).await.map_err(|e| format!("mail notification setting: {e}"))?;
     if enabled.as_deref() == Some("false") { return Ok(()); }
@@ -77,7 +80,10 @@ pub(super) async fn maybe_notify_mail(
         if !vip {
             let category: Option<String> = sqlx::query_scalar("SELECT category FROM thread_categories WHERE account_id = ? AND thread_id = ?")
                 .bind(account).bind(thread).fetch_optional(&mut *db).await.unwrap_or(None);
-            let category = category.as_deref().unwrap_or("Primary");
+            let category = match category {
+                Some(category) => category,
+                None => category_by_rules(db, account, thread, message, from_address).await?.to_owned(),
+            };
             let allowed: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'notify_categories'")
                 .fetch_optional(&mut *db).await.map_err(|e| format!("mail notification setting: {e}"))?;
             let allowed = allowed.as_deref().unwrap_or("Primary");
@@ -97,6 +103,20 @@ pub(super) async fn maybe_notify_mail(
         account: account.to_owned(), message: message.to_owned(), link: url.to_string(),
     }).await?;
     Ok(())
+}
+
+async fn category_by_rules(
+    db: &mut SqliteConnection,
+    account: &str,
+    thread: &str,
+    message: &str,
+    from_address: Option<&str>,
+) -> Result<&'static str, String> {
+    let labels: Vec<String> = sqlx::query_scalar("SELECT label_id FROM thread_labels WHERE account_id = ? AND thread_id = ?")
+        .bind(account).bind(thread).fetch_all(&mut *db).await.map_err(|e| format!("mail category: {e}"))?;
+    let unsubscribable: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE account_id = ? AND id = ? AND COALESCE(list_unsubscribe, '') <> ''")
+        .bind(account).bind(message).fetch_one(&mut *db).await.map_err(|e| format!("mail category: {e}"))?;
+    Ok(super::category::by_rules(&labels, from_address, unsubscribable > 0))
 }
 
 enum NotificationJob {
@@ -126,13 +146,12 @@ pub(super) async fn retry_pending(db: &mut SqliteConnection) -> Result<(), Strin
             let subject: Option<String> = row.get("subject");
             let body_text: Option<String> = row.get("body_text");
             let body_html: Option<String> = row.get("body_html");
-            let body = body_text.as_deref().or(body_html.as_deref());
             let date: i64 = row.get("date");
             let from: Option<String> = row.get("from_address");
             if table == "worker_otp_notifications" {
-                maybe_notify(db, &account, &thread, &message, subject.as_deref(), body, body_html.as_deref(), date, from.as_deref()).await?;
+                maybe_notify(db, &account, &thread, &message, subject.as_deref(), body_text.as_deref(), body_html.as_deref(), date, from.as_deref()).await?;
             } else {
-                maybe_notify_mail(db, &account, &thread, &message, subject.as_deref(), body.as_deref(), date, from.as_deref()).await?;
+                maybe_notify_mail(db, &account, &thread, &message, subject.as_deref(), date, from.as_deref()).await?;
             }
         }
     }
@@ -224,6 +243,28 @@ fn notification_error_category(error: &str) -> &'static str {
     else { "delivery_unavailable" }
 }
 
+/// The words of a mail. Without a text part they come from the HTML with its
+/// markup removed: a colour such as `#202124` next to "verification code" would
+/// otherwise be taken for the code, and so would the number in an `&#8203;`.
+fn readable_body<'a>(text: Option<&'a str>, html: Option<&str>) -> Option<Cow<'a, str>> {
+    match text {
+        Some(text) if !text.trim().is_empty() => Some(Cow::Borrowed(text)),
+        _ => html.map(|html| Cow::Owned(visible_text(html))),
+    }
+}
+
+fn visible_text(html: &str) -> String {
+    static HIDDEN: OnceLock<Regex> = OnceLock::new();
+    static TAG: OnceLock<Regex> = OnceLock::new();
+    static SPACE: OnceLock<Regex> = OnceLock::new();
+    let hidden = HIDDEN.get_or_init(|| Regex::new(r"(?is)<script\b.*?</script\s*>|<style\b.*?</style\s*>|<!--.*?-->").expect("fixed hidden html regex"));
+    let tag = TAG.get_or_init(|| Regex::new(r"(?s)<[^>]+>").expect("fixed html tag regex"));
+    let space = SPACE.get_or_init(|| Regex::new(r"(?:\s|&#?\w{1,10};)+").expect("fixed space regex"));
+    let without_hidden = hidden.replace_all(html, " ");
+    let without_tags = tag.replace_all(&without_hidden, " ");
+    space.replace_all(&without_tags, " ").trim().to_owned()
+}
+
 fn detect(text: &str) -> Option<String> {
     static KEYWORD: OnceLock<Regex> = OnceLock::new();
     static CODE: OnceLock<Regex> = OnceLock::new();
@@ -253,21 +294,15 @@ fn detect(text: &str) -> Option<String> {
 fn detect_sign_in_link(html: &str, subject: Option<&str>, body_text: Option<&str>) -> Option<String> {
     static ANCHOR: OnceLock<Regex> = OnceLock::new();
     static TAG: OnceLock<Regex> = OnceLock::new();
-    static SCRIPT_STYLE: OnceLock<Regex> = OnceLock::new();
     static AUTH_CONTEXT: OnceLock<Regex> = OnceLock::new();
     static SIGN_IN_LABEL: OnceLock<Regex> = OnceLock::new();
     static NON_LOGIN_ACTION: OnceLock<Regex> = OnceLock::new();
     let anchor = ANCHOR.get_or_init(|| Regex::new(r#"(?is)<a\b[^>]*?href\s*=\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</a\s*>"#).expect("fixed anchor regex"));
     let tags = TAG.get_or_init(|| Regex::new(r"(?is)<[^>]+>").expect("fixed html tag regex"));
-    let script_style = SCRIPT_STYLE.get_or_init(|| Regex::new(r"(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)\s*>").unwrap());
     let auth_context = AUTH_CONTEXT.get_or_init(|| Regex::new(r"(?i)\b(?:magic\s+(?:(?:sign[ -]?in|log[ -]?in|login)\s+)?link|passwordless\s+(?:(?:sign[ -]?in|log[ -]?in|login)\s+)?link|(?:one[ -]?time|single[ -]?use)\s+(?:passwordless\s+)?(?:sign[ -]?in|log[ -]?in|login)\s+link|(?:sign[ -]?in|log[ -]?in|login)\s+(?:magic|passwordless)\s+link|einmalige[rnms]?\s+anmeldelink)\b").unwrap());
     let sign_in_label = SIGN_IN_LABEL.get_or_init(|| Regex::new(r"(?i)\b(?:sign\s+in|sign-in|signin|log\s+in|log-in|login|anmelden|einloggen)\b").unwrap());
     let non_login_action = NON_LOGIN_ACTION.get_or_init(|| Regex::new(r"(?i)\b(?:reset|activate|activation|confirm|confirmation|subscribe|subscription|purchase|register|registration|event|bestätig|bestaetig|aktivier|zurücksetzen|zuruecksetzen)\w*").unwrap());
-    let without_scripts = script_style.replace_all(html, " ");
-    let visible_html = tags.replace_all(&without_scripts, " ");
-    let body_without_scripts = script_style.replace_all(body_text.unwrap_or(""), " ");
-    let body_visible = tags.replace_all(&body_without_scripts, " ");
-    let context = format!("{} {} {}", subject.unwrap_or(""), body_visible, visible_html);
+    let context = format!("{} {} {}", subject.unwrap_or(""), visible_text(body_text.unwrap_or("")), visible_text(html));
     if !auth_context.is_match(&context) { return None; }
     for capture in anchor.captures_iter(html) {
         let raw_url = capture.get(1)?.as_str().trim();
@@ -572,11 +607,19 @@ mod native {
 
 #[cfg(test)]
 mod tests {
-    use super::{detect, detect_sign_in_link};
+    use super::{detect, detect_sign_in_link, readable_body};
     use serde::Deserialize;
 
     #[derive(Deserialize)]
     struct LinkCase { name: String, html: String, context: String, expected_url: Option<String> }
+
+    #[test]
+    fn reads_the_code_of_an_html_only_mail_not_its_colours() {
+        let html = r##"<style>.x{color:#202124}</style><p style="color:#202124">Your verification code</p><td bgcolor="#884422"><b>517&#8203;</b></td><td>482913</td>"##;
+        let body = readable_body(None, Some(html)).unwrap();
+        assert_eq!(detect(&body).as_deref(), Some("482913"));
+        assert_eq!(readable_body(Some("plain"), Some(html)).as_deref(), Some("plain"));
+    }
 
     #[test]
     fn finds_sign_in_code_but_not_order_number() {

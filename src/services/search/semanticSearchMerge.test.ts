@@ -1,133 +1,83 @@
+import type { SearchResult } from "@/services/db/search";
 import type { SemanticHit } from "./semanticSearchRuntime";
-import {
-  mergeSemanticHits,
-  semanticHitPassesScope,
-  type SemanticMergeScope,
-} from "./semanticSearchMerge";
-import type { SearchMatch } from "@/stores/threadStore";
+import { combineSearchMatches, semanticHitMessageId } from "./semanticSearchMerge";
 
-function hit(overrides: Partial<SemanticHit> = {}): SemanticHit {
+function hit(messageId: string, overrides: Partial<SemanticHit> = {}): SemanticHit {
   return {
-    id: "doc-1",
+    id: `doc-${messageId}`,
     title: "A subject",
-    metadata: {
-      account: "acct-1",
-      threadId: "t1",
-      messageId: "m1",
-    },
-    tags: ["acct-1", "INBOX"],
+    snippet: `snippet of ${messageId}`,
+    metadata: { account: "a", threadId: "stale", messageId },
     ...overrides,
   };
 }
 
-describe("semanticHitPassesScope", () => {
-  it("accepts everything without scope restrictions", () => {
-    expect(semanticHitPassesScope(hit(), {})).toBe(true);
+function row(messageId: string, threadId: string, threadDate: number, excerpt: string | null = null): SearchResult {
+  return {
+    message_id: messageId,
+    account_id: "a",
+    thread_id: threadId,
+    subject: null,
+    from_name: null,
+    from_address: null,
+    snippet: null,
+    match_excerpt: excerpt,
+    date: threadDate,
+    thread_date: threadDate,
+    rank: 0,
+  };
+}
+
+const keys = (matches: Map<string, unknown>) => [...matches.keys()];
+
+describe("combineSearchMatches", () => {
+  it("interleaves semantic and keyword threads by date", () => {
+    const keyword = [row("k-new", "t-new", 30), row("k-old", "t-old", 10)];
+    const semantic = [row("s-mid", "t-mid", 20), row("s-top", "t-top", 40)];
+    const hits = [hit("s-mid"), hit("s-top")];
+    expect(keys(combineSearchMatches(keyword, hits, semantic, "newest"))).toEqual([
+      "t-top", "t-new", "t-mid", "t-old",
+    ]);
+    expect(keys(combineSearchMatches([...keyword].reverse(), hits, semantic, "oldest"))).toEqual([
+      "t-old", "t-mid", "t-new", "t-top",
+    ]);
   });
 
-  it("rejects hits from other accounts", () => {
-    const scope: SemanticMergeScope = { accountIds: ["acct-1"] };
-    expect(semanticHitPassesScope(hit(), scope)).toBe(true);
-    expect(
-      semanticHitPassesScope(
-        hit({ metadata: { account: "acct-2", threadId: "t1", messageId: "m1" } }),
-        scope,
-      ),
-    ).toBe(false);
+  it("puts semantic threads after keyword ones by relevance, best first", () => {
+    const matches = combineSearchMatches(
+      [row("k", "t-k", 1)],
+      [hit("s-best"), hit("s-next")],
+      [row("s-next", "t-next", 99), row("s-best", "t-best", 5)],
+      "relevance",
+    );
+    expect(keys(matches)).toEqual(["t-k", "t-best", "t-next"]);
   });
 
-  it("matches label scope by id or name, case-insensitively", () => {
-    const scope: SemanticMergeScope = {
-      labelIds: ["Label_123"],
-      labels: [{ id: "Label_123", name: "Receipts" }],
-    };
-    expect(semanticHitPassesScope(hit({ tags: ["acct-1", "receipts"] }), scope)).toBe(true);
-    expect(semanticHitPassesScope(hit({ tags: ["acct-1", "label_123"] }), scope)).toBe(true);
-    expect(semanticHitPassesScope(hit({ tags: ["acct-1", "TRASH"] }), scope)).toBe(false);
+  it("drops hits the mail database did not confirm", () => {
+    const matches = combineSearchMatches([], [hit("gone"), hit("kept")], [row("kept", "t1", 1)], "newest");
+    expect(keys(matches)).toEqual(["t1"]);
   });
 
-  it("is inclusive for labels it cannot resolve", () => {
-    const scope: SemanticMergeScope = { labelIds: ["UNHEARD_OF"] };
-    expect(semanticHitPassesScope(hit({ tags: ["unheard_of"] }), scope)).toBe(true);
+  it("keeps the keyword excerpt of a thread found both ways, and both messages", () => {
+    const matches = combineSearchMatches(
+      [row("k", "t1", 1, "keyword  excerpt")],
+      [hit("s")],
+      [row("s", "t1", 1)],
+      "newest",
+    );
+    expect(matches.get("t1")).toEqual({ messageIds: new Set(["k", "s"]), excerpt: "keyword excerpt" });
   });
 
-  it("drops spam and trash hits unless the scope explicitly includes them", () => {
-    const excluding: SemanticMergeScope = { excludeSpamTrash: true };
-    expect(semanticHitPassesScope(hit({ tags: ["SPAM"] }), excluding)).toBe(false);
-    expect(semanticHitPassesScope(hit({ tags: ["Trash"] }), excluding)).toBe(false);
-    expect(semanticHitPassesScope(hit(), excluding)).toBe(true);
-    expect(
-      semanticHitPassesScope(hit({ tags: ["SPAM"] }), { excludeSpamTrash: false }),
-    ).toBe(true);
+  it("prefers the matching passage over the message snippet", () => {
+    const evidence = { passage: " the  passage ", titleContext: null, distance: 0.2 };
+    const matches = combineSearchMatches([], [hit("s", { semanticEvidence: evidence })], [row("s", "t1", 1)], "newest");
+    expect(matches.get("t1")?.excerpt).toBe("the passage");
   });
 });
 
-describe("mergeSemanticHits", () => {
-  it("adds new threads with a semantic excerpt", () => {
-    const matches = new Map<string, SearchMatch>();
-    const added = mergeSemanticHits(
-      [
-        hit({
-          snippet: "  the   passage about invoices ",
-          semanticEvidence: { passage: "cleaner passage", titleContext: null, distance: 0.2 },
-        }),
-      ],
-      matches,
-      {},
-    );
-    expect(added).toBe(1);
-    expect(matches.get("t1")).toEqual({
-      messageIds: new Set(["m1"]),
-      excerpt: "cleaner passage",
-    });
-  });
-
-  it("falls back to the snippet when there is no passage", () => {
-    const matches = new Map<string, SearchMatch>();
-    mergeSemanticHits([hit({ snippet: "snippet text" })], matches, {});
-    expect(matches.get("t1")?.excerpt).toBe("snippet text");
-  });
-
-  it("keeps keyword excerpts and message ids for threads both engines found", () => {
-    const matches = new Map<string, SearchMatch>([
-      ["t1", { messageIds: new Set(["m-fts"]), excerpt: "keyword excerpt" }],
-    ]);
-    const added = mergeSemanticHits(
-      [
-        hit({
-          snippet: "semantic excerpt",
-          metadata: { account: "a", threadId: "t1", messageId: "m-sem" },
-        }),
-      ],
-      matches,
-      {},
-    );
-    expect(added).toBe(0);
-    expect(matches.get("t1")).toEqual({
-      messageIds: new Set(["m-fts", "m-sem"]),
-      excerpt: "keyword excerpt",
-    });
-  });
-
-  it("fills in a missing keyword excerpt from the semantic hit", () => {
-    const matches = new Map<string, SearchMatch>([
-      ["t1", { messageIds: new Set(["m-fts"]), excerpt: null }],
-    ]);
-    mergeSemanticHits([hit({ snippet: "semantic excerpt" })], matches, {});
-    expect(matches.get("t1")?.excerpt).toBe("semantic excerpt");
-  });
-
-  it("skips hits outside the requested scope and without a thread", () => {
-    const matches = new Map<string, SearchMatch>();
-    mergeSemanticHits(
-      [
-        hit({ metadata: { account: "other", threadId: "t9", messageId: "m9" } }),
-        hit({ tags: ["SPAM"] }),
-        hit({ metadata: {} }),
-      ],
-      matches,
-      { accountIds: ["acct-1"], excludeSpamTrash: true },
-    );
-    expect(matches.size).toBe(0);
+describe("semanticHitMessageId", () => {
+  it("ignores hits without a usable message id", () => {
+    expect(semanticHitMessageId(hit("m1"))).toBe("m1");
+    expect(semanticHitMessageId(hit("m1", { metadata: {} }))).toBeNull();
   });
 });

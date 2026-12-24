@@ -889,7 +889,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Add your API key in Settings > AI." },
           { text: "Supported providers: Claude, OpenAI, and Gemini." },
           {
-            text: "Choose which model to use for each provider in Settings (e.g., Claude Haiku 4.5, GPT-4o Mini, Gemini 3.8 Flash).",
+            text: "Choose which model to use for each provider in Settings (e.g., Claude Haiku 4.5, GPT-6 Luna, Gemini 3.8 Flash).",
           },
           { text: "Your data goes directly to the provider API — no middleman." },
           { text: "API keys are stored securely in your local database." },
@@ -966,13 +966,13 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Ask Inbox",
         summary: "Ask questions about your email in plain English.",
         description:
-          "Ask natural language questions about your inbox and get AI-powered answers. For example: \"What did John say about the Q3 deadline?\", \"Show me all receipts from last month\", or \"Summarize my unread emails from today.\" The AI searches your local email database, finds relevant threads, and generates a comprehensive answer with references to specific emails.",
+          "Ask natural language questions about your inbox and get AI-powered answers. For example: \"What did John say about the Q3 deadline?\", \"Show me all receipts from last month\", or \"Summarize my unread emails from today.\" sndmail searches every mailbox you have listed, by keyword and, when Semantic Search is on, by meaning, and the AI answers from the emails it finds. The numbers in the answer match the list of sources below it.",
         tips: [
           { text: "Open Ask Inbox from the search area or command palette." },
           { text: "Ask in plain English — no need for search operators." },
           { text: "Examples: \"What's the status of the Johnson deal?\"" },
           { text: "AI searches your local database for relevant emails." },
-          { text: "Answers include references to specific threads you can click to open." },
+          { text: "Click a source to open the email the answer refers to." },
         ],
       },
     ],

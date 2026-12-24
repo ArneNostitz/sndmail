@@ -1,0 +1,123 @@
+/**
+ * Refused actions, against a real SQLite so "put back what this
+ * action changed" is checked on actual rows.
+ */
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+interface Statement {
+  all(params: Record<string, unknown>): unknown[];
+  run(params: Record<string, unknown>): { changes: number };
+}
+interface Sqlite {
+  exec(sql: string): void;
+  prepare(sql: string): Statement;
+}
+let sqlite: Sqlite;
+
+const bind = (params: unknown[]) => Object.fromEntries(params.map((p, i) => [`$${i + 1}`, p]));
+const db = {
+  select: async (sql: string, params: unknown[] = []) => sqlite.prepare(sql).all(bind(params)),
+  execute: async (sql: string, params: unknown[] = []) => ({
+    rowsAffected: sqlite.prepare(sql).run(bind(params)).changes,
+  }),
+};
+
+vi.mock("@/services/db/connection", () => ({ getDb: async () => db }));
+vi.mock("@/services/email/providerFactory", () => ({ getEmailProvider: vi.fn() }));
+vi.mock("@/router/navigate", () => ({
+  navigateToThread: vi.fn(),
+  getActiveLabel: vi.fn(() => "inbox"),
+  getSelectedThreadId: vi.fn(() => null),
+}));
+
+import { getEmailProvider } from "@/services/email/providerFactory";
+import { useToastStore } from "@/stores/toastStore";
+import { useUIStore } from "@/stores/uiStore";
+import { createMockEmailProvider } from "@/test/mocks";
+import {
+  archiveThread,
+  trashThread,
+  permanentDeleteThread,
+  addThreadLabel,
+  executeQueuedAction,
+  runBulkAction,
+} from "./emailActions";
+
+let provider: ReturnType<typeof createMockEmailProvider> & { };
+const reload = vi.fn();
+window.addEventListener("sndmail-sync-done", reload);
+
+const labels = () =>
+  (sqlite.prepare("SELECT label_id FROM thread_labels ORDER BY label_id").all({}) as { label_id: string }[]).map(
+    (r) => r.label_id,
+  );
+const thread = () => sqlite.prepare("SELECT * FROM threads").all({})[0] as Record<string, unknown> | undefined;
+const titles = () => useToastStore.getState().toasts.map((t) => t.title);
+const refuse = () => Promise.reject(new Error("Invalid request"));
+beforeEach(() => {
+  const { DatabaseSync } = (
+    process as unknown as { getBuiltinModule(id: string): { DatabaseSync: new (path: string) => Sqlite } }
+  ).getBuiltinModule("node:sqlite");
+  sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(`
+    CREATE TABLE threads (id TEXT, account_id TEXT, is_read INT DEFAULT 0, is_starred INT DEFAULT 0,
+      is_snoozed INT DEFAULT 0, snooze_until INT);
+    CREATE TABLE thread_labels (account_id TEXT, thread_id TEXT, label_id TEXT,
+      UNIQUE (account_id, thread_id, label_id));
+    CREATE TABLE messages (id TEXT, account_id TEXT, thread_id TEXT);
+    CREATE TABLE pending_operations (id TEXT, account_id TEXT, operation_type TEXT, resource_id TEXT,
+      params TEXT, status TEXT DEFAULT 'pending');
+    INSERT INTO threads (id, account_id) VALUES ('t1', 'a1');
+    INSERT INTO thread_labels VALUES ('a1', 't1', 'INBOX'), ('a1', 't1', 'Label_1');
+  `);
+  provider = createMockEmailProvider();
+  vi.mocked(getEmailProvider).mockResolvedValue(provider as never);
+  useUIStore.setState({ isOnline: true });
+  useToastStore.getState().clear();
+  reload.mockClear();
+});
+
+describe("a refused action", () => {
+  it("restores the labels it changed, reports it and asks the list to reload", async () => {
+    provider.trash.mockImplementation(refuse);
+
+    const result = await trashThread("a1", "t1", ["m1"]);
+
+    expect(result.success).toBe(false);
+    expect(labels()).toEqual(["INBOX", "Label_1"]);
+    expect(titles()).toEqual(["Could not move the conversation to Trash"]);
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it("leaves alone a label the action did not change", async () => {
+    provider.addLabel.mockImplementation(refuse);
+    await addThreadLabel("a1", "t1", "Label_1");
+    expect(labels()).toEqual(["INBOX", "Label_1"]);
+  });
+
+  it("keeps a permanently deleted thread, and deletes it once accepted", async () => {
+    provider.permanentDelete.mockImplementationOnce(refuse);
+    await permanentDeleteThread("a1", "t1", ["m1"]);
+    expect(thread()).toBeDefined();
+    expect(titles()).toEqual(["Could not delete the conversation"]);
+
+    await permanentDeleteThread("a1", "t1", ["m1"]);
+    expect(thread()).toBeUndefined();
+  });
+
+  it("is counted by a bulk action and shows one toast", async () => {
+    provider.archive.mockImplementation(refuse);
+    const targets = [{ accountId: "a1", threadId: "t1" }, { accountId: "a1", threadId: "t2" }];
+
+    const { failed } = await runBulkAction(targets, (t) => archiveThread(t.accountId, t.threadId, ["m"]));
+
+    expect(failed).toBe(2);
+    expect(titles()).toEqual(["Could not archive the conversation"]);
+  });
+
+  it("is reported when it was replayed from the queue", async () => {
+    provider.archive.mockImplementation(refuse);
+    await expect(executeQueuedAction("a1", "archive", { threadId: "t1", messageIds: [] })).rejects.toThrow();
+    expect(titles()).toEqual(["Could not archive the conversation"]);
+  });
+});

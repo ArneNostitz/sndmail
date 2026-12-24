@@ -3,6 +3,7 @@ import { useThreadStore } from "@/stores/threadStore";
 import { getEmailProvider } from "@/services/email/providerFactory";
 import { enqueuePendingOperation } from "@/services/db/pendingOperations";
 import { classifyError } from "@/utils/networkErrors";
+import { reportError } from "@/stores/toastStore";
 import { getDb } from "@/services/db/connection";
 import { upsertMessage } from "@/services/db/messages";
 import { upsertThread, setThreadLabels, getThreadLabelIds } from "@/services/db/threads";
@@ -164,6 +165,65 @@ function revertOptimisticUpdate(action: EmailAction): void {
 // ---------------------------------------------------------------------------
 // Local DB updates (so offline reads reflect changes)
 // ---------------------------------------------------------------------------
+
+interface ThreadState {
+  is_read: number;
+  is_starred: number;
+}
+
+async function readThreadState(accountId: string, threadId: string) {
+  const db = await getDb();
+  const [row] = await db.select<ThreadState[]>(
+    "SELECT is_read, is_starred FROM threads WHERE account_id = $1 AND id = $2",
+    [accountId, threadId],
+  );
+  return { row, labels: await getThreadLabelIds(accountId, threadId) };
+}
+
+/**
+ * Apply an action locally and return how to take back exactly what it changed,
+ * for when the server refuses it.
+ */
+async function applyReversibly(
+  accountId: string,
+  action: EmailAction,
+): Promise<(() => Promise<void>) | undefined> {
+  // A permanent delete cannot be taken back, so it waits for the server
+  if (!("threadId" in action) || !action.threadId) return undefined;
+  if (action.type === "permanentDelete") return undefined;
+  if (action.type === "sendMessage" || action.type === "createDraft" || action.type === "updateDraft") {
+    await applyLocalDbUpdate(accountId, action);
+    return undefined;
+  }
+  const threadId = action.threadId;
+  const before = await readThreadState(accountId, threadId);
+  await applyLocalDbUpdate(accountId, action);
+  const after = await readThreadState(accountId, threadId);
+
+  return async () => {
+    const db = await getDb();
+    for (const column of ["is_read", "is_starred"] as const) {
+      if (before.row && after.row && before.row[column] !== after.row[column]) {
+        await db.execute(
+          `UPDATE threads SET ${column} = $1 WHERE account_id = $2 AND id = $3`,
+          [before.row[column], accountId, threadId],
+        );
+      }
+    }
+    for (const labelId of after.labels.filter((l) => !before.labels.includes(l))) {
+      await db.execute(
+        "DELETE FROM thread_labels WHERE account_id = $1 AND thread_id = $2 AND label_id = $3",
+        [accountId, threadId, labelId],
+      );
+    }
+    for (const labelId of before.labels.filter((l) => !after.labels.includes(l))) {
+      await db.execute(
+        "INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES ($1, $2, $3)",
+        [accountId, threadId, labelId],
+      );
+    }
+  };
+}
 
 async function applyLocalDbUpdate(
   accountId: string,
@@ -354,6 +414,47 @@ async function withMessageIds(
   }
 }
 
+/** Toast title for a refused action; null where the caller reports it itself. */
+function failureTitle(action: EmailAction): string | null {
+  switch (action.type) {
+    case "archive":
+      return "Could not archive the conversation";
+    case "trash":
+      return "Could not move the conversation to Trash";
+    case "permanentDelete":
+      return "Could not delete the conversation";
+    case "markRead":
+      return `Could not mark the conversation as ${action.read ? "read" : "unread"}`;
+    case "star":
+      return `Could not ${action.starred ? "star" : "unstar"} the conversation`;
+    case "spam":
+      // ThreadView uses the same words for "not spam", so the toasts collapse
+      return action.isSpam
+        ? "Could not mark the conversation as spam"
+        : "Could not move conversation out of Spam";
+    case "moveToFolder":
+      return "Could not move the conversation";
+    case "addLabel":
+      return "Could not add the label";
+    case "removeLabel":
+      return "Could not remove the label";
+    case "sendMessage":
+    case "createDraft":
+    case "updateDraft":
+    case "deleteDraft":
+      return null;
+  }
+}
+
+async function deleteLocally(accountId: string, action: EmailAction): Promise<void> {
+  if (action.type !== "permanentDelete") return;
+  try {
+    await applyLocalDbUpdate(accountId, action);
+  } catch (err) {
+    console.warn("Local DB update failed:", err);
+  }
+}
+
 export async function executeEmailAction(
   accountId: string,
   rawAction: EmailAction,
@@ -375,8 +476,9 @@ export async function executeEmailAction(
   }
 
   // 2. Local DB update
+  let undo: (() => Promise<void>) | undefined;
   try {
-    await applyLocalDbUpdate(accountId, action);
+    undo = await applyReversibly(accountId, action);
   } catch (err) {
     console.warn("Local DB update failed:", err);
   }
@@ -389,12 +491,14 @@ export async function executeEmailAction(
       getResourceId(action),
       actionToParams(action),
     );
+    await deleteLocally(accountId, action);
     return { success: true, queued: true };
   }
 
   // 4. Try online execution
   try {
     const data = await executeViaProvider(accountId, action);
+    await deleteLocally(accountId, action);
     return { success: true, data };
   } catch (err) {
     const classified = classifyError(err);
@@ -407,12 +511,23 @@ export async function executeEmailAction(
         getResourceId(action),
         actionToParams(action),
       );
+      await deleteLocally(accountId, action);
       return { success: true, queued: true };
     }
 
-    // Permanent error — revert optimistic update
+    // Permanent error — put everything back and say so
     revertOptimisticUpdate(action);
+    try {
+      await undo?.();
+    } catch (undoErr) {
+      console.warn("Could not restore the local state:", undoErr);
+    }
     console.error(`Email action ${action.type} failed permanently:`, err);
+    const title = failureTitle(action);
+    if (title) {
+      reportError(title, classified.message);
+      window.dispatchEvent(new Event("sndmail-sync-done"));
+    }
     return { success: false, error: classified.message };
   }
 }
@@ -460,7 +575,8 @@ export async function runBulkAction(
     while (next < targets.length) {
       const target = targets[next++]!;
       try {
-        await run(target);
+        const result = (await run(target)) as ActionResult | undefined;
+        if (result?.success === false) failed++;
       } catch (err) {
         failed++;
         console.error("Bulk action failed for thread", target.threadId, err);
@@ -483,7 +599,15 @@ export async function executeQueuedAction(
   params: Record<string, unknown>,
 ): Promise<void> {
   const action = { type: operationType, ...params } as EmailAction;
-  const data = await executeViaProvider(accountId, action);
+  let data: unknown;
+  try {
+    data = await executeViaProvider(accountId, action);
+  } catch (err) {
+    const classified = classifyError(err);
+    const title = failureTitle(action);
+    if (title && !classified.isRetryable) reportError(title, classified.message);
+    throw err;
+  }
   if (action.type === "sendMessage") await persistSentMessageAndNotify(accountId, action.threadId, data);
 }
 

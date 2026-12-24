@@ -496,6 +496,17 @@ pub fn run() {
                 if let Some(splash) = app.get_webview_window("splashscreen") {
                     let _ = splash.close();
                 }
+            } else {
+                // Start-up runs in the main window, and macOS gives a hidden
+                // web view background priority: on a busy Mac it stalls before
+                // it can close the splash screen. Once visible it runs normally.
+                let app = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    if app.get_webview_window("splashscreen").is_some() {
+                        close_splashscreen(app);
+                    }
+                });
             }
 
             Ok(())

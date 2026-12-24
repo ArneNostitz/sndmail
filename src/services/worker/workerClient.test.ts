@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   pendingSyncs: 0,
   accountPhase: "syncing" as string,
   accountError: null as string | null,
+  push: [] as { account_id: string; state: string; error: string | null; email: string }[],
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -19,6 +20,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@/services/db/connection", () => ({
   getDb: vi.fn(async () => ({
     select: vi.fn(async (query: string) => {
+      if (query.includes("worker_push_status")) return state.push;
       if (query.includes("worker_mail_status")) return [{ ...state.status }];
       if (query.includes("worker_resync_requests")) return [{ count: state.pendingResyncs }];
       if (query.includes("worker_sync_requests")) return [{ count: state.pendingSyncs }];
@@ -37,7 +39,9 @@ vi.mock("@/stores/toastStore", () => ({ notify: vi.fn(), reportError: vi.fn() })
 vi.mock("@/stores/uiStore", () => ({ useUIStore: { getState: vi.fn(() => ({ setSyncState: vi.fn() })) } }));
 vi.mock("./postprocess", () => ({ drainWorkerPostprocessQueue: vi.fn() }));
 
-import { requestWorkerResync, wakeBackgroundWorkerAndWait } from "./workerClient";
+import { observeWorkerChanges, requestWorkerResync, wakeBackgroundWorkerAndWait } from "./workerClient";
+import { useIdleStatusStore } from "@/stores/idleStatusStore";
+import { reportError } from "@/stores/toastStore";
 
 describe("background worker sync waiting", () => {
   beforeEach(() => {
@@ -98,5 +102,28 @@ describe("background worker sync waiting", () => {
     state.pendingSyncs = 0;
     await vi.advanceTimersByTimeAsync(500);
     await rejection;
+  });
+});
+
+describe("the helper's push connections", () => {
+  it("reach the app, and a failure is announced once", async () => {
+    vi.useFakeTimers();
+    state.push = [{ account_id: "account-1", state: "connected", error: null, email: "me@example.com" }];
+    const stop = observeWorkerChanges();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useIdleStatusStore.getState().statuses["account-1"]).toBe("connected");
+    expect(reportError).not.toHaveBeenCalled();
+
+    state.push = [{ ...state.push[0]!, state: "failed", error: "provider authentication failed" }];
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(useIdleStatusStore.getState().statuses["account-1"]).toBe("failed");
+    expect(reportError).toHaveBeenCalledTimes(1);
+    expect(reportError).toHaveBeenCalledWith(
+      "me@example.com is not receiving new mail",
+      expect.stringContaining("re-authorized"),
+      expect.anything(),
+    );
+    stop();
+    vi.useRealTimers();
   });
 });

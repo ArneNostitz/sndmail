@@ -5,10 +5,9 @@ import { Section } from "../SettingsSection";
 import { SettingRow } from "../SettingRow";
 import { SelectField } from "../SelectField";
 import { ToggleRow } from "../ToggleRow";
-import { SignatureEditor } from "../SignatureEditor";
 import { TemplateEditor } from "../TemplateEditor";
 
-/** Sending, read receipts, reply behaviour, signatures and templates. */
+/** Sending, read receipts, reply behaviour and templates. */
 export function ComposingTab() {
   const sendAndArchive = useUIStore((s) => s.sendAndArchive);
   const setSendAndArchive = useUIStore((s) => s.setSendAndArchive);
@@ -16,6 +15,8 @@ export function ComposingTab() {
   const setDefaultReplyMode = useUIStore((s) => s.setDefaultReplyMode);
   const markAsReadBehavior = useUIStore((s) => s.markAsReadBehavior);
   const setMarkAsReadBehavior = useUIStore((s) => s.setMarkAsReadBehavior);
+
+  const setSettingsTab = useUIStore((s) => s.setSettingsTab);
 
   const [undoSendDelay, setUndoSendDelay] = useState("5");
   const [requestReadReceipts, setRequestReadReceipts] = useState(false);
@@ -69,6 +70,15 @@ export function ComposingTab() {
           checked={sendAndArchive}
           onToggle={() => setSendAndArchive(!sendAndArchive)}
         />
+        <p className="text-xs text-text-tertiary">
+          Signatures belong to an account.{" "}
+          <button
+            onClick={() => setSettingsTab("accounts")}
+            className="text-accent hover:text-accent-hover transition-colors"
+          >
+            Open Accounts
+          </button>
+        </p>
       </Section>
 
       <Section title="Read receipts">
@@ -115,11 +125,7 @@ export function ComposingTab() {
         </SettingRow>
       </Section>
 
-      <Section title="Signatures">
-        <SignatureEditor />
-      </Section>
-
-      <Section title="Templates">
+      <Section title="Templates" folded>
         <TemplateEditor />
       </Section>
     </>

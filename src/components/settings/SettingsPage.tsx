@@ -1,15 +1,13 @@
 import type { ComponentType } from "react";
-import { X, Settings, PenLine, Bell, Filter, Users, UserCircle, Puzzle, Keyboard, Sparkles, Brain, Info, type LucideIcon } from "lucide-react";
+import { X, Settings, PenLine, Bell, Filter, Users, UserCircle, Keyboard, Sparkles, Info, type LucideIcon } from "lucide-react";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useUIStore, type SettingsTab } from "@/stores/uiStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
-import { SemanticSearchSettings } from "./SemanticSearchSettings";
 import { GeneralTab } from "./tabs/GeneralTab";
 import { NotificationsTab } from "./tabs/NotificationsTab";
 import { ComposingTab } from "./tabs/ComposingTab";
 import { MailRulesTab } from "./tabs/MailRulesTab";
 import { PeopleTab } from "./tabs/PeopleTab";
-import { PluginsTab } from "./tabs/PluginsTab";
 import { AccountsTab } from "./tabs/AccountsTab";
 import { ShortcutsTab } from "./tabs/ShortcutsTab";
 import { IntelligenceTab } from "./tabs/IntelligenceTab";
@@ -17,15 +15,13 @@ import { AboutTab } from "./tabs/AboutTab";
 
 const tabs: { id: SettingsTab; label: string; icon: LucideIcon }[] = [
   { id: "general", label: "General", icon: Settings },
+  { id: "accounts", label: "Accounts", icon: UserCircle },
   { id: "notifications", label: "Notifications", icon: Bell },
   { id: "composing", label: "Composing", icon: PenLine },
   { id: "mail-rules", label: "Mail Rules", icon: Filter },
   { id: "people", label: "People", icon: Users },
-  { id: "plugins", label: "Plugins", icon: Puzzle },
-  { id: "accounts", label: "Accounts", icon: UserCircle },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
-  { id: "ai", label: "AI", icon: Sparkles },
-  { id: "semantic-search", label: "Semantic Search", icon: Brain },
+  { id: "ai", label: "AI & Search", icon: Sparkles },
   { id: "about", label: "About", icon: Info },
 ];
 
@@ -36,11 +32,9 @@ const tabContent: Record<SettingsTab, ComponentType> = {
   composing: ComposingTab,
   "mail-rules": MailRulesTab,
   people: PeopleTab,
-  plugins: PluginsTab,
   accounts: AccountsTab,
   shortcuts: ShortcutsTab,
   ai: IntelligenceTab,
-  "semantic-search": SemanticSearchSettings,
   about: AboutTab,
 };
 

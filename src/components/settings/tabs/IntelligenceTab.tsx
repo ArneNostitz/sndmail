@@ -4,6 +4,8 @@ import { TextField } from "@/components/ui/TextField";
 import { useAccountStore } from "@/stores/accountStore";
 import { getSecureSetting, getSetting, setSecureSetting, setSetting } from "@/services/db/settings";
 import { PROVIDER_MODELS, resolveModelId } from "@/services/ai/types";
+import { ChipGroup } from "../ChipGroup";
+import { SemanticSearchSettings } from "../SemanticSearchSettings";
 import { Section } from "../SettingsSection";
 import { SettingRow } from "../SettingRow";
 import { SelectField } from "../SelectField";
@@ -13,7 +15,7 @@ type AiProvider = "claude" | "openai" | "gemini" | "ollama" | "copilot";
 
 const AUTO_ARCHIVE_CATEGORIES = ["Updates", "Promotions", "Social", "Newsletters"] as const;
 
-/** Provider, key and model, then which AI features are switched on. */
+/** The AI provider and what it does, automatic archiving, and local search. */
 export function IntelligenceTab() {
   const accounts = useAccountStore((s) => s.accounts);
 
@@ -106,10 +108,19 @@ export function IntelligenceTab() {
 
   return (
     <>
-      <Section title="Provider">
-        <p className="text-xs text-text-tertiary mb-3">
-          Choose which AI provider to use for summarization, compose assistance, and smart categorization.
-        </p>
+      <Section title="AI">
+        <ToggleRow
+          label="Enable AI features"
+          description="Summaries, drafts, sorting and questions about your mail"
+          checked={aiEnabled}
+          onToggle={async () => {
+            const newVal = !aiEnabled;
+            setAiEnabled(newVal);
+            await setSetting("ai_enabled", newVal ? "true" : "false");
+          }}
+        />
+        {aiEnabled && (
+          <>
         <SettingRow label="AI Provider">
           <SelectField
             value={aiProvider}
@@ -136,9 +147,11 @@ export function IntelligenceTab() {
           {aiProvider === "ollama" && "Connect to a local Ollama or LMStudio server. No API key required."}
           {aiProvider === "copilot" && `Uses ${PROVIDER_MODELS.copilot.find((m) => m.id === copilotModel)?.label ?? copilotModel}. Requires a GitHub PAT with models:read permission.`}
         </p>
+          </>
+        )}
       </Section>
 
-      {aiProvider === "ollama" ? (
+      {aiEnabled && (aiProvider === "ollama" ? (
         <Section title="Local Server">
           <div className="space-y-3">
             <TextField
@@ -273,19 +286,10 @@ export function IntelligenceTab() {
             </div>
           </div>
         </Section>
-      )}
+      ))}
 
-      <Section title="Features">
-        <ToggleRow
-          label="Enable AI features"
-          description="Master toggle for all AI functionality"
-          checked={aiEnabled}
-          onToggle={async () => {
-            const newVal = !aiEnabled;
-            setAiEnabled(newVal);
-            await setSetting("ai_enabled", newVal ? "true" : "false");
-          }}
-        />
+      {aiEnabled && (
+      <Section title="What AI does">
         <ToggleRow
           label="Auto-categorize inbox"
           description="Use AI to refine rule-based categorization"
@@ -306,9 +310,6 @@ export function IntelligenceTab() {
             await setSetting("ai_auto_summarize", newVal ? "true" : "false");
           }}
         />
-      </Section>
-
-      <Section title="Auto-Draft Replies">
         <ToggleRow
           label="Auto-draft replies"
           description="Pre-populate the reply editor with an AI-generated draft"
@@ -365,30 +366,21 @@ export function IntelligenceTab() {
           </div>
         )}
       </Section>
+      )}
 
-      <Section title="Categories">
-        <p className="text-xs text-text-tertiary mb-1">
-          Incoming emails are automatically sorted using rule-based heuristics (Gmail labels, sender domain, headers). When AI is enabled, it refines results for better accuracy.
-        </p>
-        <p className="text-xs text-text-tertiary mb-3">
-          Enable auto-archive to skip the inbox for specific categories.
-        </p>
-        {AUTO_ARCHIVE_CATEGORIES.map((cat) => (
-          <ToggleRow
-            key={cat}
-            label={`Auto-archive ${cat}`}
-            description={`Skip inbox for ${cat.toLowerCase()} emails`}
-            checked={autoArchiveCategories.has(cat)}
-            onToggle={async () => {
-              const next = new Set(autoArchiveCategories);
-              if (next.has(cat)) next.delete(cat);
-              else next.add(cat);
-              setAutoArchiveCategories(next);
-              await setSetting("auto_archive_categories", [...next].join(","));
-            }}
-          />
-        ))}
+      <Section title="Skip the inbox">
+        <ChipGroup
+          label="Archive these categories on arrival"
+          options={AUTO_ARCHIVE_CATEGORIES.map((cat) => ({ value: cat, label: cat }))}
+          selected={autoArchiveCategories}
+          onChange={async (next) => {
+            setAutoArchiveCategories(next);
+            await setSetting("auto_archive_categories", [...next].join(","));
+          }}
+        />
       </Section>
+
+      <SemanticSearchSettings />
     </>
   );
 }

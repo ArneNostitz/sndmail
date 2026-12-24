@@ -30,7 +30,8 @@ jobs:
       - run: npm test
 
   rust:
-    runs-on: ubuntu-22.04
+    # The prebuilt ONNX Runtime needs glibc 2.38, which 22.04 does not have
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 

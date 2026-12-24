@@ -9,9 +9,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { invoke } from "@tauri-apps/api/core";
 import { useAccountStore } from "@/stores/accountStore";
-import { PluginsTab } from "./PluginsTab";
+import { CommonplaceSection } from "./CommonplaceSection";
 
-describe("PluginsTab", () => {
+describe("CommonplaceSection", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useAccountStore.setState({
@@ -22,7 +22,7 @@ describe("PluginsTab", () => {
   });
 
   it("grants access only to the mailboxes picked, and shows the token once", async () => {
-    render(<PluginsTab />);
+    render(<CommonplaceSection />);
 
     const create = screen.getByRole("button", { name: "Create access token" });
     expect(create).toBeDisabled();
@@ -41,7 +41,7 @@ describe("PluginsTab", () => {
   });
 
   it("revokes the grant", async () => {
-    render(<PluginsTab />);
+    render(<CommonplaceSection />);
 
     fireEvent.click(screen.getByRole("button", { name: "Revoke access" }));
 

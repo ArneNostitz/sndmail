@@ -3,11 +3,14 @@ import { getDb } from "@/services/db/connection";
 import { getSetting } from "@/services/db/settings";
 import { notify, reportError } from "@/stores/toastStore";
 import { useUIStore } from "@/stores/uiStore";
+import { explainIdleFailure, useIdleStatusStore, type IdleState } from "@/stores/idleStatusStore";
 import { drainWorkerPostprocessQueue } from "./postprocess";
 
 let workerOwnsSync = false;
 const WORKER_SYNC_TIMEOUT_MS = 15 * 60 * 1_000;
 const WORKER_SYNC_POLL_MS = 500;
+/** How often the app looks at what the helper wrote. Local reads only. */
+const WORKER_OBSERVE_MS = 1_000;
 
 /** Install/attach once the frontend has migrated its database schema. */
 export async function attachBackgroundWorker(): Promise<boolean> {
@@ -127,6 +130,25 @@ async function waitForWorkerSync(accountIds: string[], waitForResyncQueue: boole
   throw new Error(`The background mail helper did not confirm sync completion within 15 minutes.${suffix}`);
 }
 
+/** Mirror the helper's push connections, and say so once when one fails. */
+async function readPushStatus(db: Awaited<ReturnType<typeof getDb>>): Promise<void> {
+  const rows = await db.select<{ account_id: string; state: IdleState; error: string | null; email: string }[]>(
+    "SELECT p.account_id, p.state, p.error, a.email FROM worker_push_status p JOIN accounts a ON a.id = p.account_id",
+  );
+  for (const { account_id, state, error, email } of rows) {
+    const { statuses, reasons, setStatus } = useIdleStatusStore.getState();
+    const reason = state === "failed" ? error ?? undefined : undefined;
+    if (statuses[account_id] === state && reasons[account_id] === reason) continue;
+    setStatus(account_id, state, reason);
+    if (state === "failed") {
+      reportError(`${email} is not receiving new mail`, explainIdleFailure(reason), {
+        label: "Reconnect",
+        run: () => void wakeBackgroundWorker().catch(() => {}),
+      });
+    }
+  }
+}
+
 /** Refresh visible mail when the worker commits a completed account delta. */
 export function observeWorkerChanges(): () => void {
   let stopped = false;
@@ -159,12 +181,13 @@ export function observeWorkerChanges(): () => void {
           setSyncState("error", "Background mail helper is unavailable");
         }
       }
+      if (!stopped) await readPushStatus(db);
       if (!stopped) void drainWorkerPostprocessQueue();
     } catch {
       // The worker creates its journal after the main schema is initialized.
     }
   };
   void poll();
-  const interval = window.setInterval(() => { if (!stopped) void poll(); }, 3_000);
+  const interval = window.setInterval(() => { if (!stopped) void poll(); }, WORKER_OBSERVE_MS);
   return () => { stopped = true; window.clearInterval(interval); };
 }

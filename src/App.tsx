@@ -8,7 +8,7 @@ import { CommandPalette } from "./components/search/CommandPalette";
 import { ShortcutsHelp } from "./components/search/ShortcutsHelp";
 import { AskInbox } from "./components/search/AskInbox";
 import { useUIStore } from "./stores/uiStore";
-import { useAccountStore } from "./stores/accountStore";
+import { mailAccounts, useAccountStore } from "./stores/accountStore";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { runMigrations } from "./services/db/migrations";
 import { seedBuiltInGoogleCredentials } from "./services/gmail/builtInCredentials";
@@ -65,6 +65,8 @@ import { startSemanticSearchStatusObserver } from "./services/search/semanticSea
 
 /** How often a long initial sync pushes what it has stored so far to the UI. */
 const INCREMENTAL_REFRESH_MS = 1_500;
+/** Least time between two catch-ups when the window regains focus. */
+const FOCUS_CATCH_UP_MS = 60_000;
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { getGmailClient } from "./services/gmail/tokenManager";
 import { invoke } from "@tauri-apps/api/core";
@@ -251,6 +253,24 @@ export default function App() {
       window.removeEventListener("sndmail-open-signin-link", handleSignInLink);
       window.removeEventListener("sndmail-move-to-folder", handleMoveToFolder);
     };
+  }, []);
+
+  // Push covers the inbox. Coming back to the window also picks up what the
+  // server never announces: mail filed past the inbox, changes in other folders.
+  useEffect(() => {
+    let last = Date.now();
+    const catchUp = () => {
+      if (Date.now() - last < FOCUS_CATCH_UP_MS) return;
+      last = Date.now();
+      if (backgroundWorkerOwnsSync()) {
+        void wakeBackgroundWorker().catch(() => {});
+        return;
+      }
+      const ids = mailAccounts(useAccountStore.getState().accounts).filter((a) => a.isActive).map((a) => a.id);
+      if (ids.length > 0) void triggerSync(ids);
+    };
+    window.addEventListener("focus", catchUp);
+    return () => window.removeEventListener("focus", catchUp);
   }, []);
 
   // Listen for tray "Check for Mail" button

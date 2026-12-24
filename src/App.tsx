@@ -55,10 +55,6 @@ import {
   startPreCacheManager,
   stopPreCacheManager,
 } from "./services/attachments/preCacheManager";
-import {
-  startUpdateChecker,
-  stopUpdateChecker,
-} from "./services/updateManager";
 import { fetchSendAsAliases } from "./services/gmail/sendAs";
 import { refreshAfterAccountAdded } from "./services/accounts/accountLifecycle";
 import { startSemanticSearchStatusObserver } from "./services/search/semanticSearchRuntime";
@@ -78,7 +74,6 @@ import { MoveToFolderDialog } from "./components/email/MoveToFolderDialog";
 import { OfflineBanner } from "./components/ui/OfflineBanner";
 import { ToastHost } from "./components/ui/ToastHost";
 import { reportError } from "./stores/toastStore";
-import { UpdateToast } from "./components/ui/UpdateToast";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { formatSyncError } from "./utils/networkErrors";
 import { getThemeById, COLOR_THEMES } from "./constants/themes";
@@ -505,9 +500,6 @@ export default function App() {
           const count = await getIncompleteTaskCount(activeAcct);
           useTaskStore.getState().setIncompleteCount(count);
         }
-
-        // Start auto-update checker
-        startUpdateChecker();
       } catch (err) {
         console.error("Failed to initialize:", err);
       }
@@ -531,7 +523,6 @@ export default function App() {
       stopBundleChecker();
       stopQueueProcessor();
       stopPreCacheManager();
-      stopUpdateChecker();
       unregisterComposeShortcut();
       deepLinkCleanupRef.current?.();
       workerChangeCleanupRef.current?.();
@@ -718,7 +709,6 @@ export default function App() {
         <Composer />
       </ErrorBoundary>
       <UndoSendToast />
-      <UpdateToast />
       <ErrorBoundary name="CommandPalette">
         <CommandPalette
           isOpen={showCommandPalette}

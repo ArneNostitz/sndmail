@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { stripRemoteImages, restoreRemoteImages, hasBlockedImages } from "./imageBlocker";
+import { stripRemoteImages, restoreRemoteImages, hasRemoteImages } from "./imageBlocker";
 
 describe("stripRemoteImages", () => {
   it("blocks remote http images", () => {
@@ -72,23 +72,32 @@ describe("restoreRemoteImages", () => {
   });
 });
 
-describe("hasBlockedImages", () => {
-  it("returns true when blocked images exist", () => {
-    const html = '<img data-blocked-src="https://cdn.example.com/img.png" src="" />';
-    expect(hasBlockedImages(html)).toBe(true);
+describe("hasRemoteImages", () => {
+  it.each([
+    '<img src="https://a.com/p.gif">',
+    '<img src="//a.com/p.gif">',
+    '<div style="background:url(&quot;https://a.com/p.gif&quot;)">x</div>',
+    "<div style=\"background-image: url('https://a.com/p.gif')\">x</div>",
+    '<img srcset="https://a.com/1.png 1x, https://a.com/2.png 2x">',
+    '<picture><source srcset="https://a.com/p.webp"><img src="data:image/png;base64,abc"></picture>',
+    '<table background="https://a.com/bg.png"></table>',
+    '<input type="image" src="https://a.com/b.png">',
+    '<video poster="https://a.com/p.jpg"></video>',
+    '<style>.a { background: url(https://a.com/p.gif) }</style><p>x</p>',
+    '<svg><image href="https://a.com/p.gif"></image></svg>',
+  ])("detects %s", (html) => {
+    expect(hasRemoteImages(html)).toBe(true);
   });
 
-  it("returns false when no blocked images", () => {
-    const html = '<img src="https://cdn.example.com/img.png" />';
-    expect(hasBlockedImages(html)).toBe(false);
-  });
-
-  it("returns false for empty HTML", () => {
-    expect(hasBlockedImages("")).toBe(false);
-  });
-
-  it("returns false for data-blocked-src with data: URI", () => {
-    const html = '<img data-blocked-src="data:image/png;base64,abc" />';
-    expect(hasBlockedImages(html)).toBe(false);
+  it.each([
+    "",
+    '<a href="https://a.com/page">https://a.com/page</a>',
+    "<p>Use url(https://a.com) or src=\"https://a.com/x.png\"</p>",
+    '<img src="data:image/png;base64,abc">',
+    '<img srcset="data:image/png;base64,//abc 1x">',
+    '<img src="cid:image001@example.com">',
+    '<div style="background:url(data:image/png;base64,abc)">x</div>',
+  ])("ignores %s", (html) => {
+    expect(hasRemoteImages(html)).toBe(false);
   });
 });

@@ -1,7 +1,7 @@
 import { useRef, useCallback, useLayoutEffect, useMemo, useState, useEffect } from "react";
 import { ImageOff } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { stripRemoteImages, hasBlockedImages } from "@/utils/imageBlocker";
+import { stripRemoteImages, hasRemoteImages } from "@/utils/imageBlocker";
 import { addToAllowlist } from "@/services/db/imageAllowlist";
 import { sanitizeHtml } from "@/utils/sanitize";
 import { linkifyPlainText } from "@/utils/linkify";
@@ -32,7 +32,7 @@ import {
   registerEmailNavigationHandler,
 } from "@/services/links/emailNavigation";
 import { highlightSearchTerms } from "@/utils/searchHighlight";
-import { EMAIL_FRAME_CSP, EMAIL_FRAME_SANDBOX } from "@/utils/emailFramePolicy";
+import { EMAIL_FRAME_CSP, EMAIL_FRAME_CSP_BLOCKED, EMAIL_FRAME_SANDBOX } from "@/utils/emailFramePolicy";
 
 export interface EmailSelectionRequest {
   position: { x: number; y: number };
@@ -213,7 +213,7 @@ export function EmailRenderer({
 
   const blocked = useMemo(() => {
     if (!shouldBlock || !sanitizedBody) return false;
-    return hasBlockedImages(stripRemoteImages(sanitizedBody));
+    return hasRemoteImages(sanitizedBody);
   }, [shouldBlock, sanitizedBody]);
 
   const openExternal = useCallback((url: string) => {
@@ -388,7 +388,7 @@ export function EmailRenderer({
     doc.write(`<!DOCTYPE html>
 <html>
 <head>
-  <meta http-equiv="Content-Security-Policy" content="${EMAIL_FRAME_CSP}">
+  <meta http-equiv="Content-Security-Policy" content="${shouldBlock ? EMAIL_FRAME_CSP_BLOCKED : EMAIL_FRAME_CSP}">
   <style>
     body {
       margin: 0;
@@ -460,7 +460,7 @@ export function EmailRenderer({
       cancelAnimationFrame(rafRef.current);
       cancelAnimationFrame(bindRaf);
     };
-  }, [bodyHtml, isDark, isPlainText, rendererId, highlightKey]);
+  }, [bodyHtml, isDark, isPlainText, rendererId, highlightKey, shouldBlock]);
 
   const handleLoadImages = useCallback(() => {
     setOverrideShow(true);
@@ -575,6 +575,9 @@ export function EmailRenderer({
         </div>
       )}
       <iframe
+        // A document keeps every CSP it was ever given, across doc.open() too:
+        // loading images needs a new frame, not a rewritten one
+        key={shouldBlock ? "blocked" : "open"}
         ref={iframeRef}
         sandbox={EMAIL_FRAME_SANDBOX}
         className={`w-full border-0 ${isDark && !isPlainText ? "rounded-md" : ""}`}

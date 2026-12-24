@@ -70,6 +70,8 @@ export function startAutoSave(accountId: string): void {
   stopAutoSave();
   currentAccountId = accountId;
 
+  if (useComposerStore.getState().needsSave) scheduleSave();
+
   // Subscribe to store changes — trigger debounced save on any field change
   unsubscribe = useComposerStore.subscribe(
     (state, prevState) => {

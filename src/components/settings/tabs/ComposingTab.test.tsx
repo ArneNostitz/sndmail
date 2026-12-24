@@ -9,6 +9,8 @@ vi.mock("@/services/db/settings", () => ({
   }),
 }));
 
+vi.mock("../ScheduledEmailsSection", () => ({ ScheduledEmailsSection: () => null }));
+
 import { useUIStore } from "@/stores/uiStore";
 import { setSetting } from "@/services/db/settings";
 import { ComposingTab } from "./ComposingTab";

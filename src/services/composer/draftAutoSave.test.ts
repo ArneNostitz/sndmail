@@ -33,8 +33,8 @@ describe("draftAutoSave", () => {
       inReplyToMessageId: null,
       showCcBcc: false,
       draftId: null,
-      undoSendTimer: null,
-      undoSendVisible: false,
+      pendingSends: [],
+      needsSave: false,
       attachments: [],
       lastSavedAt: null,
       isSaving: false,
@@ -69,6 +69,13 @@ describe("draftAutoSave", () => {
     // Draft should now be saved
     expect(useComposerStore.getState().draftId).toBe("draft-1");
     expect(useComposerStore.getState().lastSavedAt).not.toBeNull();
+  });
+
+  it("saves a restored message without waiting for an edit", async () => {
+    useComposerStore.setState({ needsSave: true });
+    startAutoSave("account-1");
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(useComposerStore.getState().draftId).toBe("draft-1");
   });
 
   it("does not save when composer is closed", async () => {

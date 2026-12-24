@@ -869,6 +869,17 @@ export const MIGRATIONS = [
       UPDATE threads SET merged_into = NULL, merged_by = NULL WHERE merged_by = 'subject';
     `,
   },
+  {
+    version: 35,
+    description: "Scheduled mail keeps its sender, receipt request and failure reason",
+    sql: `
+      -- Everything scheduled went out from the account's own address, whatever
+      -- the composer had picked, and a failure left no trace.
+      ALTER TABLE scheduled_emails ADD COLUMN from_email TEXT;
+      ALTER TABLE scheduled_emails ADD COLUMN request_read_receipt INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE scheduled_emails ADD COLUMN error_message TEXT;
+    `,
+  },
 ];
 
 /**

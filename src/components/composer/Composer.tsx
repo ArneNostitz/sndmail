@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { reportError } from "@/stores/toastStore";
+import { notify, reportError } from "@/stores/toastStore";
 import { CSSTransition } from "react-transition-group";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -18,12 +18,11 @@ import { TemplatePicker } from "./TemplatePicker";
 import { FromSelector } from "./FromSelector";
 import { useComposerStore } from "@/stores/composerStore";
 import { useAccountStore } from "@/stores/accountStore";
-import { useUIStore } from "@/stores/uiStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
 import { matchesKey } from "@/hooks/useKeyboardShortcuts";
-import { sendEmail, archiveThread, deleteDraft as deleteDraftAction } from "@/services/emailActions";
+import { deleteDraft as deleteDraftAction } from "@/services/emailActions";
+import { sendAfterUndoDelay } from "@/services/composer/pendingSend";
 import { buildRawEmail } from "@/utils/emailBuilder";
-import { upsertContact } from "@/services/db/contacts";
 import { getSetting } from "@/services/db/settings";
 import { insertScheduledEmail } from "@/services/db/scheduledEmails";
 import { getDefaultSignature } from "@/services/db/signatures";
@@ -34,6 +33,8 @@ import { getTemplatesForAccount, type DbTemplate } from "@/services/db/templates
 import { readFileAsBase64 } from "@/utils/fileUtils";
 import { interpolateVariables } from "@/utils/templateVariables";
 import { sanitizeHtml } from "@/utils/sanitize";
+import { appendSignature } from "@/utils/signatureBlock";
+import { formatDateTime } from "@/utils/date";
 
 import { Tooltip } from "@/components/ui/Tooltip";
 export function Composer() {
@@ -310,11 +311,10 @@ export function Composer() {
     }
   }, [addAttachment]);
 
-  const getFullHtml = useCallback(() => {
-    const editorHtml = editor?.getHTML() ?? "";
-    if (!signatureHtml) return editorHtml;
-    return `${editorHtml}<div style="margin-top:16px;border-top:1px solid #e5e5e5;padding-top:12px">${sanitizeHtml(signatureHtml)}</div>`;
-  }, [editor, signatureHtml]);
+  const getFullHtml = useCallback(
+    () => appendSignature(editor?.getHTML() ?? "", signatureHtml),
+    [editor, signatureHtml],
+  );
 
   const handleSend = useCallback(async () => {
     if (!sendAccountId || !sendAccount || sendingRef.current) return;
@@ -345,60 +345,36 @@ export function Composer() {
         : undefined,
     });
 
-    // Get undo send delay
-    const delaySetting = await getSetting("undo_send_delay_seconds");
-    const delay = parseInt(delaySetting ?? "5", 10) * 1000;
-    const currentDraftId = state.draftId;
-
-    let sendTimer: ReturnType<typeof setTimeout> | null = null;
-    let sendStarted = false;
-    const sendNow = async () => {
-      if (sendStarted) return;
-      sendStarted = true;
-      useComposerStore.getState().clearUndoSend();
-      try {
-        await sendEmail(sendAccountId, raw, state.threadId ?? undefined);
-
-        // Delete draft if it was saved
-        if (currentDraftId) {
-          try { await deleteDraftAction(sendAccountId, currentDraftId); } catch { /* ignore */ }
-        }
-
-        // Send & archive: remove from inbox if replying to a thread
-        if (useUIStore.getState().sendAndArchive && state.threadId) {
-          try { await archiveThread(sendAccountId, state.threadId, []); } catch { /* ignore */ }
-        }
-
-        // Update contacts frequency
-        for (const addr of [...state.to, ...state.cc, ...state.bcc]) {
-          await upsertContact(addr, null);
-        }
-      } catch (err) {
-        reportError("Email not sent", err);
-      } finally {
-        useComposerStore.getState().clearUndoSend();
-        sendingRef.current = false;
-      }
-    };
-    const cancelSend = () => {
-      if (sendTimer) clearTimeout(sendTimer);
+    try {
+      await sendAfterUndoDelay({
+        accountId: sendAccountId,
+        raw,
+        draft: {
+          mode: state.mode,
+          to: state.to,
+          cc: state.cc,
+          bcc: state.bcc,
+          subject: state.subject,
+          bodyHtml: editor?.getHTML() ?? "",
+          threadId: state.threadId,
+          inReplyToMessageId: state.inReplyToMessageId,
+          originalRecipients: state.originalRecipients,
+          fromEmail: senderEmail,
+          accountId: sendAccountId,
+          draftId: state.draftId,
+          attachments: state.attachments,
+          requestReadReceipt: state.requestReadReceipt,
+        },
+      });
+      closeComposer();
+    } catch (err) {
+      reportError("Email not sent", err);
+    } finally {
+      // Only guards this one hand-over. The next message must be free to go
+      // while this one waits out its undo delay.
       sendingRef.current = false;
-    };
-    const skipSend = () => {
-      if (sendTimer) clearTimeout(sendTimer);
-      void sendNow();
-    };
-
-    // Show undo send UI
-    state.setUndoSendVisible(true);
-    state.setUndoSendDeadline(Date.now() + delay, delay);
-    state.setUndoSendActions(cancelSend, skipSend);
-
-    sendTimer = setTimeout(() => void sendNow(), delay);
-
-    state.setUndoSendTimer(sendTimer);
-    closeComposer();
-  }, [sendAccountId, sendAccount, closeComposer, getFullHtml]);
+    }
+  }, [sendAccountId, sendAccount, closeComposer, getFullHtml, editor]);
 
   const handleSchedule = useCallback(async (scheduledAt: number) => {
     if (!sendAccountId || !sendAccount) return;
@@ -415,37 +391,30 @@ export function Composer() {
         })))
       : null;
 
-    await insertScheduledEmail({
-      accountId: sendAccountId,
-      toAddresses: state.to.join(", "),
-      ccAddresses: state.cc.length > 0 ? state.cc.join(", ") : null,
-      bccAddresses: state.bcc.length > 0 ? state.bcc.join(", ") : null,
-      subject: state.subject,
-      bodyHtml: html,
-      replyToMessageId: state.inReplyToMessageId,
-      threadId: state.threadId,
-      scheduledAt,
-      signatureId: null,
-    });
-
-    // Store attachment data if present
-    if (attachmentData) {
-      // The insertScheduledEmail doesn't have an attachmentPaths param,
-      // so we update it separately via the existing column
-      const { getDb } = await import("@/services/db/connection");
-      const db = await getDb();
-      // Get the most recently inserted scheduled email for this account
-      const rows = await db.select<{ id: string }[]>(
-        "SELECT id FROM scheduled_emails WHERE account_id = $1 ORDER BY created_at DESC LIMIT 1",
-        [sendAccountId],
-      );
-      if (rows[0]) {
-        await db.execute(
-          "UPDATE scheduled_emails SET attachment_paths = $1 WHERE id = $2",
-          [attachmentData, rows[0].id],
-        );
-      }
+    try {
+      await insertScheduledEmail({
+        accountId: sendAccountId,
+        fromEmail: state.fromEmail ?? sendAccount.email,
+        toAddresses: state.to.join(", "),
+        ccAddresses: state.cc.length > 0 ? state.cc.join(", ") : null,
+        bccAddresses: state.bcc.length > 0 ? state.bcc.join(", ") : null,
+        subject: state.subject,
+        bodyHtml: html,
+        replyToMessageId: state.inReplyToMessageId,
+        threadId: state.threadId,
+        scheduledAt,
+        attachments: attachmentData,
+        requestReadReceipt: state.requestReadReceipt,
+      });
+    } catch (err) {
+      reportError("Email not scheduled", err);
+      return;
     }
+    notify(
+      "success",
+      `Scheduled for ${formatDateTime(scheduledAt * 1000)}`,
+      "Edit or delete it in Settings > Composing.",
+    );
 
     stopAutoSave();
     // Delete the draft if exists

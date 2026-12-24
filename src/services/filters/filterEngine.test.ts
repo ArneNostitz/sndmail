@@ -1,7 +1,69 @@
-import { describe, it, expect } from "vitest";
-import { messageMatchesFilter, computeFilterActions } from "./filterEngine";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { messageMatchesFilter, computeFilterActions, applyFiltersToMessages } from "./filterEngine";
 import type { FilterCriteria, FilterActions } from "../db/filters";
 import { createMockParsedMessage } from "@/test/mocks";
+import { getEnabledFiltersForAccount } from "../db/filters";
+import { getAccount } from "../db/accounts";
+import * as actions from "../emailActions";
+
+vi.mock("../db/filters", () => ({ getEnabledFiltersForAccount: vi.fn() }));
+vi.mock("../db/accounts", () => ({ getAccount: vi.fn() }));
+vi.mock("../emailActions", () => {
+  const ok = () => vi.fn(() => Promise.resolve({ success: true }));
+  return {
+    addThreadLabel: ok(),
+    removeThreadLabel: ok(),
+    markThreadRead: ok(),
+    starThread: ok(),
+    moveImapThread: ok(),
+    archiveThread: ok(),
+    trashThread: ok(),
+  };
+});
+
+describe("applyFiltersToMessages", () => {
+  const run = async (provider: string, filter: FilterActions) => {
+    vi.mocked(getAccount).mockResolvedValue({ provider } as never);
+    vi.mocked(getEnabledFiltersForAccount).mockResolvedValue([
+      { criteria_json: "{}", actions_json: JSON.stringify(filter) },
+    ] as never);
+    await applyFiltersToMessages("acc-1", [createMockParsedMessage()]);
+  };
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it("archives on IMAP by moving the new messages", async () => {
+    await run("imap", { archive: true });
+
+    expect(actions.archiveThread).toHaveBeenCalledWith("acc-1", "thread-1", ["msg-1"]);
+  });
+
+  it("moves once to the label's folder when a rule labels and archives", async () => {
+    await run("imap", { applyLabel: "folder-Projects", archive: true, markRead: true });
+
+    expect(actions.moveImapThread).toHaveBeenCalledWith("acc-1", "thread-1", ["msg-1"], "folder-Projects");
+    expect(actions.archiveThread).not.toHaveBeenCalled();
+    expect(vi.mocked(actions.markThreadRead).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(actions.moveImapThread).mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("lets trash win on IMAP", async () => {
+    await run("imap", { applyLabel: "folder-Projects", archive: true, trash: true });
+
+    expect(actions.trashThread).toHaveBeenCalledWith("acc-1", "thread-1", ["msg-1"]);
+    expect(actions.moveImapThread).not.toHaveBeenCalled();
+    expect(actions.archiveThread).not.toHaveBeenCalled();
+  });
+
+  it("keeps using label changes on Gmail", async () => {
+    await run("gmail_api", { trash: true });
+
+    expect(actions.addThreadLabel).toHaveBeenCalledWith("acc-1", "thread-1", "TRASH");
+    expect(actions.removeThreadLabel).toHaveBeenCalledWith("acc-1", "thread-1", "INBOX");
+    expect(actions.trashThread).not.toHaveBeenCalled();
+  });
+});
 
 describe("messageMatchesFilter", () => {
   it("matches from criteria (case-insensitive)", () => {

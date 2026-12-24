@@ -421,11 +421,11 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Undo send",
         summary: "Brief window to cancel a sent email.",
         description:
-          "After you hit send, a toast notification appears with an \"Undo\" button. Click it to cancel the send before the email is actually delivered. You can set how long this window lasts — from 5 to 30 seconds. During the undo window, the email is queued locally but not yet sent to Gmail's servers. Once the window expires, the email is sent and cannot be recalled.",
+          "After you hit send, a toast counts down with a \"Cancel\" and a \"Send now\" button. Cancel stops the send and reopens the message in the composer. Every message has its own countdown, so you can send several in a row. You can set how long this window lasts — from 5 to 30 seconds. During the undo window, the email has not left your computer yet. Once the window expires, the email is sent and cannot be recalled.",
         tips: [
           { text: "Set the undo delay (5-30 seconds) in Settings > Composing." },
           { text: "The undo toast appears at the bottom of the screen after sending." },
-          { text: "Closing the app during the undo window will still send the email." },
+          { text: "Closing the window still sends the email. Quitting sndMail during the undo window does not." },
         ],
         relatedSettingsTab: "composing",
       },
@@ -435,12 +435,12 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Schedule send",
         summary: "Write now, send later at a chosen time.",
         description:
-          "Compose an email and schedule it to be sent at a specific date and time. This is useful for writing emails after hours, on weekends, or in different time zones without sending them immediately. Choose from quick presets (tomorrow morning, Monday morning) or pick a custom date and time. Scheduled emails appear in your Drafts until they're sent. You can cancel or reschedule them before the send time.",
+          "Compose an email and schedule it to be sent at a specific date and time. This is useful for writing emails after hours, on weekends, or in different time zones without sending them immediately. Choose from quick presets (tomorrow morning, Monday morning) or pick a custom date and time. Scheduled emails are listed in Settings > Composing until they're sent, where you can edit or delete them. sndMail has to be running at the send time; if it is not, the email goes out the next time you open it.",
         tips: [
           { text: "Click the dropdown arrow next to the Send button to schedule." },
           { text: "Quick presets: Tomorrow Morning (9am), Tomorrow Afternoon (1pm), Monday Morning." },
-          { text: "View and manage scheduled emails in Settings > Composing." },
-          { text: "Cancel a scheduled email any time before it sends." },
+          { text: "Edit reopens the email in the composer, so you can change it, send it now or pick a new time." },
+          { text: "An email that could not be sent stays in the list with the reason." },
         ],
       },
       {
@@ -819,7 +819,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Snooze",
         summary: "Temporarily hide a thread, resurface it later.",
         description:
-          "Snooze removes a thread from your inbox and brings it back at a date and time you choose. This lets you defer emails you can't handle right now without losing track of them. When the snooze time arrives, the thread reappears in your inbox as if it just arrived. Snoozed threads are visible in the Snoozed folder in the sidebar. Technically, snoozing removes the INBOX label and adds a SNOOZED label.",
+          "Snooze removes a thread from your inbox and brings it back at a date and time you choose. This lets you defer emails you can't handle right now without losing track of them. When the snooze time arrives, the thread reappears in your inbox as if it just arrived. Snoozed threads are visible in the Snoozed folder in the sidebar. A Gmail thread is also archived in Gmail until then, so it leaves the inbox on your other devices. Threads in IMAP accounts are snoozed on this computer only.",
         tips: [
           { text: "Click the snooze icon in the thread action bar." },
           { text: "Choose from presets (later today, tomorrow, next week) or pick a custom time." },

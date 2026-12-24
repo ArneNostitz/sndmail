@@ -2,13 +2,13 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import type { Thread } from "@/stores/threadStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
+import { reportError } from "@/stores/toastStore";
 import { useActiveLabel } from "@/hooks/useRouteNavigation";
 import { archiveThread, trashThread, permanentDeleteThread, markThreadRead, starThread, spamThread } from "@/services/emailActions";
 import { confirmDelete } from "@/utils/confirmDelete";
-import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
+import { pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
 import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
 import { snoozeThread } from "@/services/snooze/snoozeManager";
-import { getGmailClient } from "@/services/gmail/tokenManager";
 import { SnoozeDialog } from "./SnoozeDialog";
 import { FollowUpDialog } from "./FollowUpDialog";
 import { Archive, Trash2, MailOpen, Mail, Star, Clock, Ban, Pin, MailMinus, BellRing, VolumeX, Reply, ReplyAll, Forward, FolderInput, Printer, Download, ExternalLink, PanelRightClose, PanelRightOpen, ListTodo, MessagesSquare, MoreHorizontal } from "lucide-react";
@@ -130,14 +130,13 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
     if (isTrashView && !(await confirmDelete(1, true))) return;
     if (isTrashView) {
       await permanentDeleteThread(threadAccountId, thread.id, []);
-      await deleteThreadFromDb(threadAccountId, thread.id);
     } else if (isDraftsView) {
       removeThread(thread.id);
       try {
-        const client = await getGmailClient(threadAccountId);
-        await deleteDraftsForThread(client, threadAccountId, thread.id);
+        await deleteDraftsForThread(threadAccountId, thread.id);
       } catch (err) {
-        console.error("Failed to delete drafts:", err);
+        reportError("Could not delete the draft", err);
+        window.dispatchEvent(new Event("sndmail-sync-done"));
       }
     } else {
       await trashThread(threadAccountId, thread.id, []);

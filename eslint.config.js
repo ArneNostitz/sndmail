@@ -20,7 +20,6 @@ export default tseslint.config(
       "**/dist/**",
       "**/src-tauri/**",
       "**/target/**",
-      "**/landing/**",
       "**/node_modules/**",
       ".claude/**",
     ],

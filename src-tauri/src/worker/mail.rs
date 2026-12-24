@@ -1007,6 +1007,7 @@ async fn store_gmail_thread(
             sqlx::query("INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES (?, ?, ?)")
                 .bind(account).bind(id).bind(label).execute(&mut *db).await.map_err(db_error)?;
         }
+        keep_snooze(db, account, id, messages, &previously_stored).await?;
         Ok::<(), String>(())
     }.await;
     match result {
@@ -1037,6 +1038,32 @@ async fn store_gmail_thread(
             Err(error)
         }
     }
+}
+
+/// Snoozing is local, so keep it across the label rewrite. Only a new message
+/// in the inbox (or a trip to Trash/Spam) ends it: a stale INBOX must not.
+async fn keep_snooze(db: &mut SqliteConnection, account: &str, thread: &str, messages: &[Value], previously_stored: &HashSet<String>) -> Result<(), String> {
+    let snoozed: i64 = sqlx::query_scalar("SELECT COALESCE(is_snoozed, 0) FROM threads WHERE account_id = ? AND id = ?")
+        .bind(account).bind(thread).fetch_optional(&mut *db).await.map_err(db_error)?.unwrap_or(0);
+    if snoozed == 0 { return Ok(()); }
+    let statements: &[&str] = if ends_snooze(messages, previously_stored) {
+        &["UPDATE threads SET is_snoozed = 0, snooze_until = NULL WHERE account_id = ? AND id = ?"]
+    } else {
+        &["INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES (?, ?, 'SNOOZED')",
+          "DELETE FROM thread_labels WHERE account_id = ? AND thread_id = ? AND label_id = 'INBOX'"]
+    };
+    for statement in statements {
+        sqlx::query(statement).bind(account).bind(thread).execute(&mut *db).await.map_err(db_error)?;
+    }
+    Ok(())
+}
+
+fn ends_snooze(messages: &[Value], previously_stored: &HashSet<String>) -> bool {
+    messages.iter().any(|message| {
+        let has = |label: &str| message["labelIds"].as_array().is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(label)));
+        let new = message["id"].as_str().is_some_and(|id| !previously_stored.contains(id));
+        has("TRASH") || has("SPAM") || (new && has("INBOX") && !has("SENT"))
+    })
 }
 
 fn gmail_has_attachment(part: &Value) -> bool {
@@ -1852,8 +1879,18 @@ async fn store_imap_message(
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_gmail_body, decrypt, encrypt, error_category, find_gmail_body_part, gmail_error_reason, gmail_imap_config, gmail_retry_delay, idle_backoff, is_gmail_rate_reason, oauth_refresh_error, GMAIL_ACCESS_NOT_GRANTED, GMAIL_API_DISABLED, IDLE_MAX_BACKOFF, IDLE_MIN_BACKOFF};
+    use super::{decode_gmail_body, decrypt, encrypt, error_category, find_gmail_body_part, gmail_error_reason, gmail_imap_config, gmail_retry_delay, idle_backoff, is_gmail_rate_reason, oauth_refresh_error, ends_snooze, GMAIL_ACCESS_NOT_GRANTED, GMAIL_API_DISABLED, IDLE_MAX_BACKOFF, IDLE_MIN_BACKOFF};
     use base64::Engine;
+
+    #[test]
+    fn snooze_ends_only_on_a_new_inbox_message_or_a_bin() {
+        let stored = std::collections::HashSet::from(["a".to_string()]);
+        let message = |id: &str, labels: &[&str]| serde_json::json!({ "id": id, "labelIds": labels });
+        assert!(!ends_snooze(&[message("a", &["INBOX"])], &stored));
+        assert!(!ends_snooze(&[message("b", &["SENT"])], &stored));
+        assert!(ends_snooze(&[message("a", &[]), message("b", &["INBOX"])], &stored));
+        assert!(ends_snooze(&[message("a", &["TRASH"])], &stored));
+    }
 
     #[test]
     fn oauth_failures_keep_only_allowlisted_codes_and_http_status() {

@@ -29,7 +29,7 @@ vi.mock("@/services/db/threadCategories", () => ({
 }));
 
 vi.mock("@/services/snooze/snoozeManager", () => ({
-  snoozeThread: vi.fn(() => Promise.resolve()),
+  snoozeThread: vi.fn(() => Promise.resolve({ success: true })),
 }));
 
 vi.mock("@/stores/threadStore", () => {
@@ -209,7 +209,7 @@ describe("executeQuickStep", () => {
     const result = await executeQuickStep(step, ["t1"], "acct-1");
 
     expect(result.success).toBe(true);
-    expect(snoozeThread).toHaveBeenCalledWith("acct-1", "t1", expect.any(Number));
+    expect(snoozeThread).toHaveBeenCalledWith("acct-1", "t1", Date.parse("2024-01-01T01:00:00Z") / 1000);
 
     vi.useRealTimers();
   });

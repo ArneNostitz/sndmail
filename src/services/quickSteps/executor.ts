@@ -1,13 +1,26 @@
 import type { QuickStep, QuickStepAction, QuickStepExecutionResult } from "./types";
 import { ACTION_TYPE_METADATA } from "./types";
-import { archiveThread, trashThread, markThreadRead, starThread, spamThread, addThreadLabel, removeThreadLabel } from "../emailActions";
+import { archiveThread, trashThread, markThreadRead, starThread, spamThread, addThreadLabel, removeThreadLabel, moveImapThread, type ActionResult } from "../emailActions";
 import {
   pinThread as pinThreadDb,
   unpinThread as unpinThreadDb,
 } from "../db/threads";
 import { setThreadCategory } from "../db/threadCategories";
 import { snoozeThread } from "../snooze/snoozeManager";
+import { useAccountStore } from "@/stores/accountStore";
 import { useThreadStore } from "@/stores/threadStore";
+
+/** A refusal is reported by the action itself; here it only stops the chain. */
+function assertDone(result: ActionResult): void {
+  if (!result.success) throw new Error(result.error ?? "The server refused the action");
+}
+
+async function onEach(
+  threadIds: string[],
+  run: (threadId: string) => Promise<ActionResult>,
+): Promise<void> {
+  (await Promise.all(threadIds.map(run))).forEach(assertDone);
+}
 
 /**
  * Execute a single action for a set of threads.
@@ -18,29 +31,32 @@ async function executeSingleAction(
   threadIds: string[],
   accountId: string,
 ): Promise<void> {
+  // IMAP has folders instead of labels
+  const isImap =
+    useAccountStore.getState().accounts.find((a) => a.id === accountId)?.provider === "imap";
   switch (action.type) {
     case "archive":
-      await Promise.all(threadIds.map((id) => archiveThread(accountId, id, [])));
+      await onEach(threadIds, (id) => archiveThread(accountId, id, []));
       break;
 
     case "trash":
-      await Promise.all(threadIds.map((id) => trashThread(accountId, id, [])));
+      await onEach(threadIds, (id) => trashThread(accountId, id, []));
       break;
 
     case "markRead":
-      await Promise.all(threadIds.map((id) => markThreadRead(accountId, id, [], true)));
+      await onEach(threadIds, (id) => markThreadRead(accountId, id, [], true));
       break;
 
     case "markUnread":
-      await Promise.all(threadIds.map((id) => markThreadRead(accountId, id, [], false)));
+      await onEach(threadIds, (id) => markThreadRead(accountId, id, [], false));
       break;
 
     case "star":
-      await Promise.all(threadIds.map((id) => starThread(accountId, id, [], true)));
+      await onEach(threadIds, (id) => starThread(accountId, id, [], true));
       break;
 
     case "unstar":
-      await Promise.all(threadIds.map((id) => starThread(accountId, id, [], false)));
+      await onEach(threadIds, (id) => starThread(accountId, id, [], false));
       break;
 
     case "pin":
@@ -62,7 +78,10 @@ async function executeSingleAction(
         const labelId = action.params.labelId;
         const threadMap = new Map(useThreadStore.getState().threads.map((t) => [t.id, t]));
         await Promise.all(threadIds.map(async (id) => {
-          await addThreadLabel(accountId, id, labelId);
+          const result = isImap
+            ? await moveImapThread(accountId, id, [], labelId)
+            : await addThreadLabel(accountId, id, labelId);
+          assertDone(result);
           const thread = threadMap.get(id);
           if (thread && !thread.labelIds.includes(labelId)) {
             useThreadStore.getState().updateThread(id, {
@@ -78,7 +97,11 @@ async function executeSingleAction(
         const labelId = action.params.labelId;
         const threadMap = new Map(useThreadStore.getState().threads.map((t) => [t.id, t]));
         await Promise.all(threadIds.map(async (id) => {
-          await removeThreadLabel(accountId, id, labelId);
+          // On IMAP the label is the folder, so removing it returns the mail
+          const result = isImap
+            ? await moveImapThread(accountId, id, [], "INBOX", labelId)
+            : await removeThreadLabel(accountId, id, labelId);
+          assertDone(result);
           const thread = threadMap.get(id);
           if (thread) {
             useThreadStore.getState().updateThread(id, {
@@ -124,17 +147,18 @@ async function executeSingleAction(
 
     case "snooze":
       if (action.params?.snoozeDuration) {
-        const until = Date.now() + action.params.snoozeDuration;
-        await Promise.all(threadIds.map((id) => snoozeThread(accountId, id, until)));
+        // snooze_until is in seconds, the duration in milliseconds
+        const until = Math.floor((Date.now() + action.params.snoozeDuration) / 1000);
+        await onEach(threadIds, (id) => snoozeThread(accountId, id, until));
       }
       break;
 
     case "spam":
-      await Promise.all(threadIds.map((id) => spamThread(accountId, id, [], true)));
+      await onEach(threadIds, (id) => spamThread(accountId, id, [], true));
       break;
 
     case "notSpam":
-      await Promise.all(threadIds.map((id) => spamThread(accountId, id, [], false)));
+      await onEach(threadIds, (id) => spamThread(accountId, id, [], false));
       break;
   }
 }

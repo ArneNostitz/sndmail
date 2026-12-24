@@ -6,15 +6,14 @@ import Placeholder from "@tiptap/extension-placeholder";
 import { Reply, ReplyAll, Forward, Send, Maximize2, RotateCcw, X, Loader2 } from "lucide-react";
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
-import { useUIStore } from "@/stores/uiStore";
-import { sendEmail, archiveThread } from "@/services/emailActions";
+import { sendAfterUndoDelay } from "@/services/composer/pendingSend";
+import { resolveReplyHeaders, resolveSenderName } from "@/services/composer/outgoingHeaders";
 import { buildRawEmail } from "@/utils/emailBuilder";
-import { upsertContact } from "@/services/db/contacts";
-import { getSetting } from "@/services/db/settings";
 import { getDefaultSignature } from "@/services/db/signatures";
 import { getAliasesForAccount, mapDbAlias, type SendAsAlias } from "@/services/db/sendAsAliases";
 import { resolveFromAddress, recipientHeadersFromMessages } from "@/utils/resolveFromAddress";
 import { normalizeEmail } from "@/utils/emailUtils";
+import { appendSignature } from "@/utils/signatureBlock";
 import { latestIncomingMessage, resolveReplyRecipients } from "@/utils/replyRecipients";
 import {
   isAutoDraftEnabled,
@@ -57,6 +56,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     ...(activeAccount?.email ? [activeAccount.email] : []),
     ...aliases.map((alias) => alias.email),
   ]) ?? lastMessage;
+  const originalId = (mode === "forward" ? lastMessage : replyTarget)?.id ?? null;
 
   const editor = useEditor({
     extensions: [
@@ -180,78 +180,46 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   }, [lastMessage, mode]);
 
   const handleSend = useCallback(async () => {
-    if (!activeAccount || !editor || sending) return;
+    if (!activeAccount || !editor || !mode || sending) return;
     const { to, cc } = getRecipients();
     if (to.length === 0 && mode !== "forward") return;
 
     setSending(true);
     try {
-      let html = editor.getHTML();
-      if (signatureHtml) {
-        html += `<div style="margin-top:16px;border-top:1px solid #e5e5e5;padding-top:12px">${signatureHtml}</div>`;
-      }
-
+      const bodyHtml = editor.getHTML();
+      const from = fromEmail ?? activeAccount.email;
       const raw = buildRawEmail({
-        from: fromEmail ?? activeAccount.email,
+        from,
+        fromName: await resolveSenderName(accountId, from, activeAccount),
         to,
         cc: cc.length > 0 ? cc : undefined,
         subject: getSubject(),
-        htmlBody: html,
-        inReplyTo: lastMessage?.id,
+        htmlBody: appendSignature(bodyHtml, signatureHtml),
+        ...(await resolveReplyHeaders(accountId, mode, originalId)),
         threadId: thread.id,
       });
 
-      // Get undo send delay
-      const delaySetting = await getSetting("undo_send_delay_seconds");
-      const delay = parseInt(delaySetting ?? "5", 10) * 1000;
-
-      const { setUndoSendVisible, setUndoSendTimer } = useComposerStore.getState();
-      setUndoSendVisible(true);
-
-      let sendTimer: ReturnType<typeof setTimeout> | null = null;
-      let sendStarted = false;
-      const sendNow = async () => {
-        if (sendStarted) return;
-        sendStarted = true;
-        useComposerStore.getState().clearUndoSend();
-        try {
-          await sendEmail(accountId, raw, thread.id);
-
-          // The send path persists the message and emits its refresh event
-          // before resolving. Notify the inline reply owner only now, so it
-          // never reloads the thread before the sent message exists locally.
-          onSent();
-
-          // Send & archive: remove from inbox if enabled
-          if (useUIStore.getState().sendAndArchive) {
-            try { await archiveThread(accountId, thread.id, []); } catch { /* ignore */ }
-          }
-
-          // Update contacts frequency
-          for (const addr of [...to, ...cc]) {
-            await upsertContact(addr, null);
-          }
-        } catch (err) {
-          reportError("Reply not sent", err);
-        } finally {
-          useComposerStore.getState().clearUndoSend();
-        }
-      };
-      const cancelSend = () => {
-        if (sendTimer) clearTimeout(sendTimer);
-        setSending(false);
-      };
-      const skipSend = () => {
-        if (sendTimer) clearTimeout(sendTimer);
-        void sendNow();
-      };
-
-      const composerState = useComposerStore.getState();
-      composerState.setUndoSendDeadline(Date.now() + delay, delay);
-      composerState.setUndoSendActions(cancelSend, skipSend);
-      sendTimer = setTimeout(() => void sendNow(), delay);
-
-      setUndoSendTimer(sendTimer);
+      await sendAfterUndoDelay({
+        accountId,
+        raw,
+        draft: {
+          mode,
+          to,
+          cc,
+          bcc: [],
+          subject: getSubject(),
+          bodyHtml,
+          threadId: thread.id,
+          inReplyToMessageId: originalId,
+          originalRecipients: recipientHeadersFromMessages(messages),
+          fromEmail,
+          accountId,
+          draftId: null,
+          attachments: [],
+          requestReadReceipt: false,
+        },
+        onSent,
+      });
 
       // Reset state
       editor.commands.setContent("");
@@ -261,7 +229,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     } finally {
       setSending(false);
     }
-  }, [activeAccount, editor, sending, getRecipients, getSubject, signatureHtml, lastMessage, thread.id, accountId, mode, onSent, fromEmail]);
+  }, [activeAccount, editor, sending, getRecipients, getSubject, signatureHtml, originalId, messages, thread.id, accountId, mode, onSent, fromEmail]);
 
   const handleExpandToComposer = useCallback(() => {
     if (!editor || !lastMessage) return;
@@ -275,7 +243,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       subject: getSubject(),
       bodyHtml,
       threadId: thread.id,
-      inReplyToMessageId: lastMessage.id,
+      inReplyToMessageId: originalId,
       originalRecipients: recipientHeadersFromMessages(messages),
       fromEmail,
       accountId,
@@ -284,7 +252,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     // Reset inline state
     editor.commands.setContent("");
     setMode(null);
-  }, [editor, lastMessage, messages, getRecipients, getSubject, mode, thread.id, accountId, openComposer, fromEmail]);
+  }, [editor, lastMessage, messages, getRecipients, getSubject, mode, thread.id, accountId, openComposer, fromEmail, originalId]);
 
   const handleRegenerateDraft = useCallback(async () => {
     if (!editor || !mode || mode === "forward") return;

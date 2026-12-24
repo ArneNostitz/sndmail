@@ -5,6 +5,7 @@ import { Section } from "../SettingsSection";
 import { SettingRow } from "../SettingRow";
 import { SelectField } from "../SelectField";
 import { ToggleRow } from "../ToggleRow";
+import { ScheduledEmailsSection } from "../ScheduledEmailsSection";
 import { SignatureEditor } from "../SignatureEditor";
 import { TemplateEditor } from "../TemplateEditor";
 
@@ -70,6 +71,8 @@ export function ComposingTab() {
           onToggle={() => setSendAndArchive(!sendAndArchive)}
         />
       </Section>
+
+      <ScheduledEmailsSection />
 
       <Section title="Read receipts">
         <ToggleRow

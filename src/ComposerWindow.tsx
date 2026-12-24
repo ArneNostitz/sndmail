@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Composer } from "./components/composer/Composer";
 import { UndoSendToast } from "./components/composer/UndoSendToast";
+import { ToastHost } from "./components/ui/ToastHost";
 import { useAccountStore } from "./stores/accountStore";
 import { useComposerStore } from "./stores/composerStore";
 import { useUIStore } from "./stores/uiStore";
@@ -10,15 +11,19 @@ import { getSetting } from "./services/db/settings";
 import { initializeClients } from "./services/gmail/tokenManager";
 import { getThemeById, COLOR_THEMES } from "./constants/themes";
 import type { ColorThemeId } from "./constants/themes";
-import type { ComposerMode } from "./stores/composerStore";
+import { confirmDraftReceived, receiveDraft } from "./services/composer/popOut";
 
 export default function ComposerWindow() {
   const { setTheme, setFontScale, setColorTheme } = useUIStore();
   const { setAccounts } = useAccountStore();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // The draft is handed over once; StrictMode's second run would wait for ever
+  const started = useRef(false);
 
   useEffect(() => {
+    if (started.current) return;
+    started.current = true;
     const params = new URLSearchParams(window.location.search);
 
     async function init() {
@@ -59,48 +64,14 @@ export default function ComposerWindow() {
         // Initialize Gmail clients
         await initializeClients();
 
-        // Parse composer state from URL params
-        const mode = (params.get("mode") as ComposerMode) ?? "new";
-        const to = params.get("to")?.split(",").filter(Boolean) ?? [];
-        const cc = params.get("cc")?.split(",").filter(Boolean) ?? [];
-        const bcc = params.get("bcc")?.split(",").filter(Boolean) ?? [];
-        const subject = params.get("subject") ?? "";
-        const threadId = params.get("threadId") ?? null;
-        const inReplyToMessageId = params.get("inReplyToMessageId") ?? null;
-        const draftId = params.get("draftId") ?? null;
-        const fromEmail = params.get("fromEmail");
-        const accountId = params.get("accountId");
-
-        // Decode base64 body
-        let bodyHtml = "";
-        const bodyParam = params.get("body");
-        if (bodyParam) {
-          try {
-            bodyHtml = decodeURIComponent(escape(atob(bodyParam)));
-          } catch {
-            bodyHtml = "";
-          }
+        const opener = params.get("from");
+        if (opener) {
+          const draft = await receiveDraft(opener);
+          // It may hold edits the opener never got to save
+          useComposerStore.getState().openComposer({ ...draft, needsSave: true });
+          useComposerStore.getState().setViewMode("fullpage");
+          await confirmDraftReceived(opener);
         }
-
-        // Open composer with parsed state
-        useComposerStore.getState().openComposer({
-          mode,
-          to,
-          cc,
-          bcc,
-          subject,
-          bodyHtml,
-          threadId,
-          inReplyToMessageId,
-          draftId,
-          accountId,
-        });
-
-        // Set fromEmail and force fullpage mode
-        if (fromEmail) {
-          useComposerStore.getState().setFromEmail(fromEmail);
-        }
-        useComposerStore.getState().setViewMode("fullpage");
       } catch (err) {
         console.error("Failed to initialize composer window:", err);
         setError("Failed to load composer");
@@ -192,6 +163,7 @@ export default function ComposerWindow() {
     <div className="flex flex-col h-screen bg-bg-primary text-text-primary">
       <Composer />
       <UndoSendToast />
+      <ToastHost />
     </div>
   );
 }

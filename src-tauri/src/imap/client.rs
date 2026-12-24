@@ -413,21 +413,37 @@ pub async fn fetch_new_uids(
     Ok(result)
 }
 
+/// SEARCH criteria for the messages with one Message-ID.
+pub fn message_id_query(message_id: &str) -> String {
+    // Whatever could end the quoted string (or the command) is dropped
+    let id: String = message_id.chars().filter(|c| !matches!(c, '"' | '\\' | '\r' | '\n')).collect();
+    format!("HEADER Message-ID \"{id}\"")
+}
+
 /// Search for all UIDs in a folder using `UID SEARCH ALL`.
 /// Returns real UIDs sorted ascending — avoids the sparse UID gap problem.
 pub async fn search_all_uids(
     session: &mut ImapSession,
     folder: &str,
 ) -> Result<Vec<u32>, String> {
+    search_uids(session, folder, "ALL").await
+}
+
+/// `UID SEARCH <query>` in a folder, sorted ascending.
+pub async fn search_uids(
+    session: &mut ImapSession,
+    folder: &str,
+    query: &str,
+) -> Result<Vec<u32>, String> {
     tokio::time::timeout(IMAP_CMD_TIMEOUT, session.select(folder))
         .await
         .map_err(|_| format!("SELECT {folder} timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))?
         .map_err(|e| format!("SELECT {folder} failed: {e}"))?;
 
-    let uids = tokio::time::timeout(IMAP_SEARCH_TIMEOUT, session.uid_search("ALL"))
+    let uids = tokio::time::timeout(IMAP_SEARCH_TIMEOUT, session.uid_search(query))
         .await
-        .map_err(|_| format!("UID SEARCH ALL timed out after {}s — check your server settings or network connection", IMAP_SEARCH_TIMEOUT.as_secs()))?
-        .map_err(|e| format!("UID SEARCH ALL failed: {e}"))?;
+        .map_err(|_| format!("UID SEARCH timed out after {}s — check your server settings or network connection", IMAP_SEARCH_TIMEOUT.as_secs()))?
+        .map_err(|e| format!("UID SEARCH failed: {e}"))?;
 
     let mut result: Vec<u32> = uids.into_iter().collect();
     result.sort();
@@ -1879,5 +1895,16 @@ fn format_address_list(addr: Option<&mail_parser::Address>) -> Option<String> {
         None
     } else {
         Some(parts.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod message_id_query_tests {
+    use super::message_id_query;
+
+    #[test]
+    fn searches_by_message_id_without_letting_it_leave_the_quotes() {
+        assert_eq!(message_id_query("<a@b>"), "HEADER Message-ID \"<a@b>\"");
+        assert_eq!(message_id_query("<a\"\r\n\\@b>"), "HEADER Message-ID \"<a@b>\"");
     }
 }

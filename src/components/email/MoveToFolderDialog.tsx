@@ -10,7 +10,7 @@ import {
   spamThread,
   addThreadLabel,
   removeThreadLabel,
-  moveThread,
+  moveImapThread,
 } from "@/services/emailActions";
 import {
   Inbox,
@@ -116,24 +116,13 @@ export function MoveToFolderDialog({
           await trashThread(threadAccountId, threadId, []);
         } else if (dest.id === "SPAM") {
           await spamThread(threadAccountId, threadId, [], true);
-        } else if (dest.id === "INBOX") {
-          if (threadIsImap) {
-            await moveThread(threadAccountId, threadId, [], "INBOX");
-          } else {
-            // Gmail: add INBOX label (un-archive)
-            await addThreadLabel(threadAccountId, threadId, "INBOX");
-          }
-        } else if (dest.type === "label") {
-          if (threadIsImap) {
-            // IMAP: move to folder. The label's id is the folder path for IMAP accounts.
-            await moveThread(threadAccountId, threadId, [], dest.id);
-          } else {
-            // Gmail: add destination label + remove from current location (archive)
-            await addThreadLabel(threadAccountId, threadId, dest.id);
-            // Remove INBOX to complete the "move" semantics
-            if (thread?.labelIds.includes("INBOX")) {
-              await removeThreadLabel(threadAccountId, threadId, "INBOX");
-            }
+        } else if (threadIsImap) {
+          await moveImapThread(threadAccountId, threadId, [], dest.id);
+        } else {
+          await addThreadLabel(threadAccountId, threadId, dest.id);
+          // Remove INBOX to complete the "move" semantics
+          if (dest.id !== "INBOX" && thread?.labelIds.includes("INBOX")) {
+            await removeThreadLabel(threadAccountId, threadId, "INBOX");
           }
         }
       }

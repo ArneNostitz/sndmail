@@ -1,4 +1,5 @@
 import { getDb } from "@/services/db/connection";
+import { sentByMeSql } from "@/services/accounts/sentByMe";
 import { mergeThreads } from "@/services/db/threads";
 
 /**
@@ -204,10 +205,10 @@ export async function linkThreadsBySubject(accountId: string): Promise<number> {
              WHERE m.account_id = t.account_id AND m.thread_id = t.id) AS peers,
             (SELECT COUNT(*) FROM messages m
              WHERE m.account_id = t.account_id AND m.thread_id = t.id
-               AND LOWER(COALESCE(m.from_address, '')) IN (${ownPlaceholders})) AS own_count,
+               AND ${sentByMeSql("m", ownPlaceholders)}) AS own_count,
             (SELECT COUNT(*) FROM messages m
              WHERE m.account_id = t.account_id AND m.thread_id = t.id
-               AND LOWER(COALESCE(m.from_address, '')) NOT IN (${ownPlaceholders})) AS foreign_count
+               AND NOT ${sentByMeSql("m", ownPlaceholders)}) AS foreign_count
      FROM threads t
      WHERE t.account_id = $1 AND t.merged_into IS NULL AND t.subject IS NOT NULL
      ORDER BY t.last_message_at ASC`,

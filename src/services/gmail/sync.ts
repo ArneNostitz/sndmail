@@ -13,6 +13,8 @@
  * way to call it. Do not add new callers.
  */
 import { GmailClient } from "./client";
+import { classifyGmailMessage } from "@/services/accounts/sentByMe";
+import { cachedOwnAddresses, pruneRelayedSentLabels } from "./sentPrune";
 import { reportError } from "@/stores/toastStore";
 import { parseGmailMessage, type ParsedMessage } from "./messageParser";
 import { upsertLabel } from "../db/labels";
@@ -82,16 +84,10 @@ async function processAndStoreThread(
   });
 
   // Gmail files anything the account transmitted as Sent, relayed app mail
-  // included. To the reader that mail arrived; Sent is for what they wrote.
-  if (allLabelIds.has("SENT") && allLabelIds.has("INBOX")) {
-    try {
-      const { shouldKeepSentLabel, cachedOwnAddresses } = await import("@/services/gmail/sentPrune");
-      const own = await cachedOwnAddresses(accountId);
-      if (!shouldKeepSentLabel(parsedMessages, own)) allLabelIds.delete("SENT");
-    } catch (err) {
-      console.warn("Could not check Sent placement:", err);
-    }
-  }
+  // included. Sent is for threads the user really wrote in.
+  const own = await cachedOwnAddresses(accountId);
+  const sentVerdicts = new Map(parsedMessages.map((m) => [m.id, classifyGmailMessage(m, own)]));
+  if (![...sentVerdicts.values()].some((v) => v.sentByMe)) allLabelIds.delete("SENT");
 
   await setThreadLabels(accountId, thread.id, [...allLabelIds]);
 
@@ -164,6 +160,7 @@ async function processAndStoreThread(
       inReplyToHeader: parsed.inReplyToHeader,
       referencesHeader: parsed.referencesHeader,
       dispositionNotificationTo: parsed.dispositionNotificationTo,
+      ...sentVerdicts.get(parsed.id),
     });
 
     await Promise.all(parsed.attachments.map((att) =>
@@ -200,8 +197,7 @@ async function processAndStoreThread(
     // they need recognising from what did get stored
     await backfillStoredReadReceipts(accountId);
     // Threads stored before the Sent rule existed
-    const { pruneRelayedSentLabels, cachedOwnAddresses } = await import("@/services/gmail/sentPrune");
-    await pruneRelayedSentLabels(accountId, await cachedOwnAddresses(accountId));
+    await pruneRelayedSentLabels(accountId, own);
   } catch (err) {
     reportError("Could not process read receipts", err);
   }

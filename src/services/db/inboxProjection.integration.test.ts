@@ -29,7 +29,7 @@ const schema = `
   );
   CREATE TABLE messages (
     id TEXT, account_id TEXT, thread_id TEXT, from_name TEXT,
-    from_address TEXT, snippet TEXT, date INTEGER, is_read_receipt INTEGER DEFAULT 0
+    from_address TEXT, snippet TEXT, date INTEGER, is_read_receipt INTEGER DEFAULT 0, sent_by_me INTEGER
     , PRIMARY KEY (account_id, id)
   );
   CREATE TABLE thread_labels (account_id TEXT, thread_id TEXT, label_id TEXT);
@@ -111,6 +111,27 @@ describe("real SQLite unified inbox projection", () => {
     const sentRows = await getThreadsForAccounts(["a"], "SENT", 50, 0, reloadedOwn);
     expect(sentRows.map((row) => row.id)).toEqual(["replied"]);
     expect(sentRows[0]?.inbox_message_at).toBeUndefined();
+  });
+
+  it("goes by the recorded verdict, not the From address", async () => {
+    const own = ["me@matchmii.test"];
+    addThread("a", "login", 100);
+    // A server sent this in the user's name
+    addMessage("a", "login", "relayed", "me@matchmii.test", 100, "your login link");
+    db.prepare("UPDATE messages SET sent_by_me = 0 WHERE id = 'relayed'").run();
+    addThread("a", "customer", 300);
+    addMessage("a", "customer", "in", "customer@x.test", 200, "question");
+    // Sent by the user from an address nobody registered as an alias
+    addMessage("a", "customer", "out", "sales@matchmii.test", 300, "answer");
+    db.prepare("UPDATE messages SET sent_by_me = 1 WHERE id = 'out'").run();
+
+    const rows = await getThreadsForAccounts(["a"], "INBOX", 50, 0, own);
+    expect(rows.find((row) => row.id === "login")).toMatchObject({
+      peer_address: "me@matchmii.test", peer_snippet: "your login link", last_sent_by_me: 0,
+    });
+    expect(rows.find((row) => row.id === "customer")).toMatchObject({
+      peer_address: "customer@x.test", inbox_message_at: 200, last_sent_by_me: 1,
+    });
   });
 
   it("keeps equal-date peer fields from one deterministic message", async () => {

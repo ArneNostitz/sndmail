@@ -1,3 +1,4 @@
+import { IN_SENT } from "@/services/accounts/sentByMe";
 import type { EmailProvider, EmailFolder, SyncResult } from "./types";
 import type { ParsedMessage } from "../gmail/messageParser";
 import { buildImapConfig, buildSmtpConfig } from "../imap/imapConfigBuilder";
@@ -507,6 +508,8 @@ export class ImapSmtpProvider implements EmailProvider {
       messageIdHeader,
       referencesHeader: references,
       inReplyToHeader: inReplyTo,
+      inSent: IN_SENT.sentFromApp,
+      sentByMe: true,
     });
   }
 

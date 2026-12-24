@@ -49,6 +49,7 @@ import { formatDateTime } from "@/utils/date";
 import { recipientHeadersFromMessages } from "@/utils/resolveFromAddress";
 import { latestIncomingMessage, resolveReplyRecipients } from "@/utils/replyRecipients";
 import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
+import { isSentByMe } from "@/services/accounts/sentByMe";
 import { getMessagesForThread } from "@/services/db/messages";
 import { confirmDelete } from "@/utils/confirmDelete";
 import { createMailLink } from "@/utils/mailLink";
@@ -709,6 +710,7 @@ function MessageMenu({
   const threadId = data["threadId"] as string;
   const accountId = data["accountId"] as string | null;
   const fromAddress = data["fromAddress"] as string | null;
+  const sentByMe = data["sentByMe"] as number | null | undefined;
   const fromName = data["fromName"] as string | null;
   const replyTo = data["replyTo"] as string | null;
   const toAddresses = data["toAddresses"] as string | null;
@@ -724,9 +726,7 @@ function MessageMenu({
     const own = accountId
       ? await collectOwnAddresses(useAccountStore.getState().accounts, [accountId])
       : [];
-    const selectedIsOwn = fromAddress
-      ? own.some((address) => address.toLowerCase() === fromAddress.toLowerCase())
-      : false;
+    const selectedIsOwn = isSentByMe({ from_address: fromAddress, sent_by_me: sentByMe }, new Set(own));
     const messages = selectedIsOwn && accountId ? await getMessagesForThread(accountId, threadId) : [];
     const incomingTarget = selectedIsOwn ? latestIncomingMessage(messages, own) : undefined;
     const target = incomingTarget ?? { from_address: fromAddress, reply_to: replyTo };
@@ -749,9 +749,7 @@ function MessageMenu({
     const own = accountId
       ? await collectOwnAddresses(useAccountStore.getState().accounts, [accountId])
       : [];
-    const selectedIsOwn = fromAddress
-      ? own.some((address) => address.toLowerCase() === fromAddress.toLowerCase())
-      : false;
+    const selectedIsOwn = isSentByMe({ from_address: fromAddress, sent_by_me: sentByMe }, new Set(own));
     const messages = selectedIsOwn && accountId ? await getMessagesForThread(accountId, threadId) : [];
     const incomingTarget = selectedIsOwn ? latestIncomingMessage(messages, own) : undefined;
     const target = incomingTarget ?? { from_address: fromAddress, reply_to: replyTo, to_addresses: toAddresses, cc_addresses: ccAddresses };

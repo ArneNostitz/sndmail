@@ -44,6 +44,8 @@ vi.mock("@/services/db/threads", () => ({
 
 vi.mock("@/router/navigate", () => ({
   navigateToThread: vi.fn(),
+  navigateToPeople: vi.fn(),
+  canOpenPeople: () => true,
 }));
 
 vi.mock("@/utils/fileTypeHelpers", () => ({

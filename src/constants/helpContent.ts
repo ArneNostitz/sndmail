@@ -66,6 +66,7 @@ import {
   Download,
   MessagesSquare,
   History,
+  UsersRound,
 } from "lucide-react";
 
 // ---------- Types ----------
@@ -261,6 +262,21 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Both directions count — mail they sent you and mail you sent them." },
           { text: "\"Load earlier conversations\" fetches the next batch further back." },
           { text: "Collapse the whole section with the \"Earlier with ...\" header." },
+        ],
+      },
+      {
+        id: "people-thread",
+        icon: UsersRound,
+        title: "All emails from a sender or host",
+        summary: "Read everything someone sent you as one thread.",
+        description:
+          "Opens every email from a person, from everyone at a host such as acme.com, or from any mix of the two as one long thread, newest first and across all your mailboxes. Their emails start open and your own replies start folded. Trash and spam are left out.",
+        tips: [
+          { text: "Open it from the contact sidebar, from \"Earlier with ...\" under a thread, or by right-clicking an email." },
+          { text: "\"Unfold all\", \"Collapse all\" and \"Unfold sender\" set every email at once." },
+          { text: "Add another sender or host at the top to read them together." },
+          { text: "Click a subject to open that conversation and reply." },
+          { text: "Press Esc to close it and go back to the thread you came from." },
         ],
       },
       {

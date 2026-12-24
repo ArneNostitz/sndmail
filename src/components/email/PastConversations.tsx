@@ -5,7 +5,7 @@ import { getMessagesForThreads, type DbMessage } from "@/services/db/messages";
 import { formatRelativeDate } from "@/utils/date";
 import { useTimeFormat } from "@/hooks/useTimeFormat";
 import { useThreadStore } from "@/stores/threadStore";
-import { navigateToThread } from "@/router/navigate";
+import { canOpenPeople, navigateToPeople, navigateToThread } from "@/router/navigate";
 import { MessageItem } from "./MessageItem";
 import { ChatThread } from "./ChatThread";
 import type { ThreadViewMode } from "@/stores/uiStore";
@@ -261,6 +261,13 @@ export function PastConversations({
               </div>
             );
           })}
+
+          {canOpenPeople() && <button
+            onClick={() => navigateToPeople([email])}
+            className="w-full px-4 py-3 text-xs text-accent hover:bg-bg-hover transition-colors border-t border-border-secondary"
+          >
+            Show all emails from {who} as one thread
+          </button>}
 
           {hasMore && (
             <button

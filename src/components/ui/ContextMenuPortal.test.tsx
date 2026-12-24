@@ -15,7 +15,7 @@ import { useAccountStore } from "@/stores/accountStore";
 const mockWriteText = vi.fn();
 let activeLabel = "inbox";
 
-vi.mock("@/router/navigate", () => ({ navigateToLabel: vi.fn(), getActiveLabel: () => activeLabel }));
+vi.mock("@/router/navigate", () => ({ navigateToLabel: vi.fn(), navigateToPeople: vi.fn(), canOpenPeople: () => true, getActiveLabel: () => activeLabel }));
 vi.mock("@/services/db/tasks", () => ({
   insertTask: vi.fn().mockResolvedValue("created-task"),
   getIncompleteTaskCount: vi.fn().mockResolvedValue(1),

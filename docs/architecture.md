@@ -53,7 +53,7 @@ sndmail/
 │   ├── components/           # React components (14 groups, ~108 files)
 │   │   ├── layout/           # Sidebar, EmailList, ReadingPane, TitleBar
 │   │   ├── email/            # ThreadView, MessageItem, EmailRenderer,
-│   │   │                     # ChatThread, ChatMessage, PastConversations,
+│   │   │                     # ChatThread, ChatMessage, PastConversations, PeopleThread, PeopleThread,
 │   │   │                     # ContactSidebar, SmartReplySuggestions,
 │   │   │                     # InlineReply, ThreadSummary, FollowUpDialog,
 │   │   │                     # AuthBadge, AuthWarningBanner, PhishingBanner,

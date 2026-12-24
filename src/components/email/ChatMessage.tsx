@@ -14,6 +14,7 @@ import type { DbMessage } from "@/services/db/messages";
 import type { DbAttachment } from "@/services/db/attachments";
 
 import { Tooltip } from "@/components/ui/Tooltip";
+import { useTodoRevealInMessage } from "@/hooks/useTodoRevealInMessage";
 interface ChatMessageProps {
   message: DbMessage;
   /** Written by the user — accent rule on the left, gutter on that side. */
@@ -79,6 +80,10 @@ export const ChatMessage = memo(function ChatMessage({
       : trimMessageBody(message.body_html, message.body_text),
     [message.body_html, message.body_text, previousSentMessage?.body_html, previousSentMessage?.body_text],
   );
+
+  useTodoRevealInMessage(message, trimmed, () => {
+    if (collapsed) onToggleCollapse();
+  }, () => setShowFull(true));
 
   const referencedCids = useMemo(() => {
     const cids = new Set<string>();

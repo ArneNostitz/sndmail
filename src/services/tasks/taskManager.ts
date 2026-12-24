@@ -78,6 +78,8 @@ export async function handleRecurringTaskCompletion(
     parentId: task.parent_id,
     threadId: task.thread_id,
     threadAccountId: task.thread_account_id,
+    sourceMessageId: task.source_message_id,
+    sourceAnchor: task.source_anchor,
     sortOrder: task.sort_order,
     recurrenceRule: task.recurrence_rule,
     tagsJson: task.tags_json,

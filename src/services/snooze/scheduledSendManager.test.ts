@@ -6,6 +6,12 @@ vi.mock("../db/scheduledEmails", () => ({
   getPendingScheduledEmails: vi.fn(async () => []),
   updateScheduledEmailStatus: vi.fn(async () => {}),
 }));
+vi.mock("../db/connection", () => ({
+  selectFirstBy: vi.fn(async () => ({ message_id_header: "<original@x>", references_header: null })),
+}));
+vi.mock("../db/sendAsAliases", () => ({
+  getAliasesForAccount: vi.fn(async () => [{ email: "alias@example.com", display_name: "Alias Name" }]),
+}));
 vi.mock("../emailActions", () => ({ sendEmail: vi.fn(async () => ({ success: true })) }));
 vi.mock("../db/accounts", () => ({
   getAccount: vi.fn(async () => ({ id: "acct", email: "me@example.com", provider: "imap" })),
@@ -69,6 +75,15 @@ describe("checkScheduledEmails", () => {
       expect(sentMime()).toMatch(/^From: .*alias@example\.com/m);
       expect(sentMime()).toContain("Disposition-Notification-To");
       expect(updateScheduledEmailStatus).toHaveBeenCalledWith("s1", "sent");
+    });
+
+    it("names the sender and threads a scheduled reply", async () => {
+      vi.mocked(getPendingScheduledEmails).mockReset().mockResolvedValueOnce([
+        { ...row, reply_to_message_id: "m1", thread_id: "t1" },
+      ]);
+      await checkScheduledEmails();
+      expect(sentMime()).toContain("From: Alias Name <alias@example.com>\r\n");
+      expect(sentMime()).toContain("In-Reply-To: <original@x>\r\nReferences: <original@x>\r\n");
     });
 
     it("skips mail that was edited or deleted in the meantime", async () => {

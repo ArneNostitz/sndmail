@@ -28,7 +28,14 @@ import { insertScheduledEmail } from "@/services/db/scheduledEmails";
 import { getDefaultSignature } from "@/services/db/signatures";
 import { collectIdentities, identitiesForAccount, type Identity } from "@/services/accounts/identities";
 import { resolveFromAddress } from "@/utils/resolveFromAddress";
-import { startAutoSave, stopAutoSave } from "@/services/composer/draftAutoSave";
+import {
+  startAutoSave,
+  stopAutoSave,
+  finishAutoSave,
+  cancelAutoSave,
+} from "@/services/composer/draftAutoSave";
+import { resolveReplyHeaders, resolveSenderName } from "@/services/composer/outgoingHeaders";
+import { popOutComposer } from "@/services/composer/popOut";
 import { getTemplatesForAccount, type DbTemplate } from "@/services/db/templates";
 import { readFileAsBase64 } from "@/utils/fileUtils";
 import { interpolateVariables } from "@/utils/templateVariables";
@@ -322,30 +329,31 @@ export function Composer() {
     if (state.to.length === 0) return;
 
     sendingRef.current = true;
-    stopAutoSave();
-
-    const html = getFullHtml();
-    const senderEmail = state.fromEmail ?? sendAccount.email;
-    const raw = buildRawEmail({
-      from: senderEmail,
-      to: state.to,
-      cc: state.cc.length > 0 ? state.cc : undefined,
-      bcc: state.bcc.length > 0 ? state.bcc : undefined,
-      subject: state.subject,
-      htmlBody: html,
-      inReplyTo: state.inReplyToMessageId ?? undefined,
-      threadId: state.threadId ?? undefined,
-      requestReadReceipt: state.requestReadReceipt || undefined,
-      attachments: state.attachments.length > 0
-        ? state.attachments.map((a) => ({
-            filename: a.filename,
-            mimeType: a.mimeType,
-            content: a.content,
-          }))
-        : undefined,
-    });
+    cancelAutoSave();
 
     try {
+      const html = getFullHtml();
+      const senderEmail = state.fromEmail ?? sendAccount.email;
+      const raw = buildRawEmail({
+        from: senderEmail,
+        fromName: await resolveSenderName(sendAccountId, senderEmail, sendAccount),
+        to: state.to,
+        cc: state.cc.length > 0 ? state.cc : undefined,
+        bcc: state.bcc.length > 0 ? state.bcc : undefined,
+        subject: state.subject,
+        htmlBody: html,
+        ...(await resolveReplyHeaders(sendAccountId, state.mode, state.inReplyToMessageId)),
+        threadId: state.threadId ?? undefined,
+        requestReadReceipt: state.requestReadReceipt || undefined,
+        attachments: state.attachments.length > 0
+          ? state.attachments.map((a) => ({
+              filename: a.filename,
+              mimeType: a.mimeType,
+              content: a.content,
+            }))
+          : undefined,
+      });
+
       await sendAfterUndoDelay({
         accountId: sendAccountId,
         raw,
@@ -369,6 +377,7 @@ export function Composer() {
       closeComposer();
     } catch (err) {
       reportError("Email not sent", err);
+      startAutoSave(sendAccountId);
     } finally {
       // Only guards this one hand-over. The next message must be free to go
       // while this one waits out its undo delay.
@@ -391,6 +400,8 @@ export function Composer() {
         })))
       : null;
 
+    // Before the insert, so no save lands after the draft is deleted
+    cancelAutoSave();
     try {
       await insertScheduledEmail({
         accountId: sendAccountId,
@@ -400,7 +411,8 @@ export function Composer() {
         bccAddresses: state.bcc.length > 0 ? state.bcc.join(", ") : null,
         subject: state.subject,
         bodyHtml: html,
-        replyToMessageId: state.inReplyToMessageId,
+        // The sender adds reply headers to whatever carries an original
+        replyToMessageId: state.mode === "forward" ? null : state.inReplyToMessageId,
         threadId: state.threadId,
         scheduledAt,
         attachments: attachmentData,
@@ -408,6 +420,7 @@ export function Composer() {
       });
     } catch (err) {
       reportError("Email not scheduled", err);
+      startAutoSave(sendAccountId);
       return;
     }
     notify(
@@ -416,7 +429,6 @@ export function Composer() {
       "Edit or delete it in Settings > Composing.",
     );
 
-    stopAutoSave();
     // Delete the draft if exists
     if (state.draftId) {
       try {
@@ -429,7 +441,7 @@ export function Composer() {
   }, [sendAccountId, sendAccount, closeComposer, getFullHtml]);
 
   const handleDiscard = useCallback(async () => {
-    stopAutoSave();
+    cancelAutoSave();
     // Delete the draft if it was saved
     const currentDraftId = useComposerStore.getState().draftId;
     if (currentDraftId && sendAccountId) {
@@ -441,45 +453,39 @@ export function Composer() {
   }, [sendAccountId, closeComposer]);
 
   const handlePopOutComposer = useCallback(async () => {
+    const { subject: title, composeSession: session } = useComposerStore.getState();
+    let moved = false;
     try {
-      const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-      const state = useComposerStore.getState();
-      const params = new URLSearchParams();
-      params.set("compose", "true");
-      params.set("mode", state.mode);
-      if (state.to.length > 0) params.set("to", state.to.join(","));
-      if (state.cc.length > 0) params.set("cc", state.cc.join(","));
-      if (state.bcc.length > 0) params.set("bcc", state.bcc.join(","));
-      if (state.subject) params.set("subject", state.subject);
-      if (state.threadId) params.set("threadId", state.threadId);
-      if (state.inReplyToMessageId) params.set("inReplyToMessageId", state.inReplyToMessageId);
-      if (state.draftId) params.set("draftId", state.draftId);
-      if (state.fromEmail) params.set("fromEmail", state.fromEmail);
-      // The popped-out window must send through the same mailbox
-      if (sendAccountId) params.set("accountId", sendAccountId);
-      // Encode body as base64 to safely pass HTML
-      const bodyHtml = editor?.getHTML() ?? "";
-      if (bodyHtml) params.set("body", btoa(unescape(encodeURIComponent(bodyHtml))));
-
-      const windowLabel = `compose-${Date.now()}`;
-      const existing = await WebviewWindow.getByLabel(windowLabel);
-      if (existing) {
-        await existing.setFocus();
-        return;
-      }
-
-      new WebviewWindow(windowLabel, {
-        url: `index.html?${params.toString()}`,
-        title: state.subject || "New Message",
-        width: 700,
-        height: 650,
-        center: true,
+      moved = await popOutComposer(title || "New Message", async () => {
+        await finishAutoSave();
+        const state = useComposerStore.getState();
+        if (!state.isOpen || state.composeSession !== session) return null;
+        return {
+          mode: state.mode,
+          to: state.to,
+          cc: state.cc,
+          bcc: state.bcc,
+          subject: state.subject,
+          bodyHtml: editor?.getHTML() ?? "",
+          threadId: state.threadId,
+          inReplyToMessageId: state.inReplyToMessageId,
+          originalRecipients: state.originalRecipients,
+          fromEmail: state.fromEmail,
+          // The popped-out window must send through the same mailbox
+          accountId: sendAccountId,
+          draftId: state.draftId,
+          attachments: state.attachments,
+          requestReadReceipt: state.requestReadReceipt,
+        };
       });
-
-      stopAutoSave();
-      closeComposer();
     } catch (err) {
-      console.error("Failed to pop out composer:", err);
+      reportError("Could not open the composer window", err);
+    }
+    if (moved) {
+      cancelAutoSave();
+      closeComposer();
+    } else if (useComposerStore.getState().isOpen && sendAccountId) {
+      startAutoSave(sendAccountId);
     }
   }, [editor, sendAccountId, closeComposer]);
 

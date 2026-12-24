@@ -16,6 +16,12 @@ vi.mock("@/services/db/signatures", () => ({
   getDefaultSignature: vi.fn(async () => ({ body_html: "<p>Me</p>" })),
 }));
 vi.mock("@/services/db/sendAsAliases", () => ({ getAliasesForAccount: vi.fn(async () => []), mapDbAlias: vi.fn() }));
+vi.mock("@/services/db/connection", () => ({
+  selectFirstBy: vi.fn(async () => ({
+    message_id_header: "original@example.com",
+    references_header: "<root@example.com>",
+  })),
+}));
 vi.mock("@/services/ai/writingStyleService", () => ({ isAutoDraftEnabled: vi.fn(async () => false) }));
 
 import { sendAfterUndoDelay } from "@/services/composer/pendingSend";
@@ -60,5 +66,8 @@ describe("InlineReply", () => {
       },
     });
     expect(onSent).not.toHaveBeenCalled();
+    const raw = atob(vi.mocked(sendAfterUndoDelay).mock.calls[0]![0].raw.replace(/-/g, "+").replace(/_/g, "/"));
+    expect(raw).toContain("In-Reply-To: <original@example.com>\r\n");
+    expect(raw).toContain("References: <root@example.com> <original@example.com>\r\n");
   });
 });

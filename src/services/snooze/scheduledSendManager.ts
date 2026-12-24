@@ -8,6 +8,7 @@ import {
 import { sendEmail } from "../emailActions";
 import { getAccount } from "../db/accounts";
 import { createBackgroundChecker } from "../backgroundCheckers";
+import { resolveReplyHeaders, resolveSenderName } from "../composer/outgoingHeaders";
 import { buildRawEmail, type EmailAttachment } from "@/utils/emailBuilder";
 import { splitAddresses } from "@/utils/scheduledDraft";
 import { errorMessage, reportError } from "@/stores/toastStore";
@@ -65,13 +66,20 @@ async function send(email: DbScheduledEmail): Promise<void> {
   const cc = splitAddresses(email.cc_addresses);
   const bcc = splitAddresses(email.bcc_addresses);
 
+  const from = email.from_email ?? account.email;
   const raw = buildRawEmail({
-    from: email.from_email ?? account.email,
+    from,
+    fromName: await resolveSenderName(email.account_id, from, {
+      email: account.email,
+      displayName: account.display_name,
+    }),
     to: splitAddresses(email.to_addresses),
     cc: cc.length > 0 ? cc : undefined,
     bcc: bcc.length > 0 ? bcc : undefined,
     subject: email.subject ?? "",
     htmlBody: email.body_html,
+    // Forwards are stored without an original, so this never marks one a reply
+    ...(await resolveReplyHeaders(email.account_id, "reply", email.reply_to_message_id)),
     threadId: email.thread_id ?? undefined,
     requestReadReceipt: email.request_read_receipt === 1 || undefined,
     attachments,

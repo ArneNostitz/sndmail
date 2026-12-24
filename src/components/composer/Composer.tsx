@@ -23,6 +23,7 @@ import { matchesKey } from "@/hooks/useKeyboardShortcuts";
 import { deleteDraft as deleteDraftAction } from "@/services/emailActions";
 import { sendAfterUndoDelay } from "@/services/composer/pendingSend";
 import { buildRawEmail } from "@/utils/emailBuilder";
+import { resolveReplyHeaders, resolveSenderName } from "@/services/composer/outgoingHeaders";
 import { getSetting } from "@/services/db/settings";
 import { insertScheduledEmail } from "@/services/db/scheduledEmails";
 import { getDefaultSignature } from "@/services/db/signatures";
@@ -328,12 +329,13 @@ export function Composer() {
     const senderEmail = state.fromEmail ?? sendAccount.email;
     const raw = buildRawEmail({
       from: senderEmail,
+      fromName: await resolveSenderName(sendAccountId, senderEmail, sendAccount),
       to: state.to,
       cc: state.cc.length > 0 ? state.cc : undefined,
       bcc: state.bcc.length > 0 ? state.bcc : undefined,
       subject: state.subject,
       htmlBody: html,
-      inReplyTo: state.inReplyToMessageId ?? undefined,
+      ...(await resolveReplyHeaders(sendAccountId, state.mode, state.inReplyToMessageId)),
       threadId: state.threadId ?? undefined,
       requestReadReceipt: state.requestReadReceipt || undefined,
       attachments: state.attachments.length > 0
@@ -400,7 +402,8 @@ export function Composer() {
         bccAddresses: state.bcc.length > 0 ? state.bcc.join(", ") : null,
         subject: state.subject,
         bodyHtml: html,
-        replyToMessageId: state.inReplyToMessageId,
+        // The sender adds reply headers to whatever carries an original
+        replyToMessageId: state.mode === "forward" ? null : state.inReplyToMessageId,
         threadId: state.threadId,
         scheduledAt,
         attachments: attachmentData,

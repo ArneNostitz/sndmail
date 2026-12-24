@@ -7,6 +7,7 @@ import { Reply, ReplyAll, Forward, Send, Maximize2, RotateCcw, X, Loader2 } from
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { sendAfterUndoDelay } from "@/services/composer/pendingSend";
+import { resolveReplyHeaders, resolveSenderName } from "@/services/composer/outgoingHeaders";
 import { buildRawEmail } from "@/utils/emailBuilder";
 import { getDefaultSignature } from "@/services/db/signatures";
 import { getAliasesForAccount, mapDbAlias, type SendAsAlias } from "@/services/db/sendAsAliases";
@@ -55,6 +56,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     ...(activeAccount?.email ? [activeAccount.email] : []),
     ...aliases.map((alias) => alias.email),
   ]) ?? lastMessage;
+  const originalId = (mode === "forward" ? lastMessage : replyTarget)?.id ?? null;
 
   const editor = useEditor({
     extensions: [
@@ -185,13 +187,15 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     setSending(true);
     try {
       const bodyHtml = editor.getHTML();
+      const from = fromEmail ?? activeAccount.email;
       const raw = buildRawEmail({
-        from: fromEmail ?? activeAccount.email,
+        from,
+        fromName: await resolveSenderName(accountId, from, activeAccount),
         to,
         cc: cc.length > 0 ? cc : undefined,
         subject: getSubject(),
         htmlBody: appendSignature(bodyHtml, signatureHtml),
-        inReplyTo: lastMessage?.id,
+        ...(await resolveReplyHeaders(accountId, mode, originalId)),
         threadId: thread.id,
       });
 
@@ -206,7 +210,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
           subject: getSubject(),
           bodyHtml,
           threadId: thread.id,
-          inReplyToMessageId: lastMessage?.id ?? null,
+          inReplyToMessageId: originalId,
           originalRecipients: recipientHeadersFromMessages(messages),
           fromEmail,
           accountId,
@@ -225,7 +229,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     } finally {
       setSending(false);
     }
-  }, [activeAccount, editor, sending, getRecipients, getSubject, signatureHtml, lastMessage, messages, thread.id, accountId, mode, onSent, fromEmail]);
+  }, [activeAccount, editor, sending, getRecipients, getSubject, signatureHtml, originalId, messages, thread.id, accountId, mode, onSent, fromEmail]);
 
   const handleExpandToComposer = useCallback(() => {
     if (!editor || !lastMessage) return;
@@ -239,7 +243,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       subject: getSubject(),
       bodyHtml,
       threadId: thread.id,
-      inReplyToMessageId: lastMessage.id,
+      inReplyToMessageId: originalId,
       originalRecipients: recipientHeadersFromMessages(messages),
       fromEmail,
       accountId,
@@ -248,7 +252,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     // Reset inline state
     editor.commands.setContent("");
     setMode(null);
-  }, [editor, lastMessage, messages, getRecipients, getSubject, mode, thread.id, accountId, openComposer, fromEmail]);
+  }, [editor, lastMessage, messages, getRecipients, getSubject, mode, thread.id, accountId, openComposer, fromEmail, originalId]);
 
   const handleRegenerateDraft = useCallback(async () => {
     if (!editor || !mode || mode === "forward") return;

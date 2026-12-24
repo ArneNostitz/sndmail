@@ -1,90 +1,73 @@
+import type { SearchResult } from "@/services/db/search";
 import type { SearchMatch } from "@/stores/threadStore";
 import type { SemanticHit } from "./semanticSearchRuntime";
+import type { SearchSort } from "./searchQueryBuilder";
 
-/** Label-shaped subset the merge needs; the store's Label satisfies it. */
-export interface SemanticScopeLabel {
-  id: string;
-  name: string | null;
+function normalizeExcerpt(text: string | null | undefined): string | null {
+  return text?.replace(/\s+/g, " ").trim() || null;
 }
 
-export interface SemanticMergeScope {
-  accountIds?: string[];
-  labelIds?: string[];
-  excludeSpamTrash?: boolean;
-  labels?: SemanticScopeLabel[];
-}
-
-function metadataString(hit: SemanticHit, key: string): string | null {
-  const value = hit.metadata?.[key];
+/** The mail message a semantic hit points at. */
+export function semanticHitMessageId(hit: SemanticHit): string | null {
+  const value = hit.metadata?.messageId;
   return typeof value === "string" && value.trim() ? value : null;
 }
 
 /**
- * Decide whether one semantic hit belongs to the scope the user searched in.
+ * Group keyword rows and (already filtered) semantic rows into one entry per
+ * thread, in display order — the list renders threads in the map's order.
  *
- * The index stores tags as [account email, ...label names], so label scoping
- * matches both the label id and its display name, case-insensitively — the
- * search bar scopes by id while the indexer wrote names. A label we cannot
- * resolve is matched by id alone (inclusive on unknown).
+ * By date, both kinds interleave: a semantic match from today belongs above a
+ * keyword match from last year. By relevance, keyword matches come first and
+ * the semantic ones follow in the order the index ranked them. A thread found
+ * both ways keeps its keyword excerpt.
  */
-export function semanticHitPassesScope(
-  hit: SemanticHit,
-  scope: SemanticMergeScope,
-): boolean {
-  if (scope.accountIds?.length) {
-    const account = metadataString(hit, "account");
-    if (account && !scope.accountIds.includes(account)) return false;
-  }
-  if (scope.labelIds?.length) {
-    const tags = new Set((hit.tags ?? []).map((tag) => tag.toLowerCase()));
-    const candidates = scope.labelIds.flatMap((id) => {
-      const label = scope.labels?.find((l) => l.id === id);
-      return label?.name
-        ? [id.toLowerCase(), label.name.toLowerCase()]
-        : [id.toLowerCase()];
+export function combineSearchMatches(
+  keywordRows: SearchResult[],
+  semanticHits: SemanticHit[],
+  semanticRows: SearchResult[],
+  sort: SearchSort,
+): Map<string, SearchMatch> {
+  const passages = new Map<string, { excerpt: string | null; position: number }>();
+  semanticHits.forEach((hit, position) => {
+    const id = semanticHitMessageId(hit);
+    if (!id || passages.has(id)) return;
+    passages.set(id, {
+      excerpt: normalizeExcerpt(hit.semanticEvidence?.passage ?? hit.snippet),
+      position,
     });
-    if (!candidates.some((candidate) => tags.has(candidate))) return false;
-  }
-  if (scope.excludeSpamTrash) {
-    const tags = new Set((hit.tags ?? []).map((tag) => tag.toLowerCase()));
-    if (tags.has("spam") || tags.has("trash")) return false;
-  }
-  return true;
-}
+  });
 
-function hitExcerpt(hit: SemanticHit): string | null {
-  const raw = hit.semanticEvidence?.passage ?? hit.snippet ?? null;
-  return raw?.replace(/\s+/g, " ").trim() || null;
-}
+  const ranked = [...semanticRows].sort(
+    (a, b) =>
+      (passages.get(a.message_id)?.position ?? 0) -
+      (passages.get(b.message_id)?.position ?? 0),
+  );
+  const entries = [
+    ...keywordRows.map((row) => ({ row, excerpt: normalizeExcerpt(row.match_excerpt) })),
+    ...ranked.map((row) => ({ row, excerpt: passages.get(row.message_id)?.excerpt ?? null })),
+  ];
 
-/**
- * Add semantic hits to the keyword matches, grouped per thread. Semantic is
- * strictly additive: a thread the keyword search already found keeps its
- * keyword excerpt (only filling one in when missing) and gains message ids;
- * new threads arrive with a semantic excerpt.
- *
- * Returns the number of threads added that the keyword search had not found.
- */
-export function mergeSemanticHits(
-  hits: SemanticHit[],
-  matches: Map<string, SearchMatch>,
-  scope: SemanticMergeScope,
-): number {
-  let added = 0;
-  for (const hit of hits) {
-    if (!semanticHitPassesScope(hit, scope)) continue;
-    const threadId = metadataString(hit, "threadId");
-    if (!threadId) continue;
-    const messageId = metadataString(hit, "messageId");
-    const messageIds = messageId ? new Set([messageId]) : new Set<string>();
-    const existing = matches.get(threadId);
+  // Keyword entries are visited first, so theirs is the excerpt a thread keeps
+  const threads = new Map<string, { match: SearchMatch; date: number }>();
+  for (const { row, excerpt } of entries) {
+    const existing = threads.get(row.thread_id);
     if (existing) {
-      for (const id of messageIds) existing.messageIds.add(id);
-      if (!existing.excerpt) existing.excerpt = hitExcerpt(hit);
+      existing.match.messageIds.add(row.message_id);
+      if (!existing.match.excerpt) existing.match.excerpt = excerpt;
     } else {
-      matches.set(threadId, { messageIds, excerpt: hitExcerpt(hit) });
-      added += 1;
+      threads.set(row.thread_id, {
+        match: { messageIds: new Set([row.message_id]), excerpt },
+        date: row.thread_date,
+      });
     }
   }
-  return added;
+
+  const ordered = [...threads];
+  // Keyword rows alone arrive sorted by the query; the sort is stable
+  if (semanticRows.length > 0 && sort !== "relevance") {
+    const direction = sort === "oldest" ? 1 : -1;
+    ordered.sort(([, a], [, b]) => direction * (a.date - b.date));
+  }
+  return new Map(ordered.map(([id, { match }]) => [id, match]));
 }

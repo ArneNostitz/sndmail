@@ -3,6 +3,7 @@ import { Sparkles, RefreshCw } from "lucide-react";
 import { isAiAvailable } from "@/services/ai/providerManager";
 import { generateSmartReplies } from "@/services/ai/aiService";
 import { isTemporaryAiUnavailableError } from "@/services/ai/errors";
+import { conversationBasis } from "@/services/ai/threadPrompt";
 import { deleteAiCache } from "@/services/db/aiCache";
 import { useComposerStore } from "@/stores/composerStore";
 import { recipientHeadersFromMessages } from "@/utils/resolveFromAddress";
@@ -25,7 +26,8 @@ export function SmartReplySuggestions({ threadId, accountId, messages, noReply }
   const [available, setAvailable] = useState(false);
   const [temporarilyUnavailable, setTemporarilyUnavailable] = useState(false);
   const checkedRef = useRef(false);
-  const loadingRef = useRef(false);
+  // The conversation state a request is out for, so a new message starts its own
+  const loadingRef = useRef<string | null>(null);
   const openComposer = useComposerStore((s) => s.openComposer);
 
   useEffect(() => {
@@ -34,26 +36,36 @@ export function SmartReplySuggestions({ threadId, accountId, messages, noReply }
     isAiAvailable().then(setAvailable);
   }, []);
 
+  // Suggestions answer the newest message, so a new one replaces them
+  const basis = conversationBasis(messages);
+  const basisRef = useRef(basis);
+  basisRef.current = basis;
+  useEffect(() => {
+    setReplies(null);
+  }, [basis]);
+
   const loadReplies = useCallback(async () => {
-    if (loadingRef.current) return;
-    loadingRef.current = true;
+    if (loadingRef.current === basis) return;
+    loadingRef.current = basis;
     setLoading(true);
     setTemporarilyUnavailable(false);
     try {
       const result = await generateSmartReplies(threadId, accountId, messages);
-      setReplies(result);
+      if (basisRef.current === basis) setReplies(result);
     } catch (err) {
       if (isTemporaryAiUnavailableError(err)) setTemporarilyUnavailable(true);
       else console.error("Failed to generate smart replies:", err);
     } finally {
-      loadingRef.current = false;
-      setLoading(false);
+      if (loadingRef.current === basis) {
+        loadingRef.current = null;
+        setLoading(false);
+      }
     }
-  }, [threadId, accountId, messages]);
+  }, [threadId, accountId, messages, basis]);
 
   // Auto-load when available
   useEffect(() => {
-    if (!available || messages.length === 0 || replies !== null || loadingRef.current) return;
+    if (!available || messages.length === 0 || replies !== null) return;
     loadReplies();
   }, [available, messages.length, replies, loadReplies]);
 

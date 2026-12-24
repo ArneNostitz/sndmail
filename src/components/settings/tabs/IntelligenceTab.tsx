@@ -3,13 +3,13 @@ import { Button } from "@/components/ui/Button";
 import { TextField } from "@/components/ui/TextField";
 import { useAccountStore } from "@/stores/accountStore";
 import { getSecureSetting, getSetting, setSecureSetting, setSetting } from "@/services/db/settings";
-import { PROVIDER_MODELS, resolveModelId } from "@/services/ai/types";
+import { DEFAULT_MODELS, PROVIDER_MODELS, resolveModelId } from "@/services/ai/types";
 import { Section } from "../SettingsSection";
 import { SettingRow } from "../SettingRow";
 import { SelectField } from "../SelectField";
 import { ToggleRow } from "../ToggleRow";
 
-type AiProvider = "claude" | "openai" | "gemini" | "ollama" | "copilot";
+type AiProvider = "claude" | "openai" | "gemini" | "ollama";
 
 const AUTO_ARCHIVE_CATEGORIES = ["Updates", "Promotions", "Social", "Newsletters"] as const;
 
@@ -21,13 +21,11 @@ export function IntelligenceTab() {
   const [claudeApiKey, setClaudeApiKey] = useState("");
   const [openaiApiKey, setOpenaiApiKey] = useState("");
   const [geminiApiKey, setGeminiApiKey] = useState("");
-  const [copilotApiKey, setCopilotApiKey] = useState("");
   const [ollamaServerUrl, setOllamaServerUrl] = useState("http://localhost:11434");
   const [ollamaModel, setOllamaModel] = useState("llama3.2");
-  const [claudeModel, setClaudeModel] = useState("claude-haiku-4-5-20251001");
-  const [openaiModel, setOpenaiModel] = useState("gpt-4o-mini");
-  const [geminiModel, setGeminiModel] = useState("gemini-3.8-flash");
-  const [copilotModel, setCopilotModel] = useState("openai/gpt-4o-mini");
+  const [claudeModel, setClaudeModel] = useState(DEFAULT_MODELS.claude);
+  const [openaiModel, setOpenaiModel] = useState(DEFAULT_MODELS.openai);
+  const [geminiModel, setGeminiModel] = useState(DEFAULT_MODELS.gemini);
   const [aiEnabled, setAiEnabled] = useState(true);
   const [aiAutoCategorize, setAiAutoCategorize] = useState(true);
   const [aiAutoSummarize, setAiAutoSummarize] = useState(true);
@@ -43,23 +41,20 @@ export function IntelligenceTab() {
   useEffect(() => {
     async function load() {
       const provider = await getSetting("ai_provider");
-      if (provider === "openai" || provider === "gemini" || provider === "ollama" || provider === "copilot") setAiProvider(provider);
+      if (provider === "openai" || provider === "gemini" || provider === "ollama") setAiProvider(provider);
       const ollamaUrl = await getSetting("ollama_server_url");
       if (ollamaUrl) setOllamaServerUrl(ollamaUrl);
       const ollamaModelVal = await getSetting("ollama_model");
       if (ollamaModelVal) setOllamaModel(ollamaModelVal);
       const claudeModelVal = await getSetting("claude_model");
-      if (claudeModelVal) setClaudeModel(claudeModelVal);
+      if (claudeModelVal) setClaudeModel(resolveModelId(claudeModelVal));
       const openaiModelVal = await getSetting("openai_model");
-      if (openaiModelVal) setOpenaiModel(openaiModelVal);
+      if (openaiModelVal) setOpenaiModel(resolveModelId(openaiModelVal));
       const geminiModelVal = await getSetting("gemini_model");
       if (geminiModelVal) setGeminiModel(resolveModelId(geminiModelVal));
       setClaudeApiKey((await getSecureSetting("claude_api_key")) ?? "");
       setOpenaiApiKey((await getSecureSetting("openai_api_key")) ?? "");
       setGeminiApiKey((await getSecureSetting("gemini_api_key")) ?? "");
-      setCopilotApiKey((await getSecureSetting("copilot_api_key")) ?? "");
-      const copilotModelVal = await getSetting("copilot_model");
-      if (copilotModelVal) setCopilotModel(copilotModelVal);
       setAiEnabled((await getSetting("ai_enabled")) !== "false");
       setAiAutoCategorize((await getSetting("ai_auto_categorize")) !== "false");
       setAiAutoSummarize((await getSetting("ai_auto_summarize")) !== "false");
@@ -90,7 +85,6 @@ export function IntelligenceTab() {
 
   const apiKey = aiProvider === "claude" ? claudeApiKey
     : aiProvider === "openai" ? openaiApiKey
-    : aiProvider === "copilot" ? copilotApiKey
     : geminiApiKey;
 
   const testResult = (
@@ -118,7 +112,6 @@ export function IntelligenceTab() {
               { value: "openai", label: "OpenAI" },
               { value: "gemini", label: "Gemini (Google)" },
               { value: "ollama", label: "Local AI (Ollama / LMStudio)" },
-              { value: "copilot", label: "GitHub Copilot" },
             ]}
             onChange={async (val) => {
               setAiProvider(val);
@@ -134,7 +127,6 @@ export function IntelligenceTab() {
           {aiProvider === "openai" && `Uses ${PROVIDER_MODELS.openai.find((m) => m.id === openaiModel)?.label ?? openaiModel}.`}
           {aiProvider === "gemini" && `Uses ${PROVIDER_MODELS.gemini.find((m) => m.id === geminiModel)?.label ?? geminiModel}.`}
           {aiProvider === "ollama" && "Connect to a local Ollama or LMStudio server. No API key required."}
-          {aiProvider === "copilot" && `Uses ${PROVIDER_MODELS.copilot.find((m) => m.id === copilotModel)?.label ?? copilotModel}. Requires a GitHub PAT with models:read permission.`}
         </p>
       </Section>
 
@@ -191,7 +183,6 @@ export function IntelligenceTab() {
               label={
                 aiProvider === "claude" ? "Anthropic API Key"
                 : aiProvider === "openai" ? "OpenAI API Key"
-                : aiProvider === "copilot" ? "GitHub Personal Access Token"
                 : "Google AI API Key"
               }
               size="md"
@@ -200,13 +191,11 @@ export function IntelligenceTab() {
               onChange={(e) => {
                 if (aiProvider === "claude") setClaudeApiKey(e.target.value);
                 else if (aiProvider === "openai") setOpenaiApiKey(e.target.value);
-                else if (aiProvider === "copilot") setCopilotApiKey(e.target.value);
                 else setGeminiApiKey(e.target.value);
               }}
               placeholder={
                 aiProvider === "claude" ? "sk-ant-..."
                 : aiProvider === "openai" ? "sk-..."
-                : aiProvider === "copilot" ? "ghp_..."
                 : "AI..."
               }
             />
@@ -215,7 +204,6 @@ export function IntelligenceTab() {
                 value={
                   aiProvider === "claude" ? claudeModel
                   : aiProvider === "openai" ? openaiModel
-                  : aiProvider === "copilot" ? copilotModel
                   : geminiModel
                 }
                 options={PROVIDER_MODELS[aiProvider].map((m) => ({ value: m.id, label: m.label }))}
@@ -224,11 +212,9 @@ export function IntelligenceTab() {
                     claude: "claude_model",
                     openai: "openai_model",
                     gemini: "gemini_model",
-                    copilot: "copilot_model",
                   } as const;
                   if (aiProvider === "claude") setClaudeModel(val);
                   else if (aiProvider === "openai") setOpenaiModel(val);
-                  else if (aiProvider === "copilot") setCopilotModel(val);
                   else setGeminiModel(val);
                   await setSetting(modelSettingMap[aiProvider], val);
                   const { clearProviderClients } = await import("@/services/ai/providerManager");
@@ -245,7 +231,6 @@ export function IntelligenceTab() {
                     claude: "claude_api_key",
                     openai: "openai_api_key",
                     gemini: "gemini_api_key",
-                    copilot: "copilot_api_key",
                   } as const;
                   const keyValue = apiKey.trim();
                   if (keyValue) {

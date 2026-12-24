@@ -16,6 +16,8 @@ use sqlx::{Connection, Row, SqliteConnection};
 
 use super::WorkerContext;
 use crate::credentials::{decrypt, encrypt};
+mod auth_results;
+mod category;
 mod otp;
 use crate::imap::{
     client as imap,
@@ -825,7 +827,11 @@ async fn sync_gmail_labels(
 }
 
 fn gmail_header<'a>(message: &'a Value, name: &str) -> Option<&'a str> {
-    message["payload"]["headers"].as_array()?.iter().find(|h| {
+    part_header(&message["payload"], name)
+}
+
+fn part_header<'a>(part: &'a Value, name: &str) -> Option<&'a str> {
+    part["headers"].as_array()?.iter().find(|h| {
         h["name"]
             .as_str()
             .is_some_and(|n| n.eq_ignore_ascii_case(name))
@@ -1024,11 +1030,12 @@ async fn store_gmail_thread(
                 if split_address(from).1.is_some_and(|address| address.eq_ignore_ascii_case(account_email)) { continue; }
                 let date = message["internalDate"].as_str().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
                 let bodies = message_bodies.get(message_id);
-                let body = bodies.and_then(|(html, text)| text.as_ref().or(html.as_ref()));
+                let body_text = bodies.and_then(|(_, text)| text.as_deref());
                 let body_html = bodies.and_then(|(html, _)| html.as_deref());
-                otp::maybe_notify(db, account, id, message_id, gmail_header(message, "Subject"), body.map(String::as_str), body_html, date, gmail_header(message, "From")).await?;
-                otp::maybe_notify_mail(db, account, id, message_id, gmail_header(message, "Subject"), body.map(String::as_str), date,
-                    split_address(gmail_header(message, "From")).1).await?;
+                let subject = gmail_header(message, "Subject");
+                if !otp::maybe_notify(db, account, id, message_id, subject, body_text, body_html, date, from).await? {
+                    otp::maybe_notify_mail(db, account, id, message_id, subject, date, split_address(from).1).await?;
+                }
             }
             Ok(())
         },
@@ -1069,7 +1076,7 @@ async fn store_gmail_message(
     let starred = message["labelIds"]
         .as_array()
         .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some("STARRED")));
-    sqlx::query("INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, snippet, date, is_read, is_starred, body_html, body_text, body_cached, raw_size, internal_date, list_unsubscribe, list_unsubscribe_post, message_id_header, references_header, in_reply_to_header, disposition_notification_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET from_address = excluded.from_address, from_name = excluded.from_name, to_addresses = excluded.to_addresses, cc_addresses = excluded.cc_addresses, bcc_addresses = excluded.bcc_addresses, reply_to = excluded.reply_to, subject = excluded.subject, snippet = excluded.snippet, date = excluded.date, is_read = excluded.is_read, is_starred = excluded.is_starred, body_html = COALESCE(excluded.body_html, messages.body_html), body_text = COALESCE(excluded.body_text, messages.body_text), body_cached = MAX(messages.body_cached, excluded.body_cached), raw_size = excluded.raw_size, internal_date = excluded.internal_date, list_unsubscribe = excluded.list_unsubscribe, list_unsubscribe_post = excluded.list_unsubscribe_post, message_id_header = COALESCE(excluded.message_id_header, messages.message_id_header), references_header = COALESCE(excluded.references_header, messages.references_header), in_reply_to_header = COALESCE(excluded.in_reply_to_header, messages.in_reply_to_header), disposition_notification_to = COALESCE(excluded.disposition_notification_to, messages.disposition_notification_to)")
+    sqlx::query("INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, snippet, date, is_read, is_starred, body_html, body_text, body_cached, raw_size, internal_date, list_unsubscribe, list_unsubscribe_post, message_id_header, references_header, in_reply_to_header, disposition_notification_to, auth_results) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET from_address = excluded.from_address, from_name = excluded.from_name, to_addresses = excluded.to_addresses, cc_addresses = excluded.cc_addresses, bcc_addresses = excluded.bcc_addresses, reply_to = excluded.reply_to, subject = excluded.subject, snippet = excluded.snippet, date = excluded.date, is_read = excluded.is_read, is_starred = excluded.is_starred, body_html = COALESCE(excluded.body_html, messages.body_html), body_text = COALESCE(excluded.body_text, messages.body_text), body_cached = MAX(messages.body_cached, excluded.body_cached), raw_size = excluded.raw_size, internal_date = excluded.internal_date, list_unsubscribe = excluded.list_unsubscribe, list_unsubscribe_post = excluded.list_unsubscribe_post, message_id_header = COALESCE(excluded.message_id_header, messages.message_id_header), references_header = COALESCE(excluded.references_header, messages.references_header), in_reply_to_header = COALESCE(excluded.in_reply_to_header, messages.in_reply_to_header), disposition_notification_to = COALESCE(excluded.disposition_notification_to, messages.disposition_notification_to), auth_results = COALESCE(excluded.auth_results, messages.auth_results)")
         .bind(id).bind(account).bind(thread).bind(from_address).bind(from_name)
         .bind(gmail_header(message, "To")).bind(gmail_header(message, "Cc")).bind(gmail_header(message, "Bcc"))
         .bind(gmail_header(message, "Reply-To")).bind(gmail_header(message, "Subject"))
@@ -1079,6 +1086,7 @@ async fn store_gmail_message(
         .bind(gmail_header(message, "List-Unsubscribe")).bind(gmail_header(message, "List-Unsubscribe-Post"))
         .bind(gmail_header(message, "Message-ID")).bind(gmail_header(message, "References"))
         .bind(gmail_header(message, "In-Reply-To")).bind(gmail_header(message, "Disposition-Notification-To"))
+        .bind(auth_results::parse(|name| gmail_header(message, name)))
         .execute(&mut *db).await.map_err(db_error)?;
     store_gmail_attachments(db, account, id, &message["payload"]).await?;
     Ok(())
@@ -1093,12 +1101,19 @@ async fn store_gmail_attachments(
     let mut stack = vec![payload];
     while let Some(part) = stack.pop() {
         if let Some(attachment_id) = part["body"]["attachmentId"].as_str() {
-            let filename = part["filename"].as_str().unwrap_or("");
-            if !filename.is_empty() {
-                sqlx::query("INSERT INTO attachments (id, message_id, account_id, filename, mime_type, size, gmail_attachment_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET filename = excluded.filename, mime_type = excluded.mime_type, size = excluded.size")
-                    .bind(format!("{id}_{attachment_id}")).bind(id).bind(account).bind(filename)
+            let filename = part["filename"].as_str().filter(|name| !name.is_empty());
+            // A picture shown inside the mail often has no file name, only the
+            // Content-ID its body refers to; without that id it cannot be shown
+            let content_id = part_header(part, "Content-ID")
+                .map(|value| value.replace(['<', '>'], "").trim().to_owned())
+                .filter(|value| !value.is_empty());
+            if let Some(name) = filename.or(content_id.as_deref()) {
+                let inline = filename.is_none() && part_header(part, "Content-Disposition")
+                    .is_some_and(|value| value.trim_start().to_ascii_lowercase().starts_with("inline"));
+                sqlx::query("INSERT INTO attachments (id, message_id, account_id, filename, mime_type, size, gmail_attachment_id, content_id, is_inline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET filename = excluded.filename, mime_type = excluded.mime_type, size = excluded.size, content_id = excluded.content_id, is_inline = excluded.is_inline")
+                    .bind(format!("{id}_{attachment_id}")).bind(id).bind(account).bind(name)
                     .bind(part["mimeType"].as_str()).bind(part["body"]["size"].as_i64())
-                    .bind(attachment_id).execute(&mut *db).await.map_err(db_error)?;
+                    .bind(attachment_id).bind(&content_id).bind(inline as i64).execute(&mut *db).await.map_err(db_error)?;
             }
         }
         if let Some(parts) = part["parts"].as_array() {
@@ -1480,13 +1495,14 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
             }
             if !initial && folder_label(&folder).0 == "INBOX" && !message.is_read && muted == 0 && !self_sent {
                 let id = format!("imap-{}-{}-{}", account.id, message.folder, message.uid);
-                otp::maybe_notify(db, &account.id, &thread, &id, message.subject.as_deref(),
-                    message.body_text.as_deref().or(message.body_html.as_deref()),
-                    message.body_html.as_deref(),
+                let subject = message.subject.as_deref();
+                let announced = otp::maybe_notify(db, &account.id, &thread, &id, subject,
+                    message.body_text.as_deref(), message.body_html.as_deref(),
                     message.date * 1000, message.from_name.as_deref().or(message.from_address.as_deref())).await?;
-                otp::maybe_notify_mail(db, &account.id, &thread, &id, message.subject.as_deref(),
-                    message.body_text.as_deref().or(message.body_html.as_deref()), message.date * 1000,
-                    message.from_address.as_deref()).await?;
+                if !announced {
+                    otp::maybe_notify_mail(db, &account.id, &thread, &id, subject,
+                        message.date * 1000, message.from_address.as_deref()).await?;
+                }
             }
             max_uid = max_uid.max(message.uid as i64);
             changed = true;
@@ -1826,7 +1842,7 @@ async fn store_imap_message(
                 .bind(account).bind(thread).bind(extra).execute(&mut *db).await.map_err(db_error)?;
         }
         for att in &msg.attachments {
-            sqlx::query("INSERT INTO attachments (id, message_id, account_id, filename, mime_type, size, imap_part_id, content_id, is_inline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET filename = excluded.filename, mime_type = excluded.mime_type, size = excluded.size")
+            sqlx::query("INSERT INTO attachments (id, message_id, account_id, filename, mime_type, size, imap_part_id, content_id, is_inline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET filename = excluded.filename, mime_type = excluded.mime_type, size = excluded.size, content_id = excluded.content_id, is_inline = excluded.is_inline")
                 .bind(format!("{message_id}_{}", att.part_id)).bind(&message_id).bind(account)
                 .bind(&att.filename).bind(&att.mime_type).bind(att.size as i64).bind(&att.part_id)
                 .bind(&att.content_id).bind(att.is_inline as i64).execute(&mut *db).await.map_err(db_error)?;

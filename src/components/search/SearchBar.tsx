@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
-import { searchMessages } from "@/services/db/search";
+import { filterMessagesForSearch, searchMessages } from "@/services/db/search";
 import { useAccountStore, listedAccountIds } from "@/stores/accountStore";
-import { useThreadStore, type SearchMatch } from "@/stores/threadStore";
+import { useThreadStore } from "@/stores/threadStore";
 import { useSmartFolderStore } from "@/stores/smartFolderStore";
 import { InputDialog } from "@/components/ui/InputDialog";
 import { Search, X, FolderPlus, Brain } from "lucide-react";
@@ -14,7 +14,11 @@ import {
   isSemanticSearchReady,
   semanticSearch,
 } from "@/services/search/semanticSearchRuntime";
-import { mergeSemanticHits } from "@/services/search/semanticSearchMerge";
+import {
+  combineSearchMatches,
+  semanticHitMessageId,
+} from "@/services/search/semanticSearchMerge";
+import type { SearchScope } from "@/services/search/searchQueryBuilder";
 
 import { Tooltip } from "@/components/ui/Tooltip";
 const folderIds: Record<string, string[]> = {
@@ -37,6 +41,9 @@ const searchPresets = [
   { label: "Has attachments", token: "has:attachment", needsValue: false },
   { label: "Unread", token: "is:unread", needsValue: false },
 ] as const;
+
+/** How long keyword results wait for semantic ones before showing on their own. */
+const SEMANTIC_GRACE_MS = 400;
 
 function hasIncompleteOperator(query: string): boolean {
   return /(?:^|\s)(?:from|to|subject|before|after|label):\s*$/i.test(query);
@@ -117,75 +124,54 @@ export function SearchBar() {
         const labelIds =
           folderIds[folder] ??
           (folder.startsWith("smart-folder:") ? [] : [folder]);
-        const hits = await searchMessages(
-          searchQuery,
-          unifiedInbox ? undefined : (activeAccountId ?? undefined),
-          500,
-          {
-            accountIds: accountKey ? accountKey.split(",") : [],
+        const account = unifiedInbox ? undefined : (activeAccountId ?? undefined);
+        const searchScope: SearchScope = {
+          accountIds: accountKey ? accountKey.split(",") : [],
           labelIds,
           sort,
-            excludeSpamTrash:
-              folder !== "everywhere" &&
-              folder !== "spam" &&
-              folder !== "trash",
-            ...(scope === "current" && smartFolder
-              ? {
-                  savedQuery: parseSearchQuery(
-                    resolveQueryTokens(smartFolder.query),
-                  ),
-                }
-              : {}),
-          },
-        );
-        const matches = new Map<string, SearchMatch>();
-        for (const hit of hits) {
-          const existing = matches.get(hit.thread_id);
-          if (existing) {
-            existing.messageIds.add(hit.message_id);
-            if (!existing.excerpt && hit.match_excerpt) {
-              existing.excerpt = hit.match_excerpt.replace(/\s+/g, " ").trim();
-            }
-          } else {
-            matches.set(hit.thread_id, {
-              messageIds: new Set([hit.message_id]),
-              excerpt: hit.match_excerpt?.replace(/\s+/g, " ").trim() || null,
-            });
-          }
-        }
-        // Hybrid results ride on top of the keyword matches. Semantic search
-        // is additive and best-effort: any failure leaves the keyword results
-        // untouched, so it never breaks the search itself. A smart folder's
-        // saved query cannot be applied to the index, so it stays keyword-only.
-        // The popup toggle turns the semantic layer off for this search.
-        if (
-          parsedQuery.freeText?.trim() &&
-          !(scope === "current" && smartFolder) &&
-          semanticEnabled &&
-          isSemanticSearchReady()
-        ) {
-          try {
-            const response = await semanticSearch(
-              parsedQuery.freeText.trim(),
-              100,
-            );
-            mergeSemanticHits(response.hits ?? [], matches, {
-              accountIds: accountKey ? accountKey.split(",") : [],
-              labelIds,
-              excludeSpamTrash:
-                folder !== "everywhere" &&
-                folder !== "spam" &&
-                folder !== "trash",
-              labels,
-            });
-          } catch {
-            // Keyword results stand on their own.
-          }
-        }
-        if (!cancelled) {
+          excludeSpamTrash:
+            folder !== "everywhere" && folder !== "spam" && folder !== "trash",
+          ...(scope === "current" && smartFolder
+            ? { savedQuery: parseSearchQuery(resolveQueryTokens(smartFolder.query)) }
+            : {}),
+        };
+        const publish = (matches: ReturnType<typeof combineSearchMatches>) => {
+          if (cancelled) return;
           useThreadStore
             .getState()
             .setSearch(searchQuery, new Set(matches.keys()), matches);
+        };
+        const rows = await searchMessages(searchQuery, account, 500, searchScope);
+        const keywordMatches = combineSearchMatches(rows, [], [], sort);
+        // Hybrid results ride on top of the keyword matches. Semantic search
+        // is additive and best-effort: any failure leaves the keyword results
+        // untouched, so it never breaks the search itself. The popup toggle
+        // turns the semantic layer off for this search.
+        const freeText = parsedQuery.freeText.trim();
+        if (!cancelled && freeText && semanticEnabled && isSemanticSearchReady()) {
+          // The first query after a pause loads the model, which takes
+          // seconds; the keyword results do not wait for that.
+          const early = setTimeout(() => publish(keywordMatches), SEMANTIC_GRACE_MS);
+          try {
+            const { hits } = await semanticSearch(freeText, 100);
+            const ids = new Set(
+              hits.map(semanticHitMessageId).filter((id): id is string => id !== null),
+            );
+            const semanticRows = await filterMessagesForSearch(
+              [...ids],
+              parsedQuery,
+              account,
+              searchScope,
+            );
+            publish(combineSearchMatches(rows, hits, semanticRows, sort));
+          } catch (err) {
+            console.warn("Semantic search failed, showing keyword results:", err);
+            publish(keywordMatches);
+          } finally {
+            clearTimeout(early);
+          }
+        } else {
+          publish(keywordMatches);
         }
       } catch (err) {
         if (!cancelled) {
@@ -365,7 +351,7 @@ export function SearchBar() {
                 content={
                   isSemanticSearchReady()
                     ? "Include semantic (meaning-based) matches on top of keyword matches"
-                    : "Enable Semantic Search in Settings → Semantic Search first"
+                    : "Turn on Semantic Search in Settings first"
                 }
                 placement="top"
               >

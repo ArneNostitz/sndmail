@@ -1,9 +1,12 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { SearchBar } from "./SearchBar";
 import { useThreadStore } from "@/stores/threadStore";
-import { searchMessages } from "@/services/db/search";
+import { filterMessagesForSearch, searchMessages } from "@/services/db/search";
 
-vi.mock("@/services/db/search", () => ({ searchMessages: vi.fn() }));
+vi.mock("@/services/db/search", () => ({
+  searchMessages: vi.fn(),
+  filterMessagesForSearch: vi.fn(),
+}));
 const semanticState = vi.hoisted(() => ({ ready: false, search: vi.fn() }));
 vi.mock("@/services/search/semanticSearchRuntime", () => ({
   isSemanticSearchReady: () => semanticState.ready,
@@ -87,6 +90,7 @@ describe("SearchBar", () => {
         snippet: "Old provider snippet",
         match_excerpt: "The exact invoice line is here",
         date: 1,
+        thread_date: 1,
         rank: 0,
       },
     ]);
@@ -185,6 +189,7 @@ describe("SearchBar", () => {
         snippet: "Keyword snippet",
         match_excerpt: "Keyword excerpt",
         date: 1,
+        thread_date: 1,
         rank: 0,
       },
     ]);
@@ -202,14 +207,37 @@ describe("SearchBar", () => {
         },
       ],
     });
+    vi.mocked(filterMessagesForSearch).mockResolvedValue([
+      {
+        message_id: "m2",
+        account_id: "a",
+        thread_id: "t2",
+        subject: "Another subject",
+        from_name: null,
+        from_address: null,
+        snippet: null,
+        match_excerpt: null,
+        date: 2,
+        thread_date: 2,
+        rank: 0,
+      },
+    ]);
     render(<SearchBar />);
     fireEvent.change(screen.getByRole("textbox"), {
-      target: { value: "invoice" },
+      target: { value: "invoice is:unread" },
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(250);
     });
     expect(semanticState.search).toHaveBeenCalledWith("invoice", 100);
+    // The index cannot answer is:unread or the folder, so the hits go back
+    // through the mail database with the same filters.
+    expect(filterMessagesForSearch).toHaveBeenCalledWith(
+      ["m2"],
+      expect.objectContaining({ isUnread: true }),
+      "a",
+      expect.objectContaining({ labelIds: ["INBOX"], excludeSpamTrash: true }),
+    );
     const matches = useThreadStore.getState().searchMatches;
     expect(matches.get("t1")).toEqual({
       messageIds: new Set(["m1"]),
@@ -219,6 +247,32 @@ describe("SearchBar", () => {
       messageIds: new Set(["m2"]),
       excerpt: "Semantic excerpt",
     });
+  });
+
+  it("shows keyword results while the semantic index is still loading", async () => {
+    vi.mocked(searchMessages).mockResolvedValue([
+      {
+        message_id: "m1",
+        account_id: "a",
+        thread_id: "t1",
+        subject: null,
+        from_name: null,
+        from_address: null,
+        snippet: null,
+        match_excerpt: null,
+        date: 1,
+        thread_date: 1,
+        rank: 0,
+      },
+    ]);
+    semanticState.ready = true;
+    semanticState.search.mockReturnValue(new Promise(() => {}));
+    render(<SearchBar />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "invoice" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(useThreadStore.getState().searchThreadIds).toEqual(new Set(["t1"]));
   });
 
   it("stays keyword-only when the semantic toggle is switched off", async () => {
@@ -270,6 +324,7 @@ describe("SearchBar", () => {
         snippet: "Keyword snippet",
         match_excerpt: "Keyword excerpt",
         date: 1,
+        thread_date: 1,
         rank: 0,
       },
     ]);

@@ -1,5 +1,6 @@
 import OpenAI from "openai";
-import type { AiProviderClient, AiCompletionRequest } from "../types";
+import { AiError } from "../errors";
+import { DEFAULT_MAX_TOKENS, type AiProviderClient, type AiCompletionRequest } from "../types";
 import { createProviderFactory } from "../providerFactory";
 
 const factory = createProviderFactory(
@@ -13,21 +14,29 @@ export function createOpenAIProvider(apiKey: string, model: string): AiProviderC
     async complete(req: AiCompletionRequest): Promise<string> {
       const response = await client.chat.completions.create({
         model,
-        max_tokens: req.maxTokens ?? 1024,
+        max_completion_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
         messages: [
           { role: "system", content: req.systemPrompt },
           { role: "user", content: req.userContent },
         ],
       });
 
-      return response.choices[0]?.message?.content ?? "";
+      const choice = response.choices[0];
+      const text = choice?.message?.content ?? "";
+      if (!text && choice?.message?.refusal) {
+        throw new AiError("REFUSED", "The AI declined to answer this request");
+      }
+      if (!text && choice?.finish_reason === "length") {
+        throw new AiError("TRUNCATED", "The AI ran out of room before it could answer");
+      }
+      return text;
     },
 
     async testConnection(): Promise<boolean> {
       try {
         await client.chat.completions.create({
           model,
-          max_tokens: 10,
+          max_completion_tokens: 1024,
           messages: [{ role: "user", content: "Say hi" }],
         });
         return true;

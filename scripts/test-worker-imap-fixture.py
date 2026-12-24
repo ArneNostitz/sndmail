@@ -149,7 +149,6 @@ def main():
                 db.execute("DELETE FROM threads WHERE id='t-trash'")
                 db.execute("ALTER TABLE messages ADD COLUMN imap_uid INTEGER")
                 db.execute("ALTER TABLE messages ADD COLUMN imap_folder TEXT")
-                db.execute("ALTER TABLE messages ADD COLUMN auth_results TEXT")
                 db.execute("UPDATE accounts SET provider='imap', imap_host='127.0.0.1', imap_port=?, imap_security='none', imap_password='fixture-pass', auth_method='password', access_token=NULL, refresh_token=NULL WHERE id='a-fixture'", (server.server_address[1],))
             env = dict(os.environ, SNDMAIL_WORKER_FIXTURE="1", SNDMAIL_WORKER_DATA_DIR=str(data))
             process = subprocess.Popen([str(WORKER)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

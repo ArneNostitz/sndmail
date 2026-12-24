@@ -16,6 +16,7 @@ vi.mock("@/stores/uiStore", () => ({
 }));
 const threadState = {
   threads: [],
+  searchThreadIds: null,
   selectedThreadIds: new Set(),
   removeThread: vi.fn(),
   removeThreads: vi.fn(),
@@ -60,12 +61,14 @@ vi.mock("@/stores/shortcutStore", () => ({
 vi.mock("@/stores/contextMenuStore", () => ({
   useContextMenuStore: { getState: () => ({ menuType: null, closeMenu: vi.fn() }) },
 }));
+const route = vi.hoisted(() => ({ selected: null as string | null, people: false }));
 vi.mock("@/router/navigate", () => ({
   navigateToLabel: vi.fn(),
   navigateToThread: vi.fn(),
   navigateBack: vi.fn(),
   getActiveLabel: () => "inbox",
-  getSelectedThreadId: () => null,
+  getSelectedThreadId: () => route.selected,
+  isPeopleOpen: () => route.people,
 }));
 vi.mock("@/services/emailActions", () => ({
   archiveThread: vi.fn(),
@@ -90,6 +93,8 @@ vi.mock("@/services/gmail/syncManager", () => ({ triggerSync: vi.fn() }));
 
 import { renderHook } from "@testing-library/react";
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
+import { SUMMARIZE_THREAD_EVENT } from "./useThreadSummary";
+import { navigateBack } from "@/router/navigate";
 
 describe("useKeyboardShortcuts", () => {
   beforeEach(() => {
@@ -97,6 +102,37 @@ describe("useKeyboardShortcuts", () => {
     uiState.settingsOpen = false;
     composerState.isOpen = false;
     shortcutKeyMap = { ...defaultKeyMap };
+  });
+
+  it("does not act on the conversation a people thread covers", () => {
+    const listener = vi.fn();
+    window.addEventListener(SUMMARIZE_THREAD_EVENT, listener);
+    route.selected = "t1";
+    route.people = true;
+    try {
+      const { unmount } = renderHook(() => useKeyboardShortcuts());
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
+      expect(listener).not.toHaveBeenCalled();
+      route.people = false;
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
+      expect(listener).toHaveBeenCalled();
+      unmount();
+    } finally {
+      route.selected = null;
+      route.people = false;
+      window.removeEventListener(SUMMARIZE_THREAD_EVENT, listener);
+    }
+  });
+
+  it("closes a people thread on Escape even with no conversation under it", () => {
+    route.people = true;
+    try {
+      renderHook(() => useKeyboardShortcuts());
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(navigateBack).toHaveBeenCalled();
+    } finally {
+      route.people = false;
+    }
   });
 
   it("dispatches sndmail-toggle-ask-inbox when 'i' is pressed", () => {

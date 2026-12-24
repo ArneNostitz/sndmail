@@ -5,7 +5,7 @@ import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { useTaskStore } from "@/stores/taskStore";
 import { listedAccountIds, useAccountStore } from "@/stores/accountStore";
-import { getActiveLabel, navigateToLabel } from "@/router/navigate";
+import { canOpenPeople, getActiveLabel, navigateToLabel, navigateToPeople } from "@/router/navigate";
 import { useComposerStore } from "@/stores/composerStore";
 import { useLabelStore } from "@/stores/labelStore";
 import { archiveThread, trashThread, permanentDeleteThread, markThreadRead, starThread, spamThread, addThreadLabel, removeThreadLabel, runBulkAction, type BulkTarget } from "@/services/emailActions";
@@ -40,8 +40,10 @@ import {
   Code,
   RefreshCw,
   ListTodo,
+  Building2,
   Sparkles,
 } from "lucide-react";
+import { hostOf, parsePeopleEntry, PUBLIC_DOMAINS } from "@/utils/peopleScope";
 import { triggerSync } from "@/services/gmail/syncManager";
 import { useUIStore } from "@/stores/uiStore";
 import { setThreadCategory, ALL_CATEGORIES } from "@/services/db/threadCategories";
@@ -241,6 +243,29 @@ function SidebarNavMenu({
   ];
 
   return <ContextMenu items={items} position={position} onClose={onClose} />;
+}
+
+/** "All emails from …" entries for whoever sent this, by address and by host. */
+function peopleMenuItems(address: string | null | undefined): ContextMenuItem[] {
+  const sender = address ? parsePeopleEntry(address) : null;
+  if (!sender || !canOpenPeople()) return [];
+  const host = hostOf(sender);
+  return [
+    {
+      id: "all-from-sender",
+      label: `All Emails from ${sender}`,
+      icon: Mail,
+      action: () => navigateToPeople([sender]),
+    },
+    ...(host && !PUBLIC_DOMAINS.has(host)
+      ? [{
+          id: "all-from-host",
+          label: `All Emails from @${host}`,
+          icon: Building2,
+          action: () => navigateToPeople([host]),
+        }]
+      : []),
+  ];
 }
 
 function ThreadMenu({
@@ -543,6 +568,7 @@ function ThreadMenu({
       action: handleForward,
     },
     { id: "sep-1", label: "", separator: true },
+    ...(isMulti ? [] : peopleMenuItems(thread.fromAddress)),
     ...(!isMulti ? [{
       id: "copy-message-link",
       label: "Copy Message Link",
@@ -816,6 +842,7 @@ function MessageMenu({
       action: handleForward,
     },
     { id: "sep-1", label: "", separator: true },
+    ...peopleMenuItems(fromAddress),
     {
       id: "copy-text",
       label: "Copy Message Text",

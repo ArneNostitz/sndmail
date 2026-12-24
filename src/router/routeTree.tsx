@@ -8,6 +8,7 @@ import App from "@/App";
 import { MailLayout } from "@/components/layout/MailLayout";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { useUIStore } from "@/stores/uiStore";
+import { parsePeopleScope } from "@/utils/peopleScope";
 
 // Lazy-load heavy pages — these include many sub-components and service imports
 const HelpPage = lazy(() => import("@/components/help/HelpPage").then((m) => ({ default: m.HelpPage })));
@@ -23,6 +24,8 @@ type MailSearch = {
   category?: (typeof VALID_CATEGORIES)[number];
   account?: string;
   linkedThread?: string;
+  /** Senders and hosts whose mail fills the reading pane, comma separated. */
+  people?: string;
 };
 
 function validateMailSearch(search: Record<string, unknown>): MailSearch {
@@ -35,6 +38,8 @@ function validateMailSearch(search: Record<string, unknown>): MailSearch {
   if (typeof search["q"] === "string" && search["q"]) {
     result.q = search["q"];
   }
+  const people = typeof search["people"] === "string" ? parsePeopleScope(search["people"]) : [];
+  if (people.length > 0) result.people = people.join(",");
   const cat = search["category"];
   if (typeof cat === "string" && (VALID_CATEGORIES as readonly string[]).includes(cat)) {
     result.category = cat as MailSearch["category"];

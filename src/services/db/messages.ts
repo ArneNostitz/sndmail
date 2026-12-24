@@ -1,4 +1,5 @@
 import { getDb } from "./connection";
+import { isHostEntry, type PeopleScope } from "@/utils/peopleScope";
 
 export interface DbMessage {
   id: string;
@@ -74,6 +75,91 @@ export async function getMessagesForThreads(
        AND is_read_receipt = 0
      ORDER BY date ASC`,
     [accountId, ...threadIds],
+  );
+}
+
+/** Where the next page of a people thread starts: just past this message. */
+export interface PeopleCursor {
+  date: number;
+  id: string;
+}
+
+/**
+ * Mail from any of the given senders or hosts, plus what the user wrote to
+ * them, newest first, across mailboxes.
+ *
+ * This is deliberately a little wide — recipients are raw headers, so LIKE
+ * also hits `notsam@acme.com` — and `messageInPeopleScope` settles it. Page on
+ * the rows returned here, not on the ones that survive that check.
+ *
+ * Trash and spam stay out. A thread holding a draft that was never sent
+ * contributes the other side's mail but not the draft.
+ */
+export async function getMessagesWithPeople(
+  accountIds: string[],
+  scope: PeopleScope,
+  ownAddresses: string[],
+  limit: number,
+  before: PeopleCursor | null = null,
+): Promise<DbMessage[]> {
+  if (accountIds.length === 0 || scope.length === 0) return [];
+  const db = await getDb();
+  const params: unknown[] = [];
+  const bind = (value: unknown) => {
+    params.push(value);
+    return `$${params.length}`;
+  };
+  const contains = (column: string, placeholder: string) =>
+    `LOWER(COALESCE(${column}, '')) LIKE ${placeholder} ESCAPE '\\'`;
+  // `_` is common in addresses and a wildcard in LIKE
+  const escape = (value: string) => value.replace(/[\\%_]/g, "\\$&");
+
+  const accounts = accountIds.map(bind).join(", ");
+  const fromThem: string[] = [];
+  const toThem: string[] = [];
+  for (const entry of scope) {
+    if (isHostEntry(entry)) {
+      fromThem.push(contains("m.from_address", bind(`%@${escape(entry)}`)));
+      fromThem.push(contains("m.from_address", bind(`%.${escape(entry)}`)));
+    } else {
+      fromThem.push(`LOWER(COALESCE(m.from_address, '')) = ${bind(entry)}`);
+    }
+    const anywhere = bind(`%${escape(entry)}%`);
+    toThem.push(contains("m.to_addresses", anywhere), contains("m.cc_addresses", anywhere));
+  }
+  const hasLabel = (labels: string) => `EXISTS (
+           SELECT 1 FROM thread_labels tl
+           WHERE tl.account_id = m.account_id AND tl.thread_id = m.thread_id
+             AND tl.label_id IN (${labels})
+         )`;
+
+  const matches = [`(${fromThem.join(" OR ")})`];
+  if (ownAddresses.length > 0) {
+    const own = ownAddresses.map((address) => bind(address.toLowerCase())).join(", ");
+    matches.push(`(LOWER(COALESCE(m.from_address, '')) IN (${own})
+           AND (${toThem.join(" OR ")})
+           AND (NOT ${hasLabel("'DRAFT'")} OR ${hasLabel("'SENT'")}))`);
+  }
+  let page = "";
+  if (before) {
+    const date = bind(before.date);
+    page = `AND (m.date < ${date} OR (m.date = ${date} AND m.id < ${bind(before.id)}))`;
+  }
+
+  // Bodies are only read for the page that is shown, not for every row sorted
+  return db.select<DbMessage[]>(
+    `SELECT * FROM messages WHERE rowid IN (
+       SELECT m.rowid FROM messages m
+       WHERE m.account_id IN (${accounts})
+         AND m.is_read_receipt = 0
+         ${page}
+         AND (${matches.join("\n           OR ")})
+         AND NOT ${hasLabel("'TRASH', 'SPAM'")}
+       ORDER BY m.date DESC, m.id DESC
+       LIMIT ${bind(limit)}
+     )
+     ORDER BY date DESC, id DESC`,
+    params,
   );
 }
 

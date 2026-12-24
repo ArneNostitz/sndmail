@@ -36,14 +36,18 @@ interface MessageItemProps {
    * from a send-as alias.
    */
   ownAddresses?: Set<string>;
+  /** Set together with `onToggleCollapse` when the list around it owns the folding. */
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
   /** Immediately preceding message written by the user, used as the quote reference. */
   previousSentMessage?: DbMessage;
   onContextMenu?: (e: React.MouseEvent) => void;
   onSelectionContextMenu?: (request: EmailSelectionRequest) => void;
 }
 
-export const MessageItem = memo(forwardRef<HTMLDivElement, MessageItemProps>(function MessageItem({ message, isLast, blockImages, senderAllowlisted, accountId, threadId, isSpam, focused, isSearchMatch, highlightTerms, ownAddresses, previousSentMessage, onContextMenu, onSelectionContextMenu }, ref) {
-  const [expanded, setExpanded] = useState(isLast || !!isSearchMatch);
+export const MessageItem = memo(forwardRef<HTMLDivElement, MessageItemProps>(function MessageItem({ message, isLast, blockImages, senderAllowlisted, accountId, threadId, isSpam, focused, isSearchMatch, highlightTerms, ownAddresses, previousSentMessage, collapsed, onToggleCollapse, onContextMenu, onSelectionContextMenu }, ref) {
+  const [selfExpanded, setExpanded] = useState(isLast || !!isSearchMatch);
+  const expanded = collapsed === undefined ? selfExpanded : !collapsed;
   const [showFullBody, setShowFullBody] = useState(!!isSearchMatch);
   // Repaint when the 12/24-hour preference changes
   useTimeFormat();
@@ -71,6 +75,11 @@ export const MessageItem = memo(forwardRef<HTMLDivElement, MessageItemProps>(fun
     }
   }, [isLast]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Unfolded from outside — by the list's own controls, not a click here
+  useEffect(() => {
+    if (collapsed === false) loadAttachments();
+  }, [collapsed]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Auto-expand when focused via keyboard navigation
   useEffect(() => {
     if (focused && !expanded) {
@@ -89,6 +98,10 @@ export const MessageItem = memo(forwardRef<HTMLDivElement, MessageItemProps>(fun
   }, [isSearchMatch]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleToggle = () => {
+    if (onToggleCollapse) {
+      onToggleCollapse();
+      return;
+    }
     const willExpand = !expanded;
     setExpanded(willExpand);
     if (willExpand) {

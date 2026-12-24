@@ -5,7 +5,7 @@ import { useComposerStore } from "@/stores/composerStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
-import { navigateToLabel, navigateToThread, navigateBack, getActiveLabel, getSelectedThreadId } from "@/router/navigate";
+import { navigateToLabel, navigateToThread, navigateBack, getActiveLabel, getSelectedThreadId, isPeopleOpen } from "@/router/navigate";
 import { archiveThread, trashThread, permanentDeleteThread, starThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
 import { confirmDelete } from "@/utils/confirmDelete";
 import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
@@ -241,9 +241,23 @@ export function useKeyboardShortcuts() {
   }, []);
 }
 
+/** Actions that fall back to the open thread when nothing is ticked. */
+const THREAD_ACTIONS = new Set([
+  "action.reply", "action.replyAll", "action.forward", "action.archive", "action.delete",
+  "action.star", "action.spam", "action.pin", "action.unsubscribe", "action.mute",
+  "action.createTaskFromEmail", "action.summarizeThread", "action.moveToFolder",
+]);
+
 async function executeAction(actionId: string): Promise<void> {
   const threads = useThreadStore.getState().threads;
   const selectedId = getSelectedThreadId();
+  // A people thread covers the selected conversation. Acting on what is no
+  // longer on screen would archive or trash a mail the user is not looking at;
+  // rows ticked in the list are still in plain sight.
+  if (
+    isPeopleOpen() && THREAD_ACTIONS.has(actionId) &&
+    useThreadStore.getState().selectedThreadIds.size === 0
+  ) return;
   const currentIdx = threads.findIndex((t) => t.id === selectedId);
   // In the unified list the selected thread may belong to a different mailbox
   // than the sidebar's — act on the thread's own account.
@@ -348,7 +362,7 @@ async function executeAction(actionId: string): Promise<void> {
         document.querySelector<HTMLInputElement>('input[aria-label="Search mail"]')?.blur();
       } else if (useThreadStore.getState().selectedThreadIds.size > 0) {
         useThreadStore.getState().clearMultiSelect();
-      } else if (selectedId) {
+      } else if (selectedId || isPeopleOpen()) {
         navigateBack();
       }
       break;

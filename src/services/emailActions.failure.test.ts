@@ -1,5 +1,5 @@
 /**
- * Refused actions, against a real SQLite so "put back what this
+ * Refused actions and snoozing, against a real SQLite so "put back what this
  * action changed" is checked on actual rows.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
@@ -39,11 +39,13 @@ import {
   trashThread,
   permanentDeleteThread,
   addThreadLabel,
+  removeThreadLabel,
   executeQueuedAction,
   runBulkAction,
 } from "./emailActions";
+import { snoozeThread, startSnoozeChecker, stopSnoozeChecker } from "./snooze/snoozeManager";
 
-let provider: ReturnType<typeof createMockEmailProvider> & { };
+let provider: ReturnType<typeof createMockEmailProvider> & { type?: string };
 const reload = vi.fn();
 window.addEventListener("sndmail-sync-done", reload);
 
@@ -52,8 +54,18 @@ const labels = () =>
     (r) => r.label_id,
   );
 const thread = () => sqlite.prepare("SELECT * FROM threads").all({})[0] as Record<string, unknown> | undefined;
+const queued = () =>
+  (sqlite.prepare("SELECT operation_type FROM pending_operations").all({}) as { operation_type: string }[]).map(
+    (r) => r.operation_type,
+  );
 const titles = () => useToastStore.getState().toasts.map((t) => t.title);
 const refuse = () => Promise.reject(new Error("Invalid request"));
+async function runChecker() {
+  startSnoozeChecker();
+  await new Promise((r) => setTimeout(r, 20));
+  stopSnoozeChecker();
+}
+
 beforeEach(() => {
   const { DatabaseSync } = (
     process as unknown as { getBuiltinModule(id: string): { DatabaseSync: new (path: string) => Sqlite } }
@@ -119,5 +131,80 @@ describe("a refused action", () => {
     provider.archive.mockImplementation(refuse);
     await expect(executeQueuedAction("a1", "archive", { threadId: "t1", messageIds: [] })).rejects.toThrow();
     expect(titles()).toEqual(["Could not archive the conversation"]);
+  });
+});
+
+describe("snooze", () => {
+  const past = 1000;
+
+  it("takes a Gmail thread out of the server's inbox", async () => {
+    await snoozeThread("a1", "t1", past);
+
+    expect(provider.archive).toHaveBeenCalledWith("t1", []);
+    expect(labels()).toEqual(["Label_1", "SNOOZED"]);
+    expect(thread()).toMatchObject({ is_snoozed: 1, snooze_until: past });
+  });
+
+  it("stays local for IMAP", async () => {
+    provider.type = "imap";
+    await snoozeThread("a1", "t1", past);
+    await runChecker();
+
+    expect(provider.archive).not.toHaveBeenCalled();
+    expect(provider.addLabel).not.toHaveBeenCalled();
+    expect(labels()).toEqual(["INBOX", "Label_1"]);
+  });
+
+  it("returns the thread and says so when the server refuses", async () => {
+    provider.archive.mockImplementation(refuse);
+    await snoozeThread("a1", "t1", past);
+
+    expect(labels()).toEqual(["INBOX", "Label_1"]);
+    expect(thread()).toMatchObject({ is_snoozed: 0, snooze_until: null });
+    expect(titles()).toEqual(["Could not snooze the conversation"]);
+  });
+
+  it("returns to the server inbox and drops SNOOZED when the time is up", async () => {
+    await snoozeThread("a1", "t1", past);
+    await runChecker();
+
+    expect(provider.addLabel).toHaveBeenCalledWith("t1", "INBOX");
+    expect(labels()).toEqual(["INBOX", "Label_1"]);
+    expect(thread()).toMatchObject({ is_snoozed: 0 });
+  });
+
+  it("does not replay a snooze that never reached the server once it is over", async () => {
+    useUIStore.setState({ isOnline: false });
+    await snoozeThread("a1", "t1", past);
+    expect(queued()).toEqual(["snooze"]);
+
+    await runChecker();
+
+    expect(queued()).toEqual(["unsnooze"]);
+  });
+
+  it("restores the SNOOZED label after a sync rewrote the labels", async () => {
+    await snoozeThread("a1", "t1", 9_999_999_999);
+    sqlite.exec("DELETE FROM thread_labels WHERE label_id = 'SNOOZED'");
+    await runChecker();
+    expect(labels()).toContain("SNOOZED");
+  });
+
+  it("does not bring a binned thread back", async () => {
+    await snoozeThread("a1", "t1", past);
+    sqlite.exec("INSERT INTO thread_labels VALUES ('a1', 't1', 'TRASH')");
+    await runChecker();
+
+    expect(provider.addLabel).not.toHaveBeenCalled();
+    expect(labels()).toEqual(["Label_1", "TRASH"]);
+  });
+
+  it("ends when the user moves the thread to the inbox, without a server call for SNOOZED", async () => {
+    await snoozeThread("a1", "t1", 9_999_999_999);
+    await addThreadLabel("a1", "t1", "INBOX");
+    await removeThreadLabel("a1", "t1", "SNOOZED");
+
+    expect(thread()).toMatchObject({ is_snoozed: 0 });
+    expect(provider.removeLabel).not.toHaveBeenCalled();
   });
 });

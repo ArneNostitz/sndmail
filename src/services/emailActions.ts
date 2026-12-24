@@ -43,6 +43,8 @@ export type EmailAction =
     }
   | { type: "addLabel"; threadId: string; labelId: string }
   | { type: "removeLabel"; threadId: string; labelId: string }
+  | { type: "snooze"; threadId: string; until: number }
+  | { type: "unsnooze"; threadId: string }
   | {
       type: "sendMessage";
       rawBase64Url: string;
@@ -97,7 +99,8 @@ function applyOptimisticUpdate(action: EmailAction): void {
     case "archive":
     case "trash":
     case "permanentDelete":
-    case "moveToFolder": {
+    case "moveToFolder":
+    case "snooze": {
       const nextId = getNextThreadId(action.threadId);
       // Fades the row out, then drops it — the list still updates immediately
       store.beginThreadRemoval(action.threadId);
@@ -137,6 +140,7 @@ function applyOptimisticUpdate(action: EmailAction): void {
       break;
     case "addLabel":
     case "removeLabel":
+    case "unsnooze":
     case "sendMessage":
     case "createDraft":
     case "updateDraft":
@@ -166,15 +170,39 @@ function revertOptimisticUpdate(action: EmailAction): void {
 // Local DB updates (so offline reads reflect changes)
 // ---------------------------------------------------------------------------
 
+/** A snooze is over: the label first, so an interrupted run is picked up again. */
+export async function endSnooze(accountId: string, threadId: string): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    "DELETE FROM thread_labels WHERE account_id = $1 AND thread_id = $2 AND label_id = 'SNOOZED'",
+    [accountId, threadId],
+  );
+  await db.execute(
+    "UPDATE threads SET is_snoozed = 0, snooze_until = NULL WHERE account_id = $1 AND id = $2",
+    [accountId, threadId],
+  );
+}
+
+/** A queued snooze or unsnooze that a newer one overrules must not replay. */
+async function dropQueued(accountId: string, threadId: string, type: "snooze" | "unsnooze"): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    "DELETE FROM pending_operations WHERE account_id = $1 AND resource_id = $2 AND operation_type = $3 AND status = 'pending'",
+    [accountId, threadId, type],
+  );
+}
+
 interface ThreadState {
   is_read: number;
   is_starred: number;
+  is_snoozed: number;
+  snooze_until: number | null;
 }
 
 async function readThreadState(accountId: string, threadId: string) {
   const db = await getDb();
   const [row] = await db.select<ThreadState[]>(
-    "SELECT is_read, is_starred FROM threads WHERE account_id = $1 AND id = $2",
+    "SELECT is_read, is_starred, is_snoozed, snooze_until FROM threads WHERE account_id = $1 AND id = $2",
     [accountId, threadId],
   );
   return { row, labels: await getThreadLabelIds(accountId, threadId) };
@@ -188,10 +216,12 @@ async function applyReversibly(
   accountId: string,
   action: EmailAction,
 ): Promise<(() => Promise<void>) | undefined> {
-  // A permanent delete cannot be taken back, so it waits for the server
+  // A permanent delete cannot be taken back, so it waits for the server. A
+  // failed unsnooze stays in the local inbox: restoring a due snooze would
+  // only retry it every minute.
   if (!("threadId" in action) || !action.threadId) return undefined;
   if (action.type === "permanentDelete") return undefined;
-  if (action.type === "sendMessage" || action.type === "createDraft" || action.type === "updateDraft") {
+  if (action.type === "unsnooze" || action.type === "sendMessage" || action.type === "createDraft" || action.type === "updateDraft") {
     await applyLocalDbUpdate(accountId, action);
     return undefined;
   }
@@ -202,7 +232,7 @@ async function applyReversibly(
 
   return async () => {
     const db = await getDb();
-    for (const column of ["is_read", "is_starred"] as const) {
+    for (const column of ["is_read", "is_starred", "is_snoozed", "snooze_until"] as const) {
       if (before.row && after.row && before.row[column] !== after.row[column]) {
         await db.execute(
           `UPDATE threads SET ${column} = $1 WHERE account_id = $2 AND id = $3`,
@@ -269,6 +299,7 @@ async function applyLocalDbUpdate(
         "INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES ($1, $2, 'TRASH')",
         [accountId, action.threadId],
       );
+      await endSnooze(accountId, action.threadId);
       break;
     case "permanentDelete":
       await db.execute(
@@ -296,18 +327,48 @@ async function applyLocalDbUpdate(
           [accountId, action.threadId],
         );
       }
+      await endSnooze(accountId, action.threadId);
+      break;
+    case "moveToFolder":
+      await endSnooze(accountId, action.threadId);
+      break;
+    case "snooze":
+      await dropQueued(accountId, action.threadId, "unsnooze");
+      // Flag first: interrupted here, the checker still knows to bring it back
+      await db.execute(
+        "UPDATE threads SET is_snoozed = 1, snooze_until = $1 WHERE account_id = $2 AND id = $3",
+        [action.until, accountId, action.threadId],
+      );
+      await db.execute(
+        "INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES ($1, $2, 'SNOOZED')",
+        [accountId, action.threadId],
+      );
+      await db.execute(
+        "DELETE FROM thread_labels WHERE account_id = $1 AND thread_id = $2 AND label_id = 'INBOX'",
+        [accountId, action.threadId],
+      );
+      break;
+    case "unsnooze":
+      await dropQueued(accountId, action.threadId, "snooze");
+      await db.execute(
+        "INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES ($1, $2, 'INBOX')",
+        [accountId, action.threadId],
+      );
+      await endSnooze(accountId, action.threadId);
       break;
     case "addLabel":
       await db.execute(
         "INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES ($1, $2, $3)",
         [accountId, action.threadId, action.labelId],
       );
+      if (action.labelId === "INBOX") await endSnooze(accountId, action.threadId);
       break;
     case "removeLabel":
       await db.execute(
         "DELETE FROM thread_labels WHERE account_id = $1 AND thread_id = $2 AND label_id = $3",
         [accountId, action.threadId, action.labelId],
       );
+      if (action.labelId === "SNOOZED") await endSnooze(accountId, action.threadId);
       break;
     default:
       break;
@@ -367,9 +428,20 @@ async function executeViaProvider(
         action.folderPath,
       );
     case "addLabel":
+      // SNOOZED exists only here; no server has such a label
+      if (action.labelId === "SNOOZED") return;
       return provider.addLabel(action.threadId, action.labelId);
     case "removeLabel":
+      if (action.labelId === "SNOOZED") return;
       return provider.removeLabel(action.threadId, action.labelId);
+    // An IMAP move changes the UIDs and the worker drops the emptied thread,
+    // snooze and all, so there is nothing to move back: IMAP snooze is local
+    case "snooze":
+      if (provider.type === "imap") return;
+      return provider.archive(action.threadId, []);
+    case "unsnooze":
+      if (provider.type === "imap") return;
+      return provider.addLabel(action.threadId, "INBOX");
     case "sendMessage":
       return provider.sendMessage(action.rawBase64Url, action.threadId);
     case "createDraft":
@@ -438,6 +510,10 @@ function failureTitle(action: EmailAction): string | null {
       return "Could not add the label";
     case "removeLabel":
       return "Could not remove the label";
+    case "snooze":
+      return "Could not snooze the conversation";
+    case "unsnooze":
+      return "Could not return the snoozed conversation to the inbox";
     case "sendMessage":
     case "createDraft":
     case "updateDraft":
@@ -467,7 +543,8 @@ export async function executeEmailAction(
     action.type === "archive" ||
     action.type === "trash" ||
     action.type === "permanentDelete" ||
-    action.type === "moveToFolder";
+    action.type === "moveToFolder" ||
+    action.type === "snooze";
   const alreadyRemoving =
     isRemoveAction &&
     useThreadStore.getState().removingThreadIds?.has(action.threadId);

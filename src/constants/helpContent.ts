@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import {
+  Link2,
   Mail,
   PenLine,
   Search,
@@ -1188,7 +1189,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "AI task extraction",
         summary: "Press t to extract a task from the current email with AI.",
         description:
-          "When viewing an email thread, press t to have AI analyze the conversation and extract an actionable task. You can also highlight a specific instruction in an email and choose Make AI task; the selected text becomes the AI's focus and is retained on the linked task. The AI identifies the task title, description, suggested due date, and priority from the email content.",
+          "When viewing an email thread, press t to have AI analyze the conversation and extract an actionable task. You can also highlight a specific instruction in an email and choose Make AI task; the selected text becomes the AI's focus and stays marked in the email, joined to the task. The AI identifies the task title, description, suggested due date, and priority from the email content.",
         tips: [
           { text: "Extract task from email", shortcutId: "action.createTaskFromEmail" },
           { text: "Also available in the command palette (Ctrl+K → 'Create Task from Email')." },
@@ -1198,6 +1199,20 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Requires an active AI provider (Claude, GPT, or Gemini)." },
         ],
         relatedSettingsTab: "ai",
+      },
+      {
+        id: "tasks-from-selection",
+        icon: Link2,
+        title: "Tasks from selected text",
+        summary: "Turn any part of an email into a task that stays linked.",
+        description:
+          "Select text in an email, or its subject line, and choose Make task. The text stays marked in the email and the task appears in the sidebar beside it. Hover either one to see a line joining the two. Click the task to scroll to its text, even in a folded message. On the Tasks page, selecting the task opens the email in the sidebar at the same text.",
+        tips: [
+          { text: "Select text, then choose Make task, or Make AI task to have it worded for you." },
+          { text: "Hover a task or its marked text to see the line between them." },
+          { text: "Click marked text in the email to highlight its task." },
+          { text: "On the Tasks page, Open in inbox takes you to the text in its conversation." },
+        ],
       },
       {
         id: "task-sidebar",

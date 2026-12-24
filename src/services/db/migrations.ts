@@ -869,6 +869,17 @@ export const MIGRATIONS = [
       UPDATE threads SET merged_into = NULL, merged_by = NULL WHERE merged_by = 'subject';
     `,
   },
+  {
+    version: 34,
+    description: "Tasks remember the text of the email they were made from",
+    sql: `
+      -- A task knew its conversation but not the words behind it. The message
+      -- and a description of the selected text (JSON, see utils/textAnchor.ts)
+      -- let the email mark the text and draw a line to its task.
+      ALTER TABLE tasks ADD COLUMN source_message_id TEXT;
+      ALTER TABLE tasks ADD COLUMN source_anchor TEXT;
+    `,
+  },
 ];
 
 /**

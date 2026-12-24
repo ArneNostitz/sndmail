@@ -18,6 +18,7 @@ import { RecipientLine } from "./RecipientLine";
 import type { MessageScanResult } from "@/utils/phishingDetector";
 import { trimMessageBody, trimMessageBodyAgainstPrevious } from "@/utils/messageTrim";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { useTodoRevealInMessage } from "@/hooks/useTodoRevealInMessage";
 
 interface MessageItemProps {
   message: DbMessage;
@@ -148,6 +149,10 @@ export const MessageItem = memo(forwardRef<HTMLDivElement, MessageItemProps>(fun
   useEffect(() => {
     if (isSearchMatch) setShowFullBody(true);
   }, [isSearchMatch]);
+  useTodoRevealInMessage(message, trimmedBody, () => {
+    setExpanded(true);
+    loadAttachments();
+  }, () => setShowFullBody(true));
   const bodyHtml = showFullBody ? message.body_html : trimmedBody.html;
   const bodyText = showFullBody ? message.body_text : trimmedBody.text;
   const visibleCids = useMemo(() => {

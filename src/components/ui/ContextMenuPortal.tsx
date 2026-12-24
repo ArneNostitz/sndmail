@@ -5,7 +5,7 @@ import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { useTaskStore } from "@/stores/taskStore";
 import { listedAccountIds, useAccountStore } from "@/stores/accountStore";
-import { getActiveLabel, navigateToLabel } from "@/router/navigate";
+import { getActiveLabel } from "@/router/navigate";
 import { useComposerStore } from "@/stores/composerStore";
 import { useLabelStore } from "@/stores/labelStore";
 import { archiveThread, trashThread, permanentDeleteThread, markThreadRead, starThread, spamThread, addThreadLabel, removeThreadLabel, runBulkAction, type BulkTarget } from "@/services/emailActions";
@@ -53,7 +53,9 @@ import { getMessagesForThread } from "@/services/db/messages";
 import { confirmDelete } from "@/utils/confirmDelete";
 import { createMailLink } from "@/utils/mailLink";
 import { notify, reportError } from "@/stores/toastStore";
-import { getIncompleteTaskCount, getTasksForThread, insertTask } from "@/services/db/tasks";
+import { getIncompleteTaskCount, insertTask } from "@/services/db/tasks";
+import { SHOW_TODO_EVENT, notifyTasksChanged, taskFromSelection } from "@/services/tasks/taskSource";
+import type { TextAnchor } from "@/utils/textAnchor";
 import { extractTask } from "@/services/ai/taskExtraction";
 import { createListMessageLink } from "@/services/links/listMessageLink";
 
@@ -879,6 +881,9 @@ function TextSelectionMenu({
 }) {
   const accountId = data["accountId"] as string | null;
   const threadId = data["threadId"] as string | null;
+  const messageId = (data["messageId"] as string | undefined) ?? null;
+  const rfcMessageId = (data["rfcMessageId"] as string | null | undefined) ?? null;
+  const getAnchor = data["getAnchor"] as (() => TextAnchor | null) | undefined;
   const text = (data["text"] as string | undefined)?.trim() ?? "";
   const canMakeTask = !!accountId && !!threadId && !!text;
   const isContextMenu = data["contextMenu"] === true;
@@ -916,23 +921,30 @@ function TextSelectionMenu({
     description?: string | null;
     priority?: import("@/services/db/tasks").TaskPriority;
     dueDate?: number | null;
-  }) => {
+  }, anchor: TextAnchor | null) => {
     if (!accountId || !threadId) return;
     const taskId = await insertTask({
       accountId,
       threadId,
       threadAccountId: accountId,
       ...task,
+      ...(anchor
+        ? {
+            sourceMessageId: messageId,
+            sourceAnchor: JSON.stringify({ ...anchor, text, rfcMessageId }),
+          }
+        : {}),
     });
-    const [count, threadTasks] = await Promise.all([
-      getIncompleteTaskCount(accountId),
-      getTasksForThread(accountId, threadId),
-    ]);
-    useTaskStore.getState().setIncompleteCount(count);
-    useTaskStore.getState().setThreadTasks(threadTasks);
-    useTaskStore.getState().setSelectedTaskId(taskId);
-    window.dispatchEvent(new Event("snd-tasks-changed"));
-    navigateToLabel("tasks");
+    const store = useTaskStore.getState();
+    store.setIncompleteCount(await getIncompleteTaskCount(accountId));
+    store.setSelectedTaskId(taskId);
+    // The subject line is selected in this document; a body clears its own
+    window.getSelection()?.removeAllRanges();
+    // Stay with the email: the task appears beside it, joined to its text. No
+    // toast says so, because it would cover the very corner that shows it
+    notifyTasksChanged();
+    window.dispatchEvent(new CustomEvent(SHOW_TODO_EVENT));
+    if (anchor) store.flashTask(taskId, 2000);
     return taskId;
   };
 
@@ -940,8 +952,7 @@ function TextSelectionMenu({
     if (!canMakeTask || creating) return;
     setCreating("task");
     try {
-      await createLinkedTask({ title: text });
-      notify("success", "Task created", text);
+      await createLinkedTask(taskFromSelection(text), getAnchor?.() ?? null);
       onClose();
     } catch (error) {
       reportError("Could not create task", error);
@@ -953,6 +964,8 @@ function TextSelectionMenu({
     if (!canMakeTask || creating || !accountId || !threadId) return;
     setCreating("ai");
     try {
+      // Read now: the selection may be gone by the time the AI answers
+      const anchor = getAnchor?.() ?? null;
       const messages = await getMessagesForThread(accountId, threadId);
       const extracted = await extractTask(threadId, accountId, messages, text);
       await createLinkedTask({
@@ -963,8 +976,7 @@ function TextSelectionMenu({
           : text,
         priority: extracted.priority,
         dueDate: extracted.dueDate,
-      });
-      notify("success", "AI task created", extracted.title);
+      }, anchor);
       onClose();
     } catch (error) {
       reportError("Could not create AI task", error);

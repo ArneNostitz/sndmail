@@ -17,6 +17,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use super::WorkerContext;
 use crate::credentials::{decrypt, encrypt};
 mod otp;
+mod sent;
 use crate::imap::{
     client as imap,
     types::{ImapConfig, ImapFolder, ImapMessage},
@@ -95,7 +96,7 @@ async fn sync_cycle(
         .await
         .map_err(db_error)?
         .flatten();
-    if version.unwrap_or_default() < 32 {
+    if version.unwrap_or_default() < 33 {
         // The frontend owns migration sequencing and may be doing it now.
         context.set_mail_ready(false);
         return Ok(());
@@ -636,6 +637,7 @@ async fn sync_gmail_once(
     let mut newest_history = None;
     let mut initial = force_full || account.history_id.is_none();
     let mut deferred = false;
+    let own = sent::own_addresses(db, &account.id, &account.email).await?;
 
     if !force_full { if let Some(history) = account.history_id.as_deref() {
         let mut page: Option<String> = None;
@@ -739,7 +741,7 @@ async fn sync_gmail_once(
         let path = format!("/threads/{id}?format=full");
         match gmail_get(http, &token, &path).await? {
             Some(thread) => {
-                store_gmail_thread(db, http, &token, &account.id, &account.email, &id, &thread, &new_inbox).await?;
+                store_gmail_thread(db, http, &token, &account.id, &own, &id, &thread, &new_inbox).await?;
                 changed = true;
             }
             None => {
@@ -764,6 +766,12 @@ async fn sync_gmail_once(
                 changed = true;
             }
         }
+    }
+    // Last, so it sees everything stored above. A failure here leaves the old
+    // labels in place and is retried next cycle; it must not hold up mail.
+    match sent::refresh_gmail(db, http, &token, &account.id, &own).await {
+        Ok(moved) => changed |= moved,
+        Err(error) => log::warn!("sent mail check failed: {}", error_category(&error)),
     }
     // Keep the old History ID while any affected thread has a queued local
     // action. Otherwise that server change could be lost forever.
@@ -906,7 +914,7 @@ async fn store_gmail_thread(
     http: &reqwest::Client,
     token: &str,
     account: &str,
-    account_email: &str,
+    own: &HashSet<String>,
     id: &str,
     thread: &Value,
     new_inbox: &HashSet<String>,
@@ -998,8 +1006,13 @@ async fn store_gmail_thread(
         for message in messages {
             let Some(message_id) = message["id"].as_str() else { continue; };
             let (html, text) = message_bodies.get(message_id).cloned().unwrap_or_default();
-            store_gmail_message(db, account, id, message, html, text).await?;
+            store_gmail_message(db, account, id, message, html, text, own).await?;
         }
+        // Gmail also files relayed mail under Sent; keep the label only where
+        // the user sent something.
+        let user_sent: i64 = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM messages WHERE account_id = ? AND thread_id = ? AND in_sent > 0 AND sent_by_me = 1)")
+            .bind(account).bind(id).fetch_one(&mut *db).await.map_err(db_error)?;
+        if user_sent == 0 { labels.remove("SENT"); }
         sqlx::query("DELETE FROM thread_labels WHERE account_id = ? AND thread_id = ?")
             .bind(account).bind(id).execute(&mut *db).await.map_err(db_error)?;
         for label in labels {
@@ -1020,8 +1033,10 @@ async fn store_gmail_thread(
                 sqlx::query("INSERT OR IGNORE INTO worker_postprocess_queue (account_id, message_id) VALUES (?, ?)")
                     .bind(account).bind(message_id).execute(&mut *db).await.map_err(db_error)?;
                 if message["labelIds"].as_array().is_some_and(|ids| ids.iter().any(|v| matches!(v.as_str(), Some("SPAM" | "TRASH")))) { continue; }
-                let from = gmail_header(message, "From");
-                if split_address(from).1.is_some_and(|address| address.eq_ignore_ascii_case(account_email)) { continue; }
+                // Mail a server sent in the user's name is news to them; only
+                // their own copy of what they wrote to others is not.
+                if sent::is_own_copy(split_address(gmail_header(message, "From")).1,
+                    [gmail_header(message, "To"), gmail_header(message, "Cc"), gmail_header(message, "Bcc")], own) { continue; }
                 let date = message["internalDate"].as_str().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
                 let bodies = message_bodies.get(message_id);
                 let body = bodies.and_then(|(html, text)| text.as_ref().or(html.as_ref()));
@@ -1053,12 +1068,16 @@ async fn store_gmail_message(
     message: &Value,
     html: Option<String>,
     text: Option<String>,
+    own: &HashSet<String>,
 ) -> Result<(), String> {
     let Some(id) = message["id"].as_str() else {
         return Ok(());
     };
     let from = gmail_header(message, "From");
     let (from_name, from_address) = split_address(from);
+    let in_sent = sent::gmail_in_sent(message);
+    let sent_by_me = in_sent.map(|in_sent| sent::gmail_sent_by_me(in_sent, from_address,
+        [gmail_header(message, "To"), gmail_header(message, "Cc"), gmail_header(message, "Bcc")], own) as i64);
     let date = message["internalDate"]
         .as_str()
         .and_then(|v| v.parse::<i64>().ok())
@@ -1069,7 +1088,7 @@ async fn store_gmail_message(
     let starred = message["labelIds"]
         .as_array()
         .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some("STARRED")));
-    sqlx::query("INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, snippet, date, is_read, is_starred, body_html, body_text, body_cached, raw_size, internal_date, list_unsubscribe, list_unsubscribe_post, message_id_header, references_header, in_reply_to_header, disposition_notification_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET from_address = excluded.from_address, from_name = excluded.from_name, to_addresses = excluded.to_addresses, cc_addresses = excluded.cc_addresses, bcc_addresses = excluded.bcc_addresses, reply_to = excluded.reply_to, subject = excluded.subject, snippet = excluded.snippet, date = excluded.date, is_read = excluded.is_read, is_starred = excluded.is_starred, body_html = COALESCE(excluded.body_html, messages.body_html), body_text = COALESCE(excluded.body_text, messages.body_text), body_cached = MAX(messages.body_cached, excluded.body_cached), raw_size = excluded.raw_size, internal_date = excluded.internal_date, list_unsubscribe = excluded.list_unsubscribe, list_unsubscribe_post = excluded.list_unsubscribe_post, message_id_header = COALESCE(excluded.message_id_header, messages.message_id_header), references_header = COALESCE(excluded.references_header, messages.references_header), in_reply_to_header = COALESCE(excluded.in_reply_to_header, messages.in_reply_to_header), disposition_notification_to = COALESCE(excluded.disposition_notification_to, messages.disposition_notification_to)")
+    sqlx::query(&format!("INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, snippet, date, is_read, is_starred, body_html, body_text, body_cached, raw_size, internal_date, list_unsubscribe, list_unsubscribe_post, message_id_header, references_header, in_reply_to_header, disposition_notification_to, in_sent, sent_by_me) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET from_address = excluded.from_address, from_name = excluded.from_name, to_addresses = excluded.to_addresses, cc_addresses = excluded.cc_addresses, bcc_addresses = excluded.bcc_addresses, reply_to = excluded.reply_to, subject = excluded.subject, snippet = excluded.snippet, date = excluded.date, is_read = excluded.is_read, is_starred = excluded.is_starred, body_html = COALESCE(excluded.body_html, messages.body_html), body_text = COALESCE(excluded.body_text, messages.body_text), body_cached = MAX(messages.body_cached, excluded.body_cached), raw_size = excluded.raw_size, internal_date = excluded.internal_date, list_unsubscribe = excluded.list_unsubscribe, list_unsubscribe_post = excluded.list_unsubscribe_post, message_id_header = COALESCE(excluded.message_id_header, messages.message_id_header), references_header = COALESCE(excluded.references_header, messages.references_header), in_reply_to_header = COALESCE(excluded.in_reply_to_header, messages.in_reply_to_header), disposition_notification_to = COALESCE(excluded.disposition_notification_to, messages.disposition_notification_to), {}", sent::GMAIL_CONFLICT))
         .bind(id).bind(account).bind(thread).bind(from_address).bind(from_name)
         .bind(gmail_header(message, "To")).bind(gmail_header(message, "Cc")).bind(gmail_header(message, "Bcc"))
         .bind(gmail_header(message, "Reply-To")).bind(gmail_header(message, "Subject"))
@@ -1079,6 +1098,7 @@ async fn store_gmail_message(
         .bind(gmail_header(message, "List-Unsubscribe")).bind(gmail_header(message, "List-Unsubscribe-Post"))
         .bind(gmail_header(message, "Message-ID")).bind(gmail_header(message, "References"))
         .bind(gmail_header(message, "In-Reply-To")).bind(gmail_header(message, "Disposition-Notification-To"))
+        .bind(in_sent).bind(sent_by_me)
         .execute(&mut *db).await.map_err(db_error)?;
     store_gmail_attachments(db, account, id, &message["payload"]).await?;
     Ok(())
@@ -1366,6 +1386,7 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
         .unwrap_or(365);
     let since = (Utc::now() - ChronoDuration::days(days + 1)).date_naive();
     let since = format!("{:02}-{}-{}", since.day(), since.format("%b"), since.year());
+    let own = sent::own_addresses(db, &account.id, &account.email).await?;
     let mut changed = false;
     for folder in folders {
         if matches!(
@@ -1444,7 +1465,7 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
                     if pending(db, &account.id, &thread).await? {
                         return Err("IMAP UIDVALIDITY replacement has pending local operation".into());
                     }
-                    store_imap_message(db, &account.id, &folder, &thread, message, true).await?;
+                    store_imap_message(db, &account.id, &folder, &thread, message, &own, true).await?;
                     max_uid = max_uid.max(message.uid as i64);
                 }
                 for thread in old_threads { recompute_imap_thread(db, &account.id, &thread).await?; }
@@ -1469,10 +1490,13 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
                 deferred = true;
                 continue;
             }
-            store_imap_message(db, &account.id, &folder, &thread, &message, false).await?;
+            store_imap_message(db, &account.id, &folder, &thread, &message, &own, false).await?;
             let muted: i64 = sqlx::query_scalar("SELECT COALESCE(is_muted, 0) FROM threads WHERE account_id = ? AND id = ?")
                 .bind(&account.id).bind(&thread).fetch_optional(&mut *db).await.map_err(db_error)?.unwrap_or(0);
-            let self_sent = message.from_address.as_deref().is_some_and(|from| from.eq_ignore_ascii_case(&account.email));
+            // Mail a server sent in the user's name is news to them; only
+            // their own copy of what they wrote to others is not.
+            let self_sent = sent::is_own_copy(message.from_address.as_deref(),
+                [message.to_addresses.as_deref(), message.cc_addresses.as_deref(), message.bcc_addresses.as_deref()], &own);
             if !initial && folder_label(&folder).0 == "INBOX" && !message.is_read && muted == 0 && !self_sent {
                 let id = format!("imap-{}-{}-{}", account.id, message.folder, message.uid);
                 sqlx::query("INSERT OR IGNORE INTO worker_postprocess_queue (account_id, message_id) VALUES (?, ?)")
@@ -1509,6 +1533,10 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
                 .bind(status.highest_modseq.map(|v| v as i64))
                 .execute(&mut *db).await.map_err(db_error)?;
         }
+    }
+    match sent::refresh_imap(db, &account.id, &own, changed).await {
+        Ok(moved) => changed |= moved,
+        Err(error) => log::warn!("sent mail check failed: {}", error_category(&error)),
     }
     mark_sync(db, &account.id, Some("imap")).await?;
     Ok(changed)
@@ -1759,6 +1787,13 @@ async fn imap_thread_id(
     let existing: Option<String> = sqlx::query_scalar("SELECT thread_id FROM messages WHERE account_id = ? AND id = ?")
         .bind(account).bind(&stable_id).fetch_optional(&mut *db).await.map_err(db_error)?;
     if let Some(id) = existing { return Ok(id); }
+    // Sent from here a moment ago: the server's copy belongs in the thread the
+    // local one opened, which tasks and reminders may already point at.
+    if let Some(sent_id) = parse_references(message.message_id.as_deref()).first() {
+        let local: Option<String> = sqlx::query_scalar("SELECT thread_id FROM messages WHERE account_id = ? AND id GLOB 'imap-sent-*' AND message_id_header IN (?, ?) LIMIT 1")
+            .bind(account).bind(sent_id).bind(format!("<{sent_id}>")).fetch_optional(&mut *db).await.map_err(db_error)?;
+        if let Some(id) = local { return Ok(id); }
+    }
     let references = references_for(message);
     for reference in references.iter().rev() {
         let existing: Option<String> = sqlx::query_scalar("SELECT thread_id FROM messages WHERE account_id = ? AND trim(trim(message_id_header), '<>') = ? LIMIT 1")
@@ -1795,10 +1830,13 @@ async fn store_imap_message(
     folder: &ImapFolder,
     thread: &str,
     msg: &ImapMessage,
+    own: &HashSet<String>,
     in_transaction: bool,
 ) -> Result<(), String> {
     let message_id = format!("imap-{account}-{}-{}", msg.folder, msg.uid);
     let (label, _, _) = folder_label(folder);
+    let (in_sent, sent_by_me) = sent::imap_verdict(&label, msg.is_draft, msg.from_address.as_deref(),
+        [msg.to_addresses.as_deref(), msg.cc_addresses.as_deref(), msg.bcc_addresses.as_deref()], own);
     if !in_transaction {
         sqlx::query("BEGIN IMMEDIATE")
             .execute(&mut *db)
@@ -1810,7 +1848,7 @@ async fn store_imap_message(
             .bind(thread).bind(account).bind(&msg.subject).bind(&msg.snippet).bind(msg.date * 1000)
             .bind(msg.is_read as i64).bind(msg.is_starred as i64).bind((!msg.attachments.is_empty()) as i64)
             .execute(&mut *db).await.map_err(db_error)?;
-        sqlx::query("INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, snippet, date, is_read, is_starred, body_html, body_text, body_cached, raw_size, internal_date, list_unsubscribe, list_unsubscribe_post, auth_results, message_id_header, references_header, in_reply_to_header, imap_uid, imap_folder, disposition_notification_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET from_address = excluded.from_address, from_name = excluded.from_name, to_addresses = excluded.to_addresses, cc_addresses = excluded.cc_addresses, bcc_addresses = excluded.bcc_addresses, reply_to = excluded.reply_to, subject = excluded.subject, snippet = excluded.snippet, date = excluded.date, is_read = excluded.is_read, is_starred = excluded.is_starred, body_html = COALESCE(excluded.body_html, messages.body_html), body_text = COALESCE(excluded.body_text, messages.body_text), body_cached = MAX(messages.body_cached, excluded.body_cached), raw_size = excluded.raw_size, internal_date = excluded.internal_date, list_unsubscribe = excluded.list_unsubscribe, list_unsubscribe_post = excluded.list_unsubscribe_post, auth_results = excluded.auth_results, message_id_header = COALESCE(excluded.message_id_header, messages.message_id_header), references_header = COALESCE(excluded.references_header, messages.references_header), in_reply_to_header = COALESCE(excluded.in_reply_to_header, messages.in_reply_to_header), imap_uid = excluded.imap_uid, imap_folder = excluded.imap_folder, disposition_notification_to = COALESCE(excluded.disposition_notification_to, messages.disposition_notification_to)")
+        sqlx::query(&format!("INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, snippet, date, is_read, is_starred, body_html, body_text, body_cached, raw_size, internal_date, list_unsubscribe, list_unsubscribe_post, auth_results, message_id_header, references_header, in_reply_to_header, imap_uid, imap_folder, disposition_notification_to, in_sent, sent_by_me) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET from_address = excluded.from_address, from_name = excluded.from_name, to_addresses = excluded.to_addresses, cc_addresses = excluded.cc_addresses, bcc_addresses = excluded.bcc_addresses, reply_to = excluded.reply_to, subject = excluded.subject, snippet = excluded.snippet, date = excluded.date, is_read = excluded.is_read, is_starred = excluded.is_starred, body_html = COALESCE(excluded.body_html, messages.body_html), body_text = COALESCE(excluded.body_text, messages.body_text), body_cached = MAX(messages.body_cached, excluded.body_cached), raw_size = excluded.raw_size, internal_date = excluded.internal_date, list_unsubscribe = excluded.list_unsubscribe, list_unsubscribe_post = excluded.list_unsubscribe_post, auth_results = excluded.auth_results, message_id_header = COALESCE(excluded.message_id_header, messages.message_id_header), references_header = COALESCE(excluded.references_header, messages.references_header), in_reply_to_header = COALESCE(excluded.in_reply_to_header, messages.in_reply_to_header), imap_uid = excluded.imap_uid, imap_folder = excluded.imap_folder, disposition_notification_to = COALESCE(excluded.disposition_notification_to, messages.disposition_notification_to), {}", sent::IMAP_CONFLICT))
             .bind(&message_id).bind(account).bind(thread).bind(&msg.from_address).bind(&msg.from_name)
             .bind(&msg.to_addresses).bind(&msg.cc_addresses).bind(&msg.bcc_addresses).bind(&msg.reply_to)
             .bind(&msg.subject).bind(&msg.snippet).bind(msg.date * 1000).bind(msg.is_read as i64).bind(msg.is_starred as i64)
@@ -1818,6 +1856,7 @@ async fn store_imap_message(
             .bind(msg.raw_size as i64).bind(msg.date * 1000).bind(&msg.list_unsubscribe).bind(&msg.list_unsubscribe_post)
             .bind(&msg.auth_results).bind(&msg.message_id).bind(&msg.references).bind(&msg.in_reply_to)
             .bind(msg.uid as i64).bind(&msg.folder).bind(&msg.disposition_notification_to)
+            .bind(in_sent).bind(sent_by_me)
             .execute(&mut *db).await.map_err(db_error)?;
         sqlx::query("INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES (?, ?, ?)")
             .bind(account).bind(thread).bind(&label).execute(&mut *db).await.map_err(db_error)?;

@@ -1,3 +1,4 @@
+import { IN_SENT } from "@/services/accounts/sentByMe";
 import { useUIStore } from "@/stores/uiStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { getEmailProvider } from "@/services/email/providerFactory";
@@ -662,6 +663,7 @@ async function persistSentMessageAndNotify(
         bodyText: parsed.bodyText, rawSize: parsed.rawSize, internalDate: parsed.internalDate,
         messageIdHeader: parsed.messageIdHeader, referencesHeader: parsed.referencesHeader,
         inReplyToHeader: parsed.inReplyToHeader, dispositionNotificationTo: parsed.dispositionNotificationTo,
+        inSent: IN_SENT.sentFromApp, sentByMe: true,
       });
       const labels = threadId ? existingLabels : await getThreadLabelIds(accountId, localThreadId);
       await setThreadLabels(accountId, localThreadId, [...new Set([...labels, "SENT"])]);

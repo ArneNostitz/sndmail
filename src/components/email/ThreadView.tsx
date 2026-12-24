@@ -21,6 +21,7 @@ import { ThreadSummary } from "./ThreadSummary";
 import { ChatThread } from "./ChatThread";
 import { PastConversations } from "./PastConversations";
 import { useOwnAddresses } from "@/hooks/useOwnAddresses";
+import { isSentByMe } from "@/services/accounts/sentByMe";
 import { useThreadSummary } from "@/hooks/useThreadSummary";
 import { latestIncomingMessage, resolveReplyRecipients } from "@/utils/replyRecipients";
 import { SmartReplySuggestions } from "./SmartReplySuggestions";
@@ -467,6 +468,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       threadId: msg.thread_id,
       accountId: msg.account_id,
       fromAddress: msg.from_address,
+      sentByMe: msg.sent_by_me,
       fromName: msg.from_name,
       replyTo: msg.reply_to,
       toAddresses: msg.to_addresses,
@@ -695,9 +697,9 @@ export function ThreadView({ thread }: ThreadViewProps) {
                   senderAllowlisted={msg.from_address ? allowlistedSenders.has(msg.from_address) : false}
                   isSpam={isSpam}
                   ownAddresses={ownAddresses}
-                  previousSentMessage={msg.from_address && ownAddresses.has(msg.from_address.toLowerCase())
+                  previousSentMessage={isSentByMe(msg, ownAddresses)
                     ? undefined
-                    : [...messages.slice(0, i)].reverse().find((candidate) => candidate.from_address && ownAddresses.has(candidate.from_address.toLowerCase()))}
+                    : [...messages.slice(0, i)].reverse().find((candidate) => isSentByMe(candidate, ownAddresses))}
                   isSearchMatch={searchMatch?.messageIds.has(msg.id)}
                   highlightTerms={bodySearchTerms}
                   onContextMenu={(e) => handleMessageContextMenu(e, msg)}

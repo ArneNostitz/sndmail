@@ -11,6 +11,7 @@
  * request to the worker whenever `backgroundWorkerOwnsSync()` is true. Do not
  * add new callers.
  */
+import { classifyImapMessage } from "@/services/accounts/sentByMe";
 import type { ImapConfig, ImapMessage, DeltaCheckRequest, DeltaCheckResult } from "./tauriCommands";
 import {
   imapListFolders,
@@ -339,6 +340,7 @@ async function storeThreadsAndMessages(
             imapUid: imapMsg?.uid ?? null,
             imapFolder: imapMsg?.folder ?? null,
             dispositionNotificationTo: parsed.dispositionNotificationTo,
+            ...classifyImapMessage(parsed.labelIds),
           });
 
           for (const att of parsed.attachments) {
@@ -617,6 +619,7 @@ export async function imapInitialSync(
                 imapUid: msg.uid ?? null,
                 imapFolder: msg.folder ?? null,
                 dispositionNotificationTo: parsed.dispositionNotificationTo,
+                ...classifyImapMessage(parsed.labelIds),
               });
 
               // Store attachments

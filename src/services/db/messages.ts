@@ -1,4 +1,5 @@
 import { getDb } from "./connection";
+import { sentByMeSql } from "@/services/accounts/sentByMe";
 
 export interface DbMessage {
   id: string;
@@ -34,6 +35,10 @@ export interface DbMessage {
   read_receipt_last_at: number | null;
   /** 1 when the message is itself an MDN — machine chatter, not mail. */
   is_read_receipt: number;
+  /** Where Sent placed it; see `IN_SENT` and migration 33. */
+  in_sent?: number | null;
+  /** 1 sent by the user, 0 received, null not decided. Read via `isSentByMe`. */
+  sent_by_me?: number | null;
 }
 
 /**
@@ -105,11 +110,14 @@ export async function upsertMessage(msg: {
   imapUid?: number | null;
   imapFolder?: string | null;
   dispositionNotificationTo?: string | null;
+  /** Leave both out when the caller cannot tell; what is stored then stays. */
+  inSent?: number | null;
+  sentByMe?: boolean | null;
 }): Promise<void> {
   const db = await getDb();
   await db.execute(
-    `INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, snippet, date, is_read, is_starred, body_html, body_text, body_cached, raw_size, internal_date, list_unsubscribe, list_unsubscribe_post, auth_results, message_id_header, references_header, in_reply_to_header, imap_uid, imap_folder, disposition_notification_to)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+    `INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, snippet, date, is_read, is_starred, body_html, body_text, body_cached, raw_size, internal_date, list_unsubscribe, list_unsubscribe_post, auth_results, message_id_header, references_header, in_reply_to_header, imap_uid, imap_folder, disposition_notification_to, in_sent, sent_by_me)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
      ON CONFLICT(account_id, id) DO UPDATE SET
        from_address = $4, from_name = $5, to_addresses = $6, cc_addresses = $7,
        bcc_addresses = $8, reply_to = $9, subject = $10, snippet = $11,
@@ -121,7 +129,9 @@ export async function upsertMessage(msg: {
        references_header = COALESCE($24, references_header),
        in_reply_to_header = COALESCE($25, in_reply_to_header),
        imap_uid = COALESCE($26, imap_uid), imap_folder = COALESCE($27, imap_folder),
-       disposition_notification_to = COALESCE($28, disposition_notification_to)`,
+       disposition_notification_to = COALESCE($28, disposition_notification_to),
+       in_sent = CASE WHEN in_sent = 3 THEN 3 ELSE COALESCE($29, in_sent) END,
+       sent_by_me = CASE WHEN in_sent = 3 THEN 1 ELSE COALESCE($30, sent_by_me) END`,
     [
       msg.id,
       msg.accountId,
@@ -151,6 +161,8 @@ export async function upsertMessage(msg: {
       msg.imapUid ?? null,
       msg.imapFolder ?? null,
       msg.dispositionNotificationTo ?? null,
+      msg.inSent ?? null,
+      msg.sentByMe == null ? null : msg.sentByMe ? 1 : 0,
     ],
   );
 }
@@ -230,7 +242,7 @@ export async function deleteAllMessagesForAccount(
 }
 
 /**
- * Get recent sent messages for an account, matching from_address to account email.
+ * Get recent messages the user wrote from an account.
  * Used for writing style analysis.
  */
 export async function getRecentSentMessages(
@@ -241,7 +253,7 @@ export async function getRecentSentMessages(
   const db = await getDb();
   return db.select<DbMessage[]>(
     `SELECT * FROM messages
-     WHERE account_id = $1 AND LOWER(from_address) = LOWER($2)
+     WHERE account_id = $1 AND ${sentByMeSql("messages", "LOWER($2)")}
        AND body_text IS NOT NULL AND LENGTH(body_text) > 50
      ORDER BY date DESC LIMIT $3`,
     [accountId, accountEmail, limit],

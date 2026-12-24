@@ -6,6 +6,7 @@ import { EmailListSkeleton } from "../ui/Skeleton";
 import { useThreadStore, type Thread } from "@/stores/threadStore";
 import { useAccountStore, listedAccountIds } from "@/stores/accountStore";
 import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
+import { isSentByMe } from "@/services/accounts/sentByMe";
 import { useUIStore } from "@/stores/uiStore";
 import { useActiveLabel, useSelectedThreadId, useActiveCategory } from "@/hooks/useRouteNavigation";
 import { navigateToThread, navigateToLabel } from "@/router/navigate";
@@ -390,10 +391,10 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
           // they started — the peer is null only when nobody else has written
           fromName: t.peer_address ? (t.peer_name ?? null) : t.from_name,
           fromAddress: t.peer_address ?? t.from_address,
-          // from_address is the true last sender, peer_address is whoever
-          // last wrote who is not the user — so they differ exactly when the
-          // newest message is the user's own
-          lastFromMe: !!t.from_address && ownAddressSet.has(t.from_address.toLowerCase()),
+          lastFromMe: isSentByMe(
+            { from_address: t.from_address, sent_by_me: t.last_sent_by_me },
+            ownAddressSet,
+          ),
         };
       }),
     );

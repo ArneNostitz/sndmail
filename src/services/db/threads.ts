@@ -1,4 +1,5 @@
 import { getDb } from "./connection";
+import { sentByMeSql } from "@/services/accounts/sentByMe";
 
 export interface DbThread {
   id: string;
@@ -25,6 +26,8 @@ export interface DbThread {
   peer_address?: string | null;
   peer_snippet?: string | null;
   peer_message_at?: number | null;
+  /** `sent_by_me` of the newest message, the one `from_address` names. */
+  last_sent_by_me?: number | null;
   /** Inbox display/order date: latest outside message, falling back to thread date. */
   inbox_message_at?: number | null;
 }
@@ -123,11 +126,11 @@ function peerJoin(
     .map((_, i) => `$${startIndex + i}`)
     .join(", ");
   return {
-    select: ", pm.from_name AS peer_name, pm.from_address AS peer_address, pm.snippet AS peer_snippet, pm.date AS peer_message_at",
+    select: ", pm.from_name AS peer_name, pm.from_address AS peer_address, pm.snippet AS peer_snippet, pm.date AS peer_message_at, m.sent_by_me AS last_sent_by_me",
     join: `LEFT JOIN messages pm ON pm.id = (
        SELECT candidate.id FROM messages candidate
        WHERE candidate.account_id = t.account_id AND candidate.thread_id = t.id
-         AND LOWER(TRIM(COALESCE(candidate.from_address, ''))) NOT IN (${placeholders})
+         AND NOT ${sentByMeSql("candidate", placeholders)}
          AND candidate.is_read_receipt = 0
        ORDER BY candidate.date DESC, candidate.id DESC
        LIMIT 1
@@ -144,7 +147,7 @@ function inboxOrder(ownAddresses: string[], startIndex: number): string {
   return `COALESCE(
     (SELECT MAX(received.date) FROM messages received
      WHERE received.account_id = t.account_id AND received.thread_id = t.id
-     AND LOWER(TRIM(COALESCE(received.from_address, ''))) NOT IN (${placeholders})
+     AND NOT ${sentByMeSql("received", placeholders)}
      AND received.is_read_receipt = 0),
     t.last_message_at
   )`;

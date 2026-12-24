@@ -4,6 +4,7 @@ import { useTimeFormat } from "@/hooks/useTimeFormat";
 import { EmailRenderer, type EmailSelectionRequest } from "./EmailRenderer";
 import { InlineAttachmentPreview } from "./InlineAttachmentPreview";
 import { AttachmentList, useAttachmentViewer, getAttachmentsForMessage } from "./AttachmentList";
+import { isSentByMe } from "@/services/accounts/sentByMe";
 import type { DbMessage } from "@/services/db/messages";
 import type { DbAttachment } from "@/services/db/attachments";
 import { MailMinus, Maximize2, Minimize2 } from "lucide-react";
@@ -170,13 +171,11 @@ export const MessageItem = memo(forwardRef<HTMLDivElement, MessageItemProps>(fun
   // "Opened" marker: read receipts received for a message the user sent
   const accounts = useAccountStore((s) => s.accounts);
   const accountEmail = accounts.find((a) => a.id === message.account_id)?.email;
-  const from = message.from_address?.toLowerCase();
-  const isOwnMessage = !from
-    ? false
-    : ownAddresses
-      // Aliases count: mail sent as one is still the user's own
-      ? ownAddresses.has(from)
-      : !!accountEmail && from === accountEmail.toLowerCase();
+  // Aliases count: mail sent as one is still the user's own
+  const isOwnMessage = isSentByMe(
+    message,
+    ownAddresses ?? new Set(accountEmail ? [accountEmail.toLowerCase()] : []),
+  );
 
   return (
     <div ref={ref} className={`border-b border-border-secondary last:border-b-0 ${isSpam ? "bg-red-500/8 dark:bg-red-500/10" : ""} ${focused ? "ring-2 ring-inset ring-accent/50" : ""}`} onContextMenu={onContextMenu}>

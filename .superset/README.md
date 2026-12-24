@@ -71,7 +71,7 @@ touching the shared configuration:
 
 ```json
 {
-  "setup": { "after": ["npm run dev:landing --prefix landing"] }
+  "setup": { "after": ["npm run worker:prepare"] }
 }
 ```
 

@@ -14,7 +14,6 @@
     "lint": "eslint",
     "tauri": "tauri",
     "worker:prepare": "node scripts/prepare-mail-worker.mjs",
-    "dev:landing": "npm run dev --prefix landing",
     "flatpak": "flatpak-builder --force-clean --user --install --install-deps-from=flathub build-dir com.anydaysomething.sndmail.yml",
     "build:signed": "node scripts/build-signed.mjs",
     "signing:macos": "node scripts/macos-signing.mjs"

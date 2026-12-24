@@ -4,10 +4,18 @@ import { applySmartLabelsToMessages } from "@/services/smartLabels/smartLabelMan
 import { categorizeByRules } from "@/services/categorization/ruleEngine";
 import { getThreadCategoryWithManual, setThreadCategory } from "@/services/db/threadCategories";
 import { categorizeNewThreads } from "@/services/ai/categorizationManager";
+import { getSetting } from "@/services/db/settings";
+import { getBundleRule, holdThread, getNextDeliveryTime } from "@/services/db/bundleRules";
+import { archiveThread } from "@/services/emailActions";
+import { cachedOwnAddresses } from "@/services/gmail/sentPrune";
+import { linkSplitThreads, linkThreadsBySubject } from "@/services/threading/threadLinker";
+import { backfillStoredReadReceipts } from "@/services/email/readReceipts";
+import { reportError } from "@/stores/toastStore";
 import type { ParsedMessage } from "@/services/gmail/messageParser";
 
 interface QueuedMessage {
   account_id: string;
+  provider: string | null;
   message_id: string;
   thread_id: string | null;
   from_address: string | null;
@@ -38,6 +46,54 @@ interface QueuedMessage {
 
 let draining = false;
 
+/** A row that keeps failing is dropped, so it cannot hold up the mail behind it. */
+const MAX_ATTEMPTS = 3;
+const attempts = new Map<string, number>();
+
+async function archive(accountId: string, threadId: string): Promise<void> {
+  const result = await archiveThread(accountId, threadId, []);
+  if (!result.success) reportError("Could not auto-archive", result.error);
+}
+
+/**
+ * Auto-archive and delivery schedules, for one newly arrived message.
+ * Returns whether the thread list changed.
+ */
+async function archiveOrHold(row: QueuedMessage, threadId: string, category: string, labels: string[]): Promise<boolean> {
+  if (row.provider !== "gmail_api" || category === "Primary" || !labels.includes("INBOX")) return false;
+  const own = await cachedOwnAddresses(row.account_id);
+  if (own.has((row.from_address ?? "").toLowerCase())) return false;
+
+  let changed = false;
+  const autoArchive = (await getSetting("auto_archive_categories"))?.split(",").map((s) => s.trim()) ?? [];
+  if (autoArchive.includes(category)) {
+    await archive(row.account_id, threadId);
+    changed = true;
+  }
+  const rule = await getBundleRule(row.account_id, category);
+  if (rule?.delivery_enabled && rule.delivery_schedule) {
+    await holdThread(row.account_id, threadId, category, getNextDeliveryTime(JSON.parse(rule.delivery_schedule)));
+    changed = true;
+  }
+  return changed;
+}
+
+/**
+ * The helper never queues mail for a muted thread, so look for the result
+ * instead: a muted thread that is back in the inbox.
+ */
+async function archiveMutedThreads(): Promise<boolean> {
+  const db = await getDb();
+  const muted = await db.select<{ account_id: string; id: string }[]>(`
+    SELECT t.account_id, t.id FROM threads t
+    JOIN accounts a ON a.id = t.account_id AND a.provider = 'gmail_api'
+    JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id AND tl.label_id = 'INBOX'
+    WHERE t.is_muted = 1
+  `);
+  for (const thread of muted) await archive(thread.account_id, thread.id);
+  return muted.length > 0;
+}
+
 /** Finish UI-owned rules for worker-delivered mail when the main app is open. */
 export async function drainWorkerPostprocessQueue(): Promise<void> {
   if (draining) return;
@@ -48,6 +104,7 @@ export async function drainWorkerPostprocessQueue(): Promise<void> {
     // installation can reach this observer before the helper finishes startup.
     const rows = await db.select<QueuedMessage[]>(`
       SELECT q.account_id, q.message_id, m.thread_id, m.from_address, m.from_name,
+             (SELECT provider FROM accounts WHERE id = q.account_id) AS provider,
              m.to_addresses, m.cc_addresses, m.bcc_addresses, m.reply_to,
              m.subject, m.snippet, m.date, m.is_read, m.is_starred,
              m.body_html, m.body_text, m.raw_size, m.internal_date,
@@ -64,6 +121,8 @@ export async function drainWorkerPostprocessQueue(): Promise<void> {
       LIMIT 50
     `);
     const aiAccounts = new Set<string>();
+    const accounts = new Map<string, string | null>();
+    let changed = false;
     for (const row of rows) {
       if (!row.thread_id) {
         await db.execute("DELETE FROM worker_postprocess_queue WHERE account_id = $1 AND message_id = $2", [row.account_id, row.message_id]);
@@ -100,26 +159,66 @@ export async function drainWorkerPostprocessQueue(): Promise<void> {
         dispositionNotificationTo: row.disposition_notification_to,
         mdnReport: null,
       };
-      try {
-        const currentCategory = await getThreadCategoryWithManual(row.account_id, row.thread_id);
-        if (!currentCategory?.isManual) {
-          const category = categorizeByRules({
-            labelIds: labels,
-            fromAddress: row.from_address,
-            listUnsubscribe: row.list_unsubscribe,
-          });
-          await setThreadCategory(row.account_id, row.thread_id, category, false);
+      accounts.set(row.account_id, row.provider);
+      let failure: unknown;
+      // Each step stands alone: one that fails must not cost the others
+      const step = async (run: () => Promise<unknown>) => {
+        try {
+          await run();
+        } catch (error) {
+          failure = error;
+          console.error("Could not finish worker mail rules:", error);
         }
-        await applyFiltersToMessages(row.account_id, [parsed]);
-        await applySmartLabelsToMessages(row.account_id, [parsed]);
-        await db.execute("DELETE FROM worker_postprocess_queue WHERE account_id = $1 AND message_id = $2", [row.account_id, row.message_id]);
-        aiAccounts.add(row.account_id);
+      };
+      await step(async () => {
+        const currentCategory = await getThreadCategoryWithManual(row.account_id, parsed.threadId);
+        if (currentCategory?.isManual) return;
+        const category = categorizeByRules({
+          labelIds: labels,
+          fromAddress: row.from_address,
+          listUnsubscribe: row.list_unsubscribe,
+        });
+        await setThreadCategory(row.account_id, parsed.threadId, category, false);
+        if (await archiveOrHold(row, parsed.threadId, category, labels)) changed = true;
+      });
+      await step(() => applyFiltersToMessages(row.account_id, [parsed]));
+      await step(() => applySmartLabelsToMessages(row.account_id, [parsed]));
+
+      const key = `${row.account_id}/${row.message_id}`;
+      if (failure !== undefined) {
+        const count = (attempts.get(key) ?? 0) + 1;
+        attempts.set(key, count);
+        // Keep the item for a later drain
+        if (count < MAX_ATTEMPTS) continue;
+        reportError("Could not apply mail rules", failure);
+      }
+      await step(() => db.execute("DELETE FROM worker_postprocess_queue WHERE account_id = $1 AND message_id = $2", [row.account_id, row.message_id]));
+      attempts.delete(key);
+      aiAccounts.add(row.account_id);
+      changed = true;
+    }
+
+    for (const [accountId, provider] of accounts) {
+      if (provider === "gmail_api") {
+        try {
+          const linked = await linkSplitThreads(accountId) + await linkThreadsBySubject(accountId);
+          if (linked > 0) changed = true;
+        } catch (error) {
+          reportError("Could not link split conversations", error);
+        }
+      }
+      try {
+        if (await backfillStoredReadReceipts(accountId) > 0) changed = true;
       } catch (error) {
-        // Keep the item for a later app session. Rules run only with the UI open.
-        console.error("Could not finish worker mail rules:", error);
-        break;
+        reportError("Could not process read receipts", error);
       }
     }
+    try {
+      if (await archiveMutedThreads()) changed = true;
+    } catch (error) {
+      reportError("Could not archive muted conversations", error);
+    }
+    if (changed) window.dispatchEvent(new Event("sndmail-sync-done"));
     for (const accountId of aiAccounts) void categorizeNewThreads(accountId);
   } catch (error) {
     // The table is absent while a newly installed helper starts. A later poll

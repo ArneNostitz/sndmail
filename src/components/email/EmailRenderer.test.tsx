@@ -431,6 +431,24 @@ describe("EmailRenderer", () => {
     expect(mockFetchAttachment).not.toHaveBeenCalled();
   });
 
+  it("forbids remote loads while images are hidden and uses a new frame to load them", () => {
+    const { container } = render(
+      <EmailRenderer html={'<div style="background:url(&quot;https://t.example/p.gif&quot;)">x</div>'} text={null} blockImages />,
+    );
+    const frame = () => container.querySelector("iframe")!;
+    const csp = () => frame().contentDocument!.querySelector("meta")!.getAttribute("content")!;
+    const blockedFrame = frame();
+    expect(csp()).toContain("img-src data: blob:;");
+
+    act(() => {
+      screen.getByText("Load images").click();
+    });
+
+    expect(frame()).not.toBe(blockedFrame);
+    expect(csp()).not.toContain("img-src");
+    expect(frame().contentDocument!.querySelector("div")!.getAttribute("style")).toContain("https://t.example/p.gif");
+  });
+
   describe("phishing link confirmation", () => {
     const html = '<a href="https://paypal-security.com/verify">Click here</a>';
 

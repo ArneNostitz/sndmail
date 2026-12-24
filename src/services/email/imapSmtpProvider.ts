@@ -20,8 +20,9 @@ import {
   type SmtpConfig,
 } from "../imap/tauriCommands";
 import { getAccount, type DbAccount } from "../db/accounts";
-import { findSpecialFolder } from "../imap/messageHelper";
+import { findSpecialFolder, resolveFolderPath } from "../imap/messageHelper";
 import { base64UrlEncode } from "@/utils/emailBuilder";
+import { reportError } from "@/stores/toastStore";
 import { ensureFreshToken } from "../oauth/oauthTokenManager";
 import { upsertMessage } from "../db/messages";
 import { upsertThread, setThreadLabels, getThreadLabelIds } from "../db/threads";
@@ -286,12 +287,25 @@ export class ImapSmtpProvider implements EmailProvider {
   ): Promise<void> {
     const config = await this.getImapConfig();
     const grouped = this.groupByFolder(_messageIds);
-    const archiveFolder =
-      (await findSpecialFolder(this.accountId, "\\Archive")) ?? "Archive";
+    // Gmail over IMAP has no \Archive folder; All Mail is where archived mail lives
+    const special =
+      (await findSpecialFolder(this.accountId, "\\Archive")) ??
+      (await findSpecialFolder(this.accountId, "\\All"));
+    const archiveFolder = special ?? "Archive";
 
-    for (const [folder, uids] of grouped) {
-      if (folder === archiveFolder) continue;
-      await imapMoveMessages(config, folder, uids, archiveFolder);
+    try {
+      for (const [folder, uids] of grouped) {
+        if (folder === archiveFolder) continue;
+        await imapMoveMessages(config, folder, uids, archiveFolder);
+      }
+    } catch (err) {
+      if (!special) {
+        reportError(
+          "Could not archive",
+          `No Archive folder was found on the server. Create a folder named "Archive", then sync and try again. (${String(err)})`,
+        );
+      }
+      throw err;
     }
   }
 
@@ -372,10 +386,11 @@ export class ImapSmtpProvider implements EmailProvider {
   ): Promise<void> {
     const config = await this.getImapConfig();
     const grouped = this.groupByFolder(_messageIds);
+    const destination = await resolveFolderPath(this.accountId, folderPath);
 
     for (const [folder, uids] of grouped) {
-      if (folder === folderPath) continue;
-      await imapMoveMessages(config, folder, uids, folderPath);
+      if (folder === destination) continue;
+      await imapMoveMessages(config, folder, uids, destination);
     }
   }
 

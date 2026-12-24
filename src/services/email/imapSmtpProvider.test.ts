@@ -39,6 +39,11 @@ vi.mock("../imap/tauriCommands", () => ({
 
 vi.mock("../imap/messageHelper", () => ({
   findSpecialFolder: vi.fn(),
+  resolveFolderPath: vi.fn(),
+}));
+
+vi.mock("@/stores/toastStore", () => ({
+  reportError: vi.fn(),
 }));
 
 vi.mock("../db/messages", () => ({
@@ -65,7 +70,8 @@ import {
   smtpSendEmail,
   smtpTestConnection,
 } from "../imap/tauriCommands";
-import { findSpecialFolder } from "../imap/messageHelper";
+import { findSpecialFolder, resolveFolderPath } from "../imap/messageHelper";
+import { reportError } from "@/stores/toastStore";
 import { upsertMessage } from "../db/messages";
 import { upsertThread, setThreadLabels, getThreadLabelIds } from "../db/threads";
 
@@ -114,6 +120,7 @@ describe("ImapSmtpProvider", () => {
     vi.mocked(getAccount).mockResolvedValue(mockAccount as never);
     vi.mocked(buildImapConfig).mockReturnValue(mockImapConfig);
     vi.mocked(buildSmtpConfig).mockReturnValue(mockSmtpConfig);
+    vi.mocked(resolveFolderPath).mockImplementation(async (_a, id) => id);
     vi.mocked(imapSearchAllUids).mockResolvedValue([]);
   });
 
@@ -258,6 +265,32 @@ describe("ImapSmtpProvider", () => {
       );
     });
 
+    it("uses All Mail when there is no Archive folder (Gmail over IMAP)", async () => {
+      vi.mocked(findSpecialFolder).mockImplementation(async (_a, use) =>
+        use === "\\All" ? "[Gmail]/All Mail" : null,
+      );
+      vi.mocked(imapMoveMessages).mockResolvedValue(undefined);
+
+      await provider.archive("thread-1", ["imap-acc-1-INBOX-100"]);
+
+      expect(imapMoveMessages).toHaveBeenCalledWith(
+        mockImapConfig,
+        "INBOX",
+        [100],
+        "[Gmail]/All Mail",
+      );
+    });
+
+    it("tells the user when the server has nowhere to archive to", async () => {
+      vi.mocked(findSpecialFolder).mockResolvedValue(null);
+      vi.mocked(imapMoveMessages).mockRejectedValue("UID COPY failed: [TRYCREATE]");
+
+      await expect(
+        provider.archive("thread-1", ["imap-acc-1-INBOX-100"]),
+      ).rejects.toBeDefined();
+
+      expect(reportError).toHaveBeenCalledWith("Could not archive", expect.stringContaining("Archive"));
+    });
   });
 
   describe("trash", () => {
@@ -400,6 +433,18 @@ describe("ImapSmtpProvider", () => {
       );
 
       expect(imapMoveMessages).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("moveToFolder with a label id", () => {
+    it("moves to the label's folder path", async () => {
+      vi.mocked(resolveFolderPath).mockResolvedValue("Projects");
+      vi.mocked(imapMoveMessages).mockResolvedValue(undefined);
+
+      await provider.moveToFolder("thread-1", ["imap-acc-1-INBOX-100"], "folder-Projects");
+
+      expect(resolveFolderPath).toHaveBeenCalledWith("acc-1", "folder-Projects");
+      expect(imapMoveMessages).toHaveBeenCalledWith(mockImapConfig, "INBOX", [100], "Projects");
     });
   });
 

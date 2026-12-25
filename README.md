@@ -49,7 +49,7 @@ Most email clients are slow, bloated, or send your data to someone else's server
 - Multi-account support: Gmail (API) and IMAP/SMTP (Outlook, Yahoo, iCloud, Fastmail, and more) with instant switching
 - Threaded conversations with collapsible messages
 - Full-text search with Gmail-style operators (`from:`, `to:`, `subject:`, `has:attachment`, `label:`, etc.)
-- Command palette (`/`) for quick actions, `⌘K` to search mail
+- Command palette (`⌘⇧P`) for quick actions, `⌘K` to search mail
 - Drag-and-drop labels, multi-select, pin threads, mute threads, context menus
 - Split inbox with category tabs (Primary, Updates, Promotions, Social, Newsletters)
 - Inline reply, contact sidebar with Gravatar

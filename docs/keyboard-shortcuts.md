@@ -54,7 +54,7 @@ sndmail is designed to be used entirely from the keyboard. All shortcuts are cus
 | Key | Action |
 |-----|--------|
 | `Ctrl+K` (`⌘K` on macOS) | Search mail |
-| `/` | Command palette |
+| `Ctrl+Shift+P` (`⌘⇧P` on macOS) | Command palette |
 | `?` | Keyboard shortcuts help |
 | `i` | Ask Inbox (AI) |
 | `F5` | Sync current folder |

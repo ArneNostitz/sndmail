@@ -1192,7 +1192,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           "When viewing an email thread, press t to have AI analyze the conversation and extract an actionable task. You can also highlight a specific instruction in an email and choose Make AI task; the selected text becomes the AI's focus and is retained on the linked task. The AI identifies the task title, description, suggested due date, and priority from the email content.",
         tips: [
           { text: "Extract task from email", shortcutId: "action.createTaskFromEmail" },
-          { text: "Also available in the command palette (press / → 'Create Task from Email')." },
+          { text: "Also available in the command palette (⌘⇧P → 'Create Task from Email')." },
           { text: "Highlight an instruction in an email, then choose Make AI task to turn that exact request into a linked task." },
           { text: "Edit the extracted fields before creating the task." },
           { text: "The task links back to the original email thread." },

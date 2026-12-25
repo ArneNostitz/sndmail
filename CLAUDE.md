@@ -154,7 +154,7 @@ Custom window events: `sndmail-sync-done`, `sndmail-sync-progress`, `sndmail-tog
 | `#` / `Delete` / `Backspace` | Trash (permanent delete if already in trash) |
 | `!` | Report spam / Not spam (context-aware) |
 | `Ctrl+K` (⌘K) | Focus the search field (hint shown in the field) |
-| `/` | Command palette |
+| `Ctrl+Shift+P` (⌘⇧P) | Command palette |
 | `?` | Shortcuts help |
 | `Escape` | Close composer → clear multi-select → deselect thread (hierarchical) |
 | `Ctrl+,` | Open/close settings |

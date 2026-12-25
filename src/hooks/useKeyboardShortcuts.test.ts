@@ -34,7 +34,7 @@ const composerState = {
 };
 const defaultKeyMap = {
   "app.askInbox": "i",
-  "app.commandPalette": "/",
+  "app.commandPalette": "Ctrl+Shift+P",
   "app.search": "Ctrl+K",
   "app.toggleSidebar": "Ctrl+Shift+E",
   "app.settings": "Ctrl+,",
@@ -131,6 +131,15 @@ describe("useKeyboardShortcuts", () => {
 
     expect(listener).toHaveBeenCalledTimes(1);
     window.removeEventListener("sndmail-toggle-ask-inbox", listener);
+  });
+
+  it("opens the command palette on Cmd+Shift+P", () => {
+    renderHook(() => useKeyboardShortcuts());
+    const listener = vi.fn();
+    window.addEventListener("sndmail-toggle-command-palette", listener);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", metaKey: true, shiftKey: true, bubbles: true }));
+    expect(listener).toHaveBeenCalledTimes(1);
+    window.removeEventListener("sndmail-toggle-command-palette", listener);
   });
 
   describe("search shortcut", () => {

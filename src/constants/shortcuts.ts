@@ -49,7 +49,8 @@ export const SHORTCUTS: ShortcutCategory[] = [
     { id: "action.selectFromHere", keys: "Ctrl+Shift+A", desc: "Select all from here" },
   ]},
   { category: "App", items: [
-    { id: "app.commandPalette", keys: "/", desc: "Command palette" },
+    { id: "app.commandPalette", keys: "Ctrl+Shift+P", desc: "Command palette" },
+    { id: "app.search", keys: "Ctrl+K", desc: "Search mail" },
     { id: "app.settings", keys: "Ctrl+,", desc: "Open settings" },
     { id: "app.toggleSidebar", keys: "Ctrl+Shift+E", desc: "Toggle sidebar" },
     { id: "app.send", keys: "Ctrl+Enter", desc: "Send email" },

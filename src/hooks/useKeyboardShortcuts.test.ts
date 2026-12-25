@@ -34,7 +34,8 @@ const composerState = {
 };
 const defaultKeyMap = {
   "app.askInbox": "i",
-  "app.commandPalette": "/",
+  "app.commandPalette": "Ctrl+Shift+P",
+  "app.search": "Ctrl+K",
   "app.toggleSidebar": "Ctrl+Shift+E",
   "app.settings": "Ctrl+,",
   "app.help": "?",
@@ -132,6 +133,49 @@ describe("useKeyboardShortcuts", () => {
     window.removeEventListener("sndmail-toggle-ask-inbox", listener);
   });
 
+  it("opens the command palette on Cmd+Shift+P", () => {
+    renderHook(() => useKeyboardShortcuts());
+    const listener = vi.fn();
+    window.addEventListener("sndmail-toggle-command-palette", listener);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", metaKey: true, shiftKey: true, bubbles: true }));
+    expect(listener).toHaveBeenCalledTimes(1);
+    window.removeEventListener("sndmail-toggle-command-palette", listener);
+  });
+
+  describe("search shortcut", () => {
+    let input: HTMLInputElement;
+    beforeEach(() => {
+      input = document.createElement("input");
+      input.setAttribute("aria-label", "Search mail");
+      document.body.append(input);
+    });
+    afterEach(() => input.remove());
+    const pressCmdK = () =>
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
+
+    it("focuses the search field on Cmd+K", () => {
+      renderHook(() => useKeyboardShortcuts());
+      pressCmdK();
+      expect(document.activeElement).toBe(input);
+    });
+
+    it("follows a rebinding", () => {
+      shortcutKeyMap = { ...defaultKeyMap, "app.search": "Cmd+J" };
+      renderHook(() => useKeyboardShortcuts());
+      pressCmdK();
+      expect(document.activeElement).not.toBe(input);
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", metaKey: true, bubbles: true }));
+      expect(document.activeElement).toBe(input);
+    });
+
+    it("leaves the keyboard with an open composer", () => {
+      composerState.isOpen = true;
+      renderHook(() => useKeyboardShortcuts());
+      pressCmdK();
+      expect(document.activeElement).not.toBe(input);
+    });
+  });
+
   it("dispatches an action rebound to an Alt combination", () => {
     shortcutKeyMap = { ...defaultKeyMap, "app.askInbox": "Alt+I" };
     renderHook(() => useKeyboardShortcuts());
@@ -147,21 +191,6 @@ describe("useKeyboardShortcuts", () => {
 
     expect(listener).toHaveBeenCalledTimes(1);
     window.removeEventListener("sndmail-toggle-ask-inbox", listener);
-  });
-
-  it("dispatches sndmail-toggle-command-palette when '/' is pressed", () => {
-    renderHook(() => useKeyboardShortcuts());
-
-    const listener = vi.fn();
-    window.addEventListener("sndmail-toggle-command-palette", listener);
-
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "/", bubbles: true }),
-    );
-
-    expect(listener).toHaveBeenCalledTimes(1);
-
-    window.removeEventListener("sndmail-toggle-command-palette", listener);
   });
 
   it("dispatches sndmail-toggle-shortcuts-help when '?' is pressed", () => {

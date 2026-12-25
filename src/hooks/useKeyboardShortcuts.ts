@@ -136,6 +136,9 @@ export function useKeyboardShortcuts() {
         for (const [actionId, binding] of modifiedCombos) {
           if (matchesKey(binding, e)) {
             if (!isAppLevelAction(actionId) && (isInputFocused || composerOpen)) return;
+            // The search field is behind the composer; focusing it would send
+            // the rest of the message there.
+            if (actionId === "app.search" && composerOpen) return;
             e.preventDefault();
             executeAction(actionId);
             return;
@@ -144,15 +147,6 @@ export function useKeyboardShortcuts() {
       }
 
       if (e.ctrlKey || e.metaKey) {
-        // Ctrl+K for command palette (also check binding)
-        if (e.key === "k" && !e.shiftKey) {
-          const paletteBinding = keyMap["app.commandPalette"];
-          if (paletteBinding === "Ctrl+K" || paletteBinding === "/" || !paletteBinding) {
-            e.preventDefault();
-            window.dispatchEvent(new Event("sndmail-toggle-command-palette"));
-            return;
-          }
-        }
         if (e.key === "Enter") {
           // Send email shortcut handled by composer
           return;
@@ -553,6 +547,12 @@ async function executeAction(actionId: string): Promise<void> {
     case "app.commandPalette":
       window.dispatchEvent(new Event("sndmail-toggle-command-palette"));
       break;
+    case "app.search": {
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="Search mail"]');
+      input?.focus();
+      input?.select();
+      break;
+    }
     case "app.toggleSidebar":
       useUIStore.getState().toggleSidebar();
       break;

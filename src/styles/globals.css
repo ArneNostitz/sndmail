@@ -149,6 +149,10 @@ body {
 }
 
 .workspace-toolbar {
+  /* Equal side columns keep the search in the middle of the window. Its width
+     gives way first, so the left group never pushes it off centre until the
+     window is too narrow to hold both. */
+  grid-template-columns: 1fr minmax(0, clamp(16rem, 100vw - 50rem, 36rem)) 1fr;
   --color-sidebar-text: #52525b;
   --color-sidebar-hover: rgba(24, 24, 27, 0.06);
   background: var(--color-bg-primary);

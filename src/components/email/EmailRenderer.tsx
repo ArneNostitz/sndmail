@@ -32,6 +32,7 @@ import {
   registerEmailNavigationHandler,
 } from "@/services/links/emailNavigation";
 import { highlightSearchTerms } from "@/utils/searchHighlight";
+import { fitEmailPadding } from "@/utils/emailBleed";
 import { EMAIL_FRAME_CSP, EMAIL_FRAME_SANDBOX } from "@/utils/emailFramePolicy";
 
 export interface EmailSelectionRequest {
@@ -85,6 +86,8 @@ interface EmailRendererProps {
   highlightTerms?: readonly string[];
   /** Lets the surrounding message offer sndmail actions for selected email text. */
   onSelectionContextMenu?: (request: EmailSelectionRequest) => void;
+  /** Run the body across the message's own 1rem side padding, edge to edge. */
+  fullBleed?: boolean;
 }
 
 export function EmailRenderer({
@@ -99,6 +102,7 @@ export function EmailRenderer({
   scanResult,
   highlightTerms,
   onSelectionContextMenu,
+  fullBleed = false,
 }: EmailRendererProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const observerRef = useRef<ResizeObserver | null>(null);
@@ -284,6 +288,7 @@ export function EmailRenderer({
 
     const applyHeight = (activeDocument: Document) => {
       if (!activeDocument.body) return;
+      fitEmailPadding(activeDocument);
       const h = activeDocument.body.scrollHeight;
       if (h > 0) iframe.style.height = h + "px";
     };
@@ -577,7 +582,7 @@ export function EmailRenderer({
       <iframe
         ref={iframeRef}
         sandbox={EMAIL_FRAME_SANDBOX}
-        className={`w-full border-0 ${isDark && !isPlainText ? "rounded-md" : ""}`}
+        className={`border-0 ${fullBleed ? "-mx-4 w-[calc(100%+2rem)] max-w-none" : `w-full ${isDark && !isPlainText ? "rounded-md" : ""}`}`}
         style={{ overflow: "hidden" }}
         title="Email content"
       />

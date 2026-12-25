@@ -153,7 +153,8 @@ Custom window events: `sndmail-sync-done`, `sndmail-sync-progress`, `sndmail-tog
 | `v` | Move to folder/label |
 | `#` / `Delete` / `Backspace` | Trash (permanent delete if already in trash) |
 | `!` | Report spam / Not spam (context-aware) |
-| `/` or `Ctrl+K` | Command palette / search |
+| `Ctrl+K` (⌘K) | Focus the search field (hint shown in the field) |
+| `/` | Command palette |
 | `?` | Shortcuts help |
 | `Escape` | Close composer → clear multi-select → deselect thread (hierarchical) |
 | `Ctrl+,` | Open/close settings |
@@ -232,6 +233,7 @@ Key tables (35 total): `accounts` (with `provider` "gmail_api"|"imap", IMAP/SMTP
 - **TypeScript strict mode**: `noUnusedLocals`, `noUnusedParameters`, `noUncheckedIndexedAccess` are all enabled. Target ES2021, bundler module resolution, `moduleDetection: "force"`
 - **Path alias**: `@/*` maps to `src/*`
 - **Email HTML rendering**: DOMPurify sanitization, rendered in sandboxed iframe (`allow-same-origin` only). Strips remote images by default (uses `data-blocked-src` attributes), allowlist per sender. Clicks are caught by a listener the *parent* attaches to `iframe.contentDocument` — the frame has no `allow-scripts`, so nothing inside it could do this
+- **Email body width**: the body runs edge to edge in `MessageItem` (`fullBleed`), and `fitEmailPadding()` (`utils/emailBleed.ts`) drops the iframe body's 16px padding when full-width blocks with their own non-white background cover at least half the mail — padding around such a mail cut its backdrop into a framed box. Ordinary text keeps the padding
 - **Opener scope**: `opener:allow-open-url` enables the command "without any pre-configured scope", and the plugin's `is_url_allowed` denies everything when the allow list is empty — so every link in every message silently failed to open. The capability must carry an explicit `allow` list (`https://*`, `http://*`, `mailto:*`, `tel:*`)
 - **Plain-text bodies**: escaped through `linkifyPlainText()`, not `escapeHtml()` — a text/plain message has URLs in it that no markup marks, and senders of plain text expect the client to find them. Escaping is per-segment so no part of the body can become markup
 - **Thread deletion**: Two-stage — first trash, then permanent delete from DB if already in trash

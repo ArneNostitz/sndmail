@@ -260,6 +260,7 @@ export const MessageItem = memo(forwardRef<HTMLDivElement, MessageItemProps>(fun
 
           {blockImages != null ? (
             <EmailRenderer
+              fullBleed
               html={bodyHtml}
               text={bodyText}
               blockImages={blockImages}

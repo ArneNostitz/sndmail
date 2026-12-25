@@ -8,6 +8,7 @@ import {
   getCurrentShortcut,
   DEFAULT_SHORTCUT,
 } from "@/services/globalShortcut";
+import { formatShortcut } from "@/utils/formatShortcut";
 import { Section } from "../SettingsSection";
 
 /** In-app key bindings, and the one shortcut that works outside the app. */
@@ -57,7 +58,7 @@ export function ShortcutsTab() {
           </div>
           <div className="flex items-center gap-2">
             <kbd className="text-xs bg-bg-tertiary px-2 py-1 rounded border border-border-primary font-mono">
-              {composeShortcut}
+              {formatShortcut(composeShortcut)}
             </kbd>
             <button
               onClick={() => {
@@ -119,10 +120,10 @@ export function ShortcutsTab() {
                           : "bg-bg-tertiary text-text-tertiary hover:text-text-primary border border-border-primary"
                       }`}
                     >
-                      {isRecording ? "Press key..." : currentKey}
+                      {isRecording ? "Press key..." : formatShortcut(currentKey)}
                     </button>
                     {!isDefault && (
-                      <Tooltip content={`Reset to ${defaults[item.id]}`}><button
+                      <Tooltip content={`Reset to ${formatShortcut(defaults[item.id] ?? "")}`}><button
                         onClick={() => resetKey(item.id)}
                         aria-label={`Reset ${item.desc}`}
                         className="text-xs text-text-tertiary hover:text-text-primary"

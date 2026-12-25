@@ -35,6 +35,7 @@ const composerState = {
 const defaultKeyMap = {
   "app.askInbox": "i",
   "app.commandPalette": "/",
+  "app.search": "Ctrl+K",
   "app.toggleSidebar": "Ctrl+Shift+E",
   "app.settings": "Ctrl+,",
   "app.help": "?",
@@ -130,6 +131,40 @@ describe("useKeyboardShortcuts", () => {
 
     expect(listener).toHaveBeenCalledTimes(1);
     window.removeEventListener("sndmail-toggle-ask-inbox", listener);
+  });
+
+  describe("search shortcut", () => {
+    let input: HTMLInputElement;
+    beforeEach(() => {
+      input = document.createElement("input");
+      input.setAttribute("aria-label", "Search mail");
+      document.body.append(input);
+    });
+    afterEach(() => input.remove());
+    const pressCmdK = () =>
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
+
+    it("focuses the search field on Cmd+K", () => {
+      renderHook(() => useKeyboardShortcuts());
+      pressCmdK();
+      expect(document.activeElement).toBe(input);
+    });
+
+    it("follows a rebinding", () => {
+      shortcutKeyMap = { ...defaultKeyMap, "app.search": "Cmd+J" };
+      renderHook(() => useKeyboardShortcuts());
+      pressCmdK();
+      expect(document.activeElement).not.toBe(input);
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", metaKey: true, bubbles: true }));
+      expect(document.activeElement).toBe(input);
+    });
+
+    it("leaves the keyboard with an open composer", () => {
+      composerState.isOpen = true;
+      renderHook(() => useKeyboardShortcuts());
+      pressCmdK();
+      expect(document.activeElement).not.toBe(input);
+    });
   });
 
   it("dispatches an action rebound to an Alt combination", () => {

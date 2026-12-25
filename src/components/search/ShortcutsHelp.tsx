@@ -1,5 +1,6 @@
 import { SHORTCUTS } from "@/constants/shortcuts";
 import { useShortcutStore } from "@/stores/shortcutStore";
+import { formatShortcut } from "@/utils/formatShortcut";
 import { Modal } from "@/components/ui/Modal";
 
 interface ShortcutsHelpProps {
@@ -28,7 +29,7 @@ export function ShortcutsHelp({ isOpen, onClose }: ShortcutsHelpProps) {
                     {item.desc}
                   </span>
                   <kbd className="text-xs text-text-tertiary bg-bg-tertiary px-2 py-0.5 rounded font-mono">
-                    {keyMap[item.id] ?? item.keys}
+                    {formatShortcut(keyMap[item.id] ?? item.keys)}
                   </kbd>
                 </div>
               ))}

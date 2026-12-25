@@ -329,4 +329,16 @@ describe("threadStore - detached thread cache", () => {
 
     expect(useThreadStore.getState().cachedThreads.get("other-thread")).toEqual(other);
   });
+
+  it("keeps a cached search hit in step and drops it from the search once removed", () => {
+    const hit = { ...mockThread, id: "hit", isRead: false };
+    useThreadStore.getState().cacheThread(hit);
+    useThreadStore.getState().setSearch("q", new Set(["hit", "thread-1"]));
+
+    useThreadStore.getState().updateThread("hit", { isRead: true });
+    expect(useThreadStore.getState().cachedThreads.get("hit")!.isRead).toBe(true);
+
+    useThreadStore.getState().removeThread("hit");
+    expect(useThreadStore.getState().searchThreadIds).toEqual(new Set(["thread-1"]));
+  });
 });

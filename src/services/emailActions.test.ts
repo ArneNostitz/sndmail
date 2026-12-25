@@ -266,6 +266,18 @@ describe("emailActions", () => {
       expect(navigateToThread).toHaveBeenCalledWith("t3");
     });
 
+    it("stays within the search results rather than the mailbox behind them", async () => {
+      vi.mocked(getSelectedThreadId).mockReturnValue("t2");
+      vi.mocked(useThreadStore.getState).mockReturnValue(createMockThreadStoreState({
+        threads,
+        visibleThreadIds: ["hit", "t2", "other-hit"],
+        beginThreadRemoval: mockRemoveThread,
+      }) as never);
+
+      await archiveThread("acct-1", "t2", ["m1"]);
+      expect(navigateToThread).toHaveBeenCalledWith("other-hit");
+    });
+
     it("navigates to previous thread when archiving the last thread", async () => {
       vi.mocked(getSelectedThreadId).mockReturnValue("t3");
       vi.mocked(useThreadStore.getState).mockReturnValue(createMockThreadStoreState({

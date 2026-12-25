@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useUIStore } from "@/stores/uiStore";
 import { useThreadStore } from "@/stores/threadStore";
+import { findThread, visibleThreads } from "@/stores/threadLookup";
 import { useComposerStore } from "@/stores/composerStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
@@ -242,18 +243,23 @@ export function useKeyboardShortcuts() {
 }
 
 async function executeAction(actionId: string): Promise<void> {
-  const threads = useThreadStore.getState().threads;
+  // The rows on screen. The loaded mailbox page is a different list while a
+  // search or a filter is on, and stepping through it opened mails that were
+  // not among the results.
+  const threads = visibleThreads(useThreadStore.getState());
+  const threadById = (id: string | null) =>
+    id ? findThread(useThreadStore.getState(), id) : undefined;
   const selectedId = getSelectedThreadId();
   const currentIdx = threads.findIndex((t) => t.id === selectedId);
   // In the unified list the selected thread may belong to a different mailbox
   // than the sidebar's — act on the thread's own account.
   const activeAccountId =
-    threads.find((t) => t.id === selectedId)?.accountId ??
+    threadById(selectedId)?.accountId ??
     useAccountStore.getState().activeAccountId;
   // A multi-selection in the unified list can span mailboxes, so each thread
   // has to be acted on through its own account.
   const accountFor = (threadId: string): string | null =>
-    threads.find((t) => t.id === threadId)?.accountId ?? activeAccountId;
+    threadById(threadId)?.accountId ?? activeAccountId;
   const targetsFor = (ids: Iterable<string>): BulkTarget[] => {
     const targets: BulkTarget[] = [];
     for (const threadId of ids) {
@@ -433,7 +439,7 @@ async function executeAction(actionId: string): Promise<void> {
     }
     case "action.star": {
       if (selectedId && activeAccountId) {
-        const thread = threads.find((t) => t.id === selectedId);
+        const thread = threadById(selectedId);
         if (thread) {
           await starThread(activeAccountId, selectedId, [], !thread.isStarred);
         }
@@ -456,7 +462,7 @@ async function executeAction(actionId: string): Promise<void> {
     }
     case "action.pin": {
       if (selectedId && activeAccountId) {
-        const thread = threads.find((t) => t.id === selectedId);
+        const thread = threadById(selectedId);
         if (thread) {
           const newPinned = !thread.isPinned;
           useThreadStore.getState().updateThread(selectedId, { isPinned: newPinned });
@@ -507,7 +513,7 @@ async function executeAction(actionId: string): Promise<void> {
         for (const id of ids) {
           const acc = accountFor(id);
           if (!acc) continue;
-          const t = threads.find((thread) => thread.id === id);
+          const t = threadById(id);
           if (t?.isMuted) {
             await unmuteThreadDb(acc, id);
             useThreadStore.getState().updateThread(id, { isMuted: false });
@@ -517,7 +523,7 @@ async function executeAction(actionId: string): Promise<void> {
           }
         }
       } else if (selectedId && activeAccountId) {
-        const thread = threads.find((t) => t.id === selectedId);
+        const thread = threadById(selectedId);
         if (thread) {
           if (thread.isMuted) {
             await unmuteThreadDb(activeAccountId, selectedId);

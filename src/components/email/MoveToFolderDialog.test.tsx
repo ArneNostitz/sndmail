@@ -29,7 +29,8 @@ vi.mock("@/stores/threadStore", () => ({
     vi.fn(() => ({})),
     {
       getState: () => ({
-        threads: [{ id: "thread-1", accountId: "acc-1", labelIds: ["INBOX"] }],
+        threadMap: new Map([["thread-1", { id: "thread-1", accountId: "acc-1", labelIds: ["INBOX"] }]]),
+        cachedThreads: new Map(),
         beginThreadRemoval: vi.fn(),
       }),
     },

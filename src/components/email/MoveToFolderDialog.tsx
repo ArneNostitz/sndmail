@@ -3,6 +3,7 @@ import { CSSTransition } from "react-transition-group";
 import { useLabelStore } from "@/stores/labelStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useThreadStore } from "@/stores/threadStore";
+import { findThread } from "@/stores/threadLookup";
 import { useActiveLabel } from "@/hooks/useRouteNavigation";
 import {
   archiveThread,
@@ -105,7 +106,7 @@ export function MoveToFolderDialog({
 
       for (const threadId of threadIds) {
         // The unified list can hold threads from several mailboxes
-        const thread = store.threads.find((t) => t.id === threadId);
+        const thread = findThread(store, threadId);
         const threadAccountId = thread?.accountId ?? activeAccountId;
         if (!threadAccountId) continue;
         const threadIsImap = accountsById.get(threadAccountId)?.provider === "imap";

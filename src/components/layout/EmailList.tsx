@@ -4,11 +4,12 @@ import { ThreadCard } from "../email/ThreadCard";
 import { CategoryTabs } from "../email/CategoryTabs";
 import { EmailListSkeleton } from "../ui/Skeleton";
 import { useThreadStore, type Thread } from "@/stores/threadStore";
+import { findThread } from "@/stores/threadLookup";
 import { useAccountStore, listedAccountIds } from "@/stores/accountStore";
 import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
 import { useUIStore } from "@/stores/uiStore";
 import { useActiveLabel, useSelectedThreadId, useActiveCategory } from "@/hooks/useRouteNavigation";
-import { navigateToThread, navigateToLabel } from "@/router/navigate";
+import { navigateToThread, navigateToLabel, getSelectedThreadId } from "@/router/navigate";
 import { getThreadsForAccounts, getThreadsForCategoryAcrossAccounts, getThreadsByIds, deleteThread as deleteThreadFromDb, mergeThreads } from "@/services/db/threads";
 import { getCategoriesForThreads, getCategoryUnreadCounts } from "@/services/db/threadCategories";
 import { getTaskThreadIds, getReminderThreadIds } from "@/services/db/tasks";
@@ -123,9 +124,9 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   const multiSelectBarRef = useRef<HTMLDivElement>(null);
 
   // Quick actions next to the search box, acting on the selected thread
-  const selectedThread = selectedThreadId
-    ? threads.find((t) => t.id === selectedThreadId) ?? null
-    : null;
+  const selectedThread = useThreadStore((s) =>
+    selectedThreadId ? findThread(s, selectedThreadId) ?? null : null,
+  );
   const [unsubStatus, setUnsubStatus] = useState<"idle" | "loading" | "done" | "failed" | "none">("idle");
   const unsubResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -249,16 +250,13 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   // optimistic row removal, the local DB write and the offline queue.
   const accountForThread = useCallback(
     (id: string): string | null =>
-      useThreadStore.getState().threadMap.get(id)?.accountId
-      ?? useThreadStore.getState().cachedThreads.get(id)?.accountId
-      ?? activeAccountId,
+      findThread(useThreadStore.getState(), id)?.accountId ?? activeAccountId,
     [activeAccountId],
   );
 
   const threadById = useCallback(
     (id: string): Thread | undefined =>
-      useThreadStore.getState().threadMap.get(id)
-      ?? useThreadStore.getState().cachedThreads.get(id),
+      findThread(useThreadStore.getState(), id),
     [],
   );
 
@@ -329,7 +327,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     try {
       await mergeThreads(mergeableAccountId, target.id, ids);
       clearMultiSelect();
-      await loadThreads();
+      await loadThreads(true);
       navigateToThread(target.id);
     } catch (err) {
       console.error("Failed to merge conversations:", err);
@@ -402,13 +400,15 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   // Search hits can live anywhere in the mailbox, so they are loaded straight
   // from the DB — filtering the currently loaded label page would hide every
   // hit outside it.
-  const [searchResults, setSearchResults] = useState<{ ids: Set<string>; threads: Thread[] } | null>(null);
+  const [searchResults, setSearchResults] = useState<{ query: string; threads: Thread[] } | null>(null);
+  const cachedThreads = useThreadStore((s) => s.cachedThreads);
   useEffect(() => {
     if (searchThreadIds === null) {
       setSearchResults(null);
       return;
     }
     let cancelled = false;
+    const query = useThreadStore.getState().searchQuery;
     (async () => {
       try {
         const rows = await getThreadsByIds(accountIds, [...searchThreadIds], ownAddresses);
@@ -417,12 +417,11 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
         mapped.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
         if (cancelled) return;
         // Cache each result so opening one outside the current label works
-        const { cacheThread } = useThreadStore.getState();
-        mapped.forEach(cacheThread);
-        setSearchResults({ ids: searchThreadIds, threads: mapped });
+        useThreadStore.getState().cacheThreads(mapped);
+        setSearchResults({ query, threads: mapped });
       } catch (err) {
         console.error("Failed to load search results:", err);
-        if (!cancelled) setSearchResults({ ids: searchThreadIds, threads: [] });
+        if (!cancelled) setSearchResults({ query, threads: [] });
       }
     })();
     return () => { cancelled = true; };
@@ -430,21 +429,32 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   }, [searchThreadIds, accountScopeKey, ownAddressKey, mapDbThreads]);
 
   const filteredThreads = useMemo(() => {
-    // Never display results belonging to an older query while loading.
-    let filtered = searchThreadIds !== null
-      ? searchResults?.ids === searchThreadIds ? searchResults.threads : []
-      : threads;
-    // Apply read filter
-    if (searchThreadIds === null && readFilter === "unread") filtered = filtered.filter((t) => !t.isRead);
-    else if (searchThreadIds === null && readFilter === "read") filtered = filtered.filter((t) => t.isRead);
+    if (searchThreadIds !== null) {
+      // Never display results belonging to an older query while loading. The
+      // same query runs again after every sync, though, and emptying the list
+      // for that moment threw away the selection made in it.
+      if (searchResults?.query !== searchQuery) return [];
+      return searchResults.threads
+        .filter((t) => searchThreadIds.has(t.id))
+        .map((t) => {
+          // The cache follows read, star and pin changes; the results do not
+          const cached = cachedThreads.get(t.id);
+          return cached?.accountId === t.accountId ? cached : t;
+        });
+    }
+    let filtered = threads;
+    // Apply read filter. The open mail stays until the user moves on: opening
+    // it marks it read, and dropping its row then lost the place in the list.
+    if (readFilter === "unread") filtered = filtered.filter((t) => !t.isRead || t.id === selectedThreadId);
+    else if (readFilter === "read") filtered = filtered.filter((t) => t.isRead || t.id === selectedThreadId);
     // The top-level inbox choice is deliberately simple: everything, or the
     // conversations the user marked as worth holding on to.
-    if (searchThreadIds === null && activeLabel === "inbox" && inboxFocus === "important") {
+    if (activeLabel === "inbox" && inboxFocus === "important") {
       filtered = filtered.filter((t) => t.isPinned || t.isStarred);
     }
     // Category filtering is now server-side (Phase 4) — no client-side filter needed
     return filtered;
-  }, [threads, readFilter, searchThreadIds, searchResults, activeLabel, inboxFocus]);
+  }, [threads, readFilter, selectedThreadId, searchThreadIds, searchQuery, searchResults, cachedThreads, activeLabel, inboxFocus]);
 
   // Pre-compute bundled category Set for O(1) lookups in filter
   const bundledCategorySet = useMemo(
@@ -483,7 +493,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
 
   // Fetch a single page for the current view. Shared by initial load, infinite
   // scroll, and the focused search-clear load that has to find a specific row.
-  const fetchPage = useCallback(async (offset: number): Promise<{ threads: Thread[]; hasMore: boolean }> => {
+  const fetchPage = useCallback(async (offset: number, limit = PAGE_SIZE): Promise<{ threads: Thread[]; hasMore: boolean }> => {
     if (accountIds.length === 0) return { threads: [], hasMore: false };
 
     // Smart folder query path — smart folders are saved per account, so this
@@ -506,7 +516,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
       dbThreads = await getThreadsForCategoryAcrossAccounts(
         accountIds,
         activeCategory,
-        PAGE_SIZE,
+        limit,
         offset,
         ownAddresses,
       );
@@ -515,36 +525,57 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
       dbThreads = await getThreadsForAccounts(
         accountIds,
         gmailLabelId.length === 0 ? undefined : gmailLabelId,
-        PAGE_SIZE,
+        limit,
         offset,
         ownAddresses,
       );
     }
 
     const mapped = await mapDbThreads(dbThreads);
-    return { threads: mapped, hasMore: dbThreads.length === PAGE_SIZE };
+    return { threads: mapped, hasMore: dbThreads.length === limit };
   }, [accountIds, activeAccountId, activeLabel, activeCategory, isSmartFolder, activeSmartFolder, ownAddresses, ownAddressKey, mapDbThreads]);
 
-  const loadThreads = useCallback(async () => {
+  // Counts list loads, so an answer that arrives after the user moved to
+  // another view is dropped instead of filling that view with the old one.
+  const loadIdRef = useRef(0);
+
+  /** `refresh` reloads the view in place, keeping what the user scrolled to. */
+  const loadThreads = useCallback(async (refresh = false) => {
+    const loadId = ++loadIdRef.current;
     setLoading(true);
     setHasMore(true);
     try {
-      const { threads: page, hasMore } = await fetchPage(0);
+      const loaded = refresh ? useThreadStore.getState().threads.length : 0;
+      const { threads: page, hasMore } = await fetchPage(0, Math.max(PAGE_SIZE, loaded));
+      if (loadId !== loadIdRef.current) return;
+      if (refresh && isSmartFolder) {
+        // A folder of unread mail no longer matches the mail being read. It
+        // stays while it is open, or the place in the list would be lost.
+        const openId = getSelectedThreadId();
+        const open = useThreadStore.getState().threads.find((t) => t.id === openId);
+        if (open && !page.some((t) => t.id === open.id)) {
+          const at = page.findIndex((t) => t.lastMessageAt < open.lastMessageAt);
+          page.splice(at === -1 ? page.length : at, 0, open);
+        }
+      }
       setThreads(page);
       setHasMore(hasMore);
     } catch (err) {
       console.error("Failed to load threads:", err);
     } finally {
-      setLoading(false);
+      if (loadId === loadIdRef.current) setLoading(false);
     }
-  }, [fetchPage, setThreads, setHasMore, setLoading]);
+  }, [fetchPage, isSmartFolder, setThreads, setHasMore, setLoading]);
 
   const loadMore = useCallback(async () => {
-    if (loadingMore || !hasMore) return;
+    // Scrolling search results must not page the mailbox behind them
+    if (loadingMore || !hasMore || searchThreadIds !== null) return;
 
+    const loadId = loadIdRef.current;
     setLoadingMore(true);
     try {
       const { threads: page, hasMore: more } = await fetchPage(threads.length);
+      if (loadId !== loadIdRef.current) return;
       if (page.length > 0) {
         setThreads([...threads, ...page]);
       }
@@ -554,11 +585,12 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     } finally {
       setLoadingMore(false);
     }
-  }, [fetchPage, threads, loadingMore, hasMore, setThreads, setHasMore, setLoadingMore]);
+  }, [fetchPage, threads, loadingMore, hasMore, searchThreadIds, setThreads, setHasMore, setLoadingMore]);
 
   // When Escape clears a search with a thread selected, load the page that
   // contains that thread so it stays in context with its neighbours.
   const loadThreadsFocusedOn = useCallback(async (threadId: string) => {
+    const loadId = ++loadIdRef.current;
     setLoading(true);
     setHasMore(true);
     try {
@@ -574,6 +606,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
         hasMore = more;
         found = page.some((t) => t.id === threadId);
       }
+      if (loadId !== loadIdRef.current) return;
       setThreads(all);
       setHasMore(hasMore);
       // Let the row render, then scroll it into view
@@ -586,7 +619,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     } catch (err) {
       console.error("Failed to load focused threads:", err);
     } finally {
-      setLoading(false);
+      if (loadId === loadIdRef.current) setLoading(false);
       useThreadStore.getState().setFocusThreadIdOnSearchClear(null);
     }
   }, [fetchPage, setThreads, setHasMore, setLoading]);
@@ -734,7 +767,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     let timer: ReturnType<typeof setTimeout> | null = null;
     const handler = () => {
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => loadThreads(), 500);
+      timer = setTimeout(() => loadThreads(true), 500);
     };
     window.addEventListener("sndmail-sync-done", handler);
     return () => {
@@ -746,14 +779,14 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   // Sent-message persistence completes before this event. Refresh immediately
   // so a reply updates the row without the generic sync debounce.
   useEffect(() => {
-    const handler = () => { void loadThreads(); };
+    const handler = () => { void loadThreads(true); };
     window.addEventListener("sndmail-message-sent", handler);
     return () => window.removeEventListener("sndmail-message-sent", handler);
   }, [loadThreads]);
 
   // A merge removes a row from every list it appeared in
   useEffect(() => {
-    const handler = () => { loadThreads(); };
+    const handler = () => { loadThreads(true); };
     window.addEventListener("sndmail-threads-merged", handler);
     return () => window.removeEventListener("sndmail-threads-merged", handler);
   }, [loadThreads]);
@@ -764,7 +797,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   useEffect(() => {
     const handler = () => {
       if (useThreadStore.getState().searchThreadIds !== null) return;
-      loadThreads();
+      loadThreads(true);
     };
     window.addEventListener("sndmail-sync-progress", handler);
     return () => window.removeEventListener("sndmail-sync-progress", handler);

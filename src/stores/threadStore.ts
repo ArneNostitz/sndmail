@@ -74,6 +74,7 @@ interface ThreadState {
    */
   cachedThreads: Map<string, Thread>;
   cacheThread: (thread: Thread) => void;
+  cacheThreads: (threads: Thread[]) => void;
   /**
    * Fade a thread out, then drop it. The row is removed from the model only
    * after the animation, so an archive or move reads as the row leaving rather
@@ -181,12 +182,18 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       const threadMap = new Map(state.threadMap);
       const existing = threadMap.get(id);
       if (existing) threadMap.set(id, { ...existing, ...updates });
-      return { threads, threadMap };
+      // Search hits are drawn from the cache, so they have to change with it
+      const cached = state.cachedThreads.get(id);
+      if (!cached) return { threads, threadMap };
+      const cachedThreads = new Map(state.cachedThreads);
+      cachedThreads.set(id, { ...cached, ...updates });
+      return { threads, threadMap, cachedThreads };
     }),
-  cacheThread: (thread) =>
+  cacheThread: (thread) => get().cacheThreads([thread]),
+  cacheThreads: (list) =>
     set((state) => {
       const cachedThreads = new Map(state.cachedThreads);
-      cachedThreads.set(thread.id, thread);
+      for (const thread of list) cachedThreads.set(thread.id, thread);
       return { cachedThreads };
     }),
   beginThreadRemoval: (ids) => {
@@ -218,19 +225,7 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       });
     }, delay);
   },
-  removeThread: (id) =>
-    set((state) => {
-      const threadMap = new Map(state.threadMap);
-      threadMap.delete(id);
-      const next = new Set(state.selectedThreadIds);
-      next.delete(id);
-      return {
-        threads: state.threads.filter((t) => t.id !== id),
-        threadMap,
-        selectedThreadId: state.selectedThreadId === id ? null : state.selectedThreadId,
-        selectedThreadIds: next,
-      };
-    }),
+  removeThread: (id) => get().removeThreads([id]),
   removeThreads: (ids) =>
     set((state) => {
       const idsSet = new Set(ids);
@@ -238,7 +233,12 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       for (const id of ids) threadMap.delete(id);
       const next = new Set(state.selectedThreadIds);
       for (const id of ids) next.delete(id);
+      const hits = state.searchThreadIds;
       return {
+        // A search shows its own rows, so they have to leave it as well
+        searchThreadIds: hits && ids.some((id) => hits.has(id))
+          ? new Set([...hits].filter((id) => !idsSet.has(id)))
+          : hits,
         threads: state.threads.filter((t) => !idsSet.has(t.id)),
         threadMap,
         selectedThreadId: state.selectedThreadId && idsSet.has(state.selectedThreadId) ? null : state.selectedThreadId,

@@ -39,7 +39,7 @@ function messageFixture(id: string, date: number, from: string, accountId = "row
 }
 
 function openThreadMenu(selectedIds = new Set<string>()) {
-  useThreadStore.setState({ threads: [threadFixture], selectedThreadIds: selectedIds });
+  useThreadStore.setState({ threadMap: new Map([[threadFixture.id, threadFixture]]), selectedThreadIds: selectedIds });
   useContextMenuStore.getState().openMenu("thread", { x: 40, y: 80 }, { threadId: "thread-row" });
 }
 
@@ -58,7 +58,7 @@ describe("thread menu message links", () => {
     mockWriteText.mockResolvedValue(undefined);
     vi.mocked(getMessagesForThread).mockResolvedValue([]);
     useAccountStore.setState(originalAccountState);
-    useThreadStore.setState({ threads: [], selectedThreadIds: new Set() });
+    useThreadStore.setState({ threadMap: new Map(), selectedThreadIds: new Set() });
     useContextMenuStore.getState().closeMenu();
   });
 

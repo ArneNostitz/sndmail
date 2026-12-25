@@ -1,5 +1,6 @@
 import { useUIStore } from "@/stores/uiStore";
 import { useThreadStore } from "@/stores/threadStore";
+import { findThread } from "@/stores/threadLookup";
 import { getEmailProvider } from "@/services/email/providerFactory";
 import { enqueuePendingOperation } from "@/services/db/pendingOperations";
 import { classifyError } from "@/utils/networkErrors";
@@ -79,15 +80,13 @@ function getNextThreadId(currentId: string): string | null {
   // Only auto-advance if the removed thread is the one being viewed
   const selectedId = getSelectedThreadId();
   if (selectedId !== currentId) return null;
-  const { threads } = useThreadStore.getState();
-  const idx = threads.findIndex((t) => t.id === currentId);
+  // The rows on screen, not the mailbox page: in a search or a filtered list
+  // the neighbour there is a mail the user cannot see
+  const { visibleThreadIds } = useThreadStore.getState();
+  const idx = visibleThreadIds.indexOf(currentId);
   if (idx === -1) return null;
   // Prefer next thread, fall back to previous
-  const next = threads[idx + 1];
-  if (next) return next.id;
-  const prev = threads[idx - 1];
-  if (prev) return prev.id;
-  return null;
+  return visibleThreadIds[idx + 1] ?? visibleThreadIds[idx - 1] ?? null;
 }
 
 function applyOptimisticUpdate(action: EmailAction): void {
@@ -114,7 +113,7 @@ function applyOptimisticUpdate(action: EmailAction): void {
         store.beginThreadRemoval(action.threadId);
         if (nextId) navigateToThread(nextId);
       } else {
-        const current = store.threadMap.get(action.threadId);
+        const current = findThread(store, action.threadId);
         if (current) {
           store.updateThread(action.threadId, {
             labelIds: [

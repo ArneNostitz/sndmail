@@ -8,6 +8,7 @@ import {
 import { setThreadCategory } from "../db/threadCategories";
 import { snoozeThread } from "../snooze/snoozeManager";
 import { useThreadStore } from "@/stores/threadStore";
+import { findThread } from "@/stores/threadLookup";
 
 /**
  * Execute a single action for a set of threads.
@@ -60,10 +61,9 @@ async function executeSingleAction(
     case "applyLabel":
       if (action.params?.labelId) {
         const labelId = action.params.labelId;
-        const threadMap = new Map(useThreadStore.getState().threads.map((t) => [t.id, t]));
         await Promise.all(threadIds.map(async (id) => {
           await addThreadLabel(accountId, id, labelId);
-          const thread = threadMap.get(id);
+          const thread = findThread(useThreadStore.getState(), id);
           if (thread && !thread.labelIds.includes(labelId)) {
             useThreadStore.getState().updateThread(id, {
               labelIds: [...thread.labelIds, labelId],
@@ -76,10 +76,9 @@ async function executeSingleAction(
     case "removeLabel":
       if (action.params?.labelId) {
         const labelId = action.params.labelId;
-        const threadMap = new Map(useThreadStore.getState().threads.map((t) => [t.id, t]));
         await Promise.all(threadIds.map(async (id) => {
           await removeThreadLabel(accountId, id, labelId);
-          const thread = threadMap.get(id);
+          const thread = findThread(useThreadStore.getState(), id);
           if (thread) {
             useThreadStore.getState().updateThread(id, {
               labelIds: thread.labelIds.filter((l) => l !== labelId),

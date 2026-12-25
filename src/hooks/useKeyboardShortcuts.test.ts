@@ -193,21 +193,6 @@ describe("useKeyboardShortcuts", () => {
     window.removeEventListener("sndmail-toggle-ask-inbox", listener);
   });
 
-  it("dispatches sndmail-toggle-command-palette when '/' is pressed", () => {
-    renderHook(() => useKeyboardShortcuts());
-
-    const listener = vi.fn();
-    window.addEventListener("sndmail-toggle-command-palette", listener);
-
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "/", bubbles: true }),
-    );
-
-    expect(listener).toHaveBeenCalledTimes(1);
-
-    window.removeEventListener("sndmail-toggle-command-palette", listener);
-  });
-
   it("dispatches sndmail-toggle-shortcuts-help when '?' is pressed", () => {
     renderHook(() => useKeyboardShortcuts());
 

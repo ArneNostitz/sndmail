@@ -123,6 +123,8 @@ async fn category_by_rules(
 enum NotificationJob {
     Code { code: Option<String>, sign_in_link: Option<String>, notifications_enabled: bool, sender: String, account: String, message: String, link: String },
     Mail { sender: String, subject: String, account: String, message: String, link: String },
+    /// Only look up whether macOS lets the helper show notifications.
+    Permission,
 }
 
 impl NotificationJob {
@@ -130,8 +132,22 @@ impl NotificationJob {
         match self {
             Self::Code { account, message, .. } => format!("code:{account}:{message}"),
             Self::Mail { account, message, .. } => format!("mail:{account}:{message}"),
+            Self::Permission => "permission".into(),
         }
     }
+}
+
+/// Record the current permission. It changes in System Settings, and the record
+/// is otherwise as old as the last notification.
+pub(super) async fn refresh_permission(db: &mut SqliteConnection) -> Result<(), String> {
+    dispatch(db, NotificationJob::Permission).await
+}
+
+async fn record_permission(db: &mut SqliteConnection, permission: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO worker_notification_status (id, phase, permission) VALUES (1, 'ready', ?) ON CONFLICT(id) DO UPDATE SET permission = excluded.permission, \
+            phase = CASE WHEN excluded.permission = 'authorized' AND error = 'permission_denied' THEN 'ready' ELSE phase END, \
+            error = CASE WHEN excluded.permission = 'authorized' AND error = 'permission_denied' THEN NULL ELSE error END, updated_at = unixepoch()")
+        .bind(permission).execute(db).await.map(|_| ())
 }
 
 pub(super) async fn retry_pending(db: &mut SqliteConnection) -> Result<(), String> {
@@ -210,11 +226,16 @@ fn delivery_queue() -> Result<&'static DeliveryQueue, String> {
                     },
                     NotificationJob::Mail { sender, subject, account, message, link } =>
                         native::show_mail(sender, subject, account, message, link).await,
+                    NotificationJob::Permission => Ok(()),
                 };
                 let permission = native::authorization_status().await;
                 let options = SqliteConnectOptions::new().filename(database).create_if_missing(false)
                     .busy_timeout(std::time::Duration::from_secs(5));
                 if let Ok(mut connection) = SqliteConnection::connect_with(&options).await {
+                    if matches!(job, NotificationJob::Permission) {
+                        if permission != "timeout" { let _ = record_permission(&mut connection, permission).await; }
+                        return;
+                    }
                     let phase = if shown.is_ok() { "ready" } else { "error" };
                     let error = shown.as_ref().err().map(|e| notification_error_category(e));
                     let _ = sqlx::query("INSERT INTO worker_notification_status (id, phase, permission, error) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET phase=excluded.phase, permission=excluded.permission, error=excluded.error, updated_at=unixepoch()")
@@ -223,6 +244,7 @@ fn delivery_queue() -> Result<&'static DeliveryQueue, String> {
                         let (table, account, message) = match &job {
                             NotificationJob::Code { account, message, .. } => ("worker_otp_notifications", account, message),
                             NotificationJob::Mail { account, message, .. } => ("worker_mail_notifications", account, message),
+                            NotificationJob::Permission => return,
                         };
                         let statement = format!("UPDATE {table} SET delivered = 1 WHERE account_id = ? AND message_id = ?");
                         let _ = sqlx::query(&statement).bind(account).bind(message).execute(&mut connection).await;
@@ -606,6 +628,21 @@ mod tests {
         let body = readable_body(None, Some(html)).unwrap();
         assert_eq!(detect(&body).as_deref(), Some("482913"));
         assert_eq!(readable_body(Some("plain"), Some(html)).as_deref(), Some("plain"));
+    }
+
+    #[tokio::test]
+    async fn allowing_notifications_clears_the_refusal_on_record() {
+        use sqlx::{Connection, Row};
+        let mut db = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE worker_notification_status (id INTEGER PRIMARY KEY CHECK (id = 1), phase TEXT NOT NULL, permission TEXT NOT NULL, error TEXT, updated_at INTEGER NOT NULL DEFAULT (unixepoch()))")
+            .execute(&mut db).await.unwrap();
+        sqlx::query("INSERT INTO worker_notification_status (id, phase, permission, error) VALUES (1, 'error', 'denied', 'permission_denied')")
+            .execute(&mut db).await.unwrap();
+        for (permission, phase, error) in [("denied", "error", Some("permission_denied")), ("authorized", "ready", None)] {
+            super::record_permission(&mut db, permission).await.unwrap();
+            let row = sqlx::query("SELECT phase, permission, error FROM worker_notification_status").fetch_one(&mut db).await.unwrap();
+            assert_eq!((row.get::<&str, _>("permission"), row.get::<&str, _>("phase"), row.get::<Option<&str>, _>("error")), (permission, phase, error));
+        }
     }
 
     #[test]

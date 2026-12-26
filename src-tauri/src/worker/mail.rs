@@ -126,6 +126,9 @@ async fn sync_cycle(
     let accounts = load_accounts(&mut db).await?;
     let known_account_ids: HashSet<String> = accounts.iter().map(|account| account.id.clone()).collect();
     context.set_mail_ready(true);
+    if let Err(error) = otp::refresh_permission(&mut db).await {
+        log::warn!("notification permission not checked: {error}");
+    }
     set_status(context, &mut db, "ready", None, None).await?;
     // "Instant delivery" in Settings → Accounts. Off means the timer only:
     // no account gets an IDLE socket, and any open one is closed below.

@@ -150,6 +150,9 @@ fn run_launchctl(args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// `Interactive`, not `Background`: macOS starves a background job of processor
+/// and disk time whenever the Mac is busy. The helper then took seconds to
+/// start, and a login code is only useful while the user is waiting for it.
 #[cfg(any(target_os = "macos", test))]
 fn launch_agent_plist(executable: &Path, build: &str) -> String {
     let executable = xml_escape(&executable.to_string_lossy());
@@ -166,8 +169,7 @@ fn launch_agent_plist(executable: &Path, build: &str) -> String {
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>30</integer>
-  <key>ProcessType</key><string>Background</string>
-  <key>LowPriorityIO</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>/dev/null</string>
   <key>StandardErrorPath</key><string>/dev/null</string>
 </dict>
@@ -218,6 +220,7 @@ mod tests {
         assert_eq!(first, plist("build one"));
         assert_ne!(first, plist("build two"));
         assert!(first.contains("sndmail &amp; worker"));
+        assert!(!first.contains("Background</string>") && !first.contains("LowPriorityIO"));
         std::fs::remove_file(&path).unwrap();
     }
 }

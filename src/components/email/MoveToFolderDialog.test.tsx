@@ -3,14 +3,17 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import { MoveToFolderDialog } from "./MoveToFolderDialog";
 
 // Mock dependencies
-vi.mock("@/stores/labelStore", () => ({
-  useLabelStore: vi.fn((selector: (s: { labels: { id: string; name: string; accountId: string; type: string; colorBg: string | null; colorFg: string | null; sortOrder: number }[] }) => unknown) =>
+vi.mock("@/stores/labelStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/labelStore")>()),
+  useLabelStore: vi.fn((selector: (s: { labelsByAccount: Record<string, { id: string; name: string; accountId: string; type: string; colorBg: string | null; colorFg: string | null; sortOrder: number }[]> }) => unknown) =>
     selector({
-      labels: [
+      labelsByAccount: { "acc-1": [
         { id: "label-1", name: "Work", accountId: "acc-1", type: "user", colorBg: null, colorFg: null, sortOrder: 0 },
         { id: "label-2", name: "Personal", accountId: "acc-1", type: "user", colorBg: null, colorFg: null, sortOrder: 1 },
         { id: "label-3", name: "Finance", accountId: "acc-1", type: "user", colorBg: null, colorFg: null, sortOrder: 2 },
-      ],
+      ], "acc-2": [
+        { id: "label-1", name: "Holidays", accountId: "acc-2", type: "user", colorBg: null, colorFg: null, sortOrder: 0 },
+      ] },
     }),
   ),
 }));
@@ -29,7 +32,11 @@ vi.mock("@/stores/threadStore", () => ({
     vi.fn(() => ({})),
     {
       getState: () => ({
-        threads: [{ id: "thread-1", accountId: "acc-1", labelIds: ["INBOX"] }],
+        threadMap: new Map([
+          ["thread-1", { id: "thread-1", accountId: "acc-1", labelIds: ["INBOX"] }],
+          ["thread-2", { id: "thread-2", accountId: "acc-2", labelIds: ["INBOX"] }],
+        ]),
+        cachedThreads: new Map(),
         beginThreadRemoval: vi.fn(),
       }),
     },
@@ -84,6 +91,13 @@ describe("MoveToFolderDialog", () => {
     expect(screen.getByText("Work")).toBeInTheDocument();
     expect(screen.getByText("Personal")).toBeInTheDocument();
     expect(screen.getByText("Finance")).toBeInTheDocument();
+  });
+
+  it("offers the labels of the thread's own account, not the active one", () => {
+    render(<MoveToFolderDialog {...defaultProps} threadIds={["thread-2"]} />);
+
+    expect(screen.getByText("Holidays")).toBeInTheDocument();
+    expect(screen.queryByText("Work")).not.toBeInTheDocument();
   });
 
   it("does not render when isOpen is false", () => {
@@ -192,7 +206,7 @@ describe("MoveToFolderDialog", () => {
       expect(archiveThread).toHaveBeenCalledTimes(2);
     });
     expect(archiveThread).toHaveBeenCalledWith("acc-1", "thread-1", []);
-    expect(archiveThread).toHaveBeenCalledWith("acc-1", "thread-2", []);
+    expect(archiveThread).toHaveBeenCalledWith("acc-2", "thread-2", []);
   });
 
   it("closes when clicking the backdrop", () => {

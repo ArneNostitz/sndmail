@@ -7,8 +7,7 @@ import { useTaskStore } from "@/stores/taskStore";
 import { listedAccountIds, useAccountStore } from "@/stores/accountStore";
 import { getActiveLabel, navigateToLabel } from "@/router/navigate";
 import { useComposerStore } from "@/stores/composerStore";
-import { useLabelStore } from "@/stores/labelStore";
-import { archiveThread, trashThread, permanentDeleteThread, markThreadRead, starThread, spamThread, addThreadLabel, removeThreadLabel, runBulkAction, type BulkTarget } from "@/services/emailActions";
+import { archiveThread, trashThread, permanentDeleteThread, markThreadRead, starThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
 import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
 import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
 import { getGmailClient } from "@/services/gmail/tokenManager";
@@ -30,6 +29,7 @@ import {
   Pin,
   Ban,
   Tag,
+  Tags,
   FolderInput,
   ExternalLink,
   Pencil,
@@ -243,6 +243,21 @@ function SidebarNavMenu({
   return <ContextMenu items={items} position={position} onClose={onClose} />;
 }
 
+/** "Label This Sender", for anyone but the user. */
+function labelSenderItems(accountId: string | null, address: string | null | undefined): ContextMenuItem[] {
+  const sender = address?.trim().toLowerCase();
+  const { accounts } = useAccountStore.getState();
+  if (!accountId || !sender || accounts.some((a) => a.email.toLowerCase() === sender)) return [];
+  return [{
+    id: "label-sender",
+    label: "Label This Sender",
+    icon: Tags,
+    action: () => {
+      window.dispatchEvent(new CustomEvent("sndmail-label-sender", { detail: { accountId, address: sender } }));
+    },
+  }];
+}
+
 function ThreadMenu({
   position,
   data,
@@ -259,7 +274,6 @@ function ThreadMenu({
   const selectedThreadIds = useThreadStore((s) => s.selectedThreadIds);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const activeLabel = getActiveLabel();
-  const labels = useLabelStore((s) => s.labels);
   const openComposer = useComposerStore((s) => s.openComposer);
   const [quickSteps, setQuickSteps] = useState<DbQuickStep[]>([]);
 
@@ -486,37 +500,6 @@ function ThreadMenu({
     }
   };
 
-  const handleToggleLabel = async (labelId: string) => {
-    for (const id of targetIds) {
-      const t = useThreadStore.getState().threads.find((th) => th.id === id);
-      if (!t) continue;
-      const hasLabel = t.labelIds.includes(labelId);
-      if (hasLabel) {
-        await removeThreadLabel(accountFor(id), id, labelId);
-        useThreadStore.getState().updateThread(id, {
-          labelIds: t.labelIds.filter((l) => l !== labelId),
-        });
-      } else {
-        await addThreadLabel(accountFor(id), id, labelId);
-        useThreadStore.getState().updateThread(id, {
-          labelIds: [...t.labelIds, labelId],
-        });
-      }
-    }
-  };
-
-  // Build label submenu items
-  const labelItems: ContextMenuItem[] = labels.map((label) => {
-    // For single thread, show checkmark if label is applied
-    const isApplied = !isMulti && thread.labelIds.includes(label.id);
-    return {
-      id: `label-${label.id}`,
-      label: label.name,
-      checked: isApplied,
-      action: () => handleToggleLabel(label.id),
-    };
-  });
-
   const items: ContextMenuItem[] = [
     {
       id: "reply",
@@ -606,14 +589,16 @@ function ThreadMenu({
       action: handleSpam,
     },
     { id: "sep-3", label: "", separator: true },
-    ...(labelItems.length > 0
-      ? [{
-          id: "apply-label",
-          label: "Apply Label",
-          icon: Tag,
-          children: labelItems,
-        }]
-      : []),
+    {
+      id: "label",
+      label: "Label",
+      icon: Tag,
+      shortcutId: "action.label",
+      action: () => {
+        window.dispatchEvent(new CustomEvent("sndmail-label-threads", { detail: { threadIds: [...targetIds] } }));
+      },
+    },
+    ...(isMulti ? [] : labelSenderItems(threadAccountId, thread.fromAddress)),
     {
       id: "move-to-folder",
       label: "Move to Folder",
@@ -816,6 +801,7 @@ function MessageMenu({
       action: handleForward,
     },
     { id: "sep-1", label: "", separator: true },
+    ...labelSenderItems(accountId, fromAddress),
     {
       id: "copy-text",
       label: "Copy Message Text",

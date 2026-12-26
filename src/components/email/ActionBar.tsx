@@ -11,7 +11,7 @@ import { snoozeThread } from "@/services/snooze/snoozeManager";
 import { getGmailClient } from "@/services/gmail/tokenManager";
 import { SnoozeDialog } from "./SnoozeDialog";
 import { FollowUpDialog } from "./FollowUpDialog";
-import { Archive, Trash2, MailOpen, Mail, Star, Clock, Ban, Pin, MailMinus, BellRing, VolumeX, Reply, ReplyAll, Forward, FolderInput, Printer, Download, ExternalLink, PanelRightClose, PanelRightOpen, ListTodo, MessagesSquare, MoreHorizontal } from "lucide-react";
+import { Archive, Trash2, MailOpen, Mail, Star, Clock, Ban, Pin, MailMinus, BellRing, VolumeX, Reply, ReplyAll, Forward, FolderInput, Tag, Printer, Download, ExternalLink, PanelRightClose, PanelRightOpen, ListTodo, MessagesSquare, MoreHorizontal } from "lucide-react";
 import type { DbMessage } from "@/services/db/messages";
 import type { ThreadViewMode } from "@/stores/uiStore";
 import { insertFollowUpReminder, getFollowUpForThread, cancelFollowUpForThread } from "@/services/db/followUpReminders";
@@ -353,6 +353,13 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
                 label="Move to folder (v)"
                 onClick={runMoreAction(() => {
                   if (threadAccountId) window.dispatchEvent(new CustomEvent("sndmail-move-to-folder", { detail: { threadIds: [thread.id] } }));
+                })}
+              />
+              <MoreActionItem
+                icon={<Tag size={15} />}
+                label="Label (l)"
+                onClick={runMoreAction(() => {
+                  window.dispatchEvent(new CustomEvent("sndmail-label-threads", { detail: { threadIds: [thread.id] } }));
                 })}
               />
               <div role="separator" className="my-1 border-t border-border-secondary" />

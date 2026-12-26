@@ -135,7 +135,11 @@ function applyOptimisticUpdate(action: EmailAction): void {
       store.updateThread(action.threadId, { isStarred: action.starred });
       break;
     case "addLabel":
+      setThreadLabel(action.threadId, action.labelId, true);
+      break;
     case "removeLabel":
+      setThreadLabel(action.threadId, action.labelId, false);
+      break;
     case "sendMessage":
     case "createDraft":
     case "updateDraft":
@@ -143,6 +147,15 @@ function applyOptimisticUpdate(action: EmailAction): void {
       // No universal optimistic update for these
       break;
   }
+}
+
+function setThreadLabel(threadId: string, labelId: string, on: boolean): void {
+  const store = useThreadStore.getState();
+  const current = store.threadMap.get(threadId) ?? store.cachedThreads.get(threadId);
+  if (!current || current.labelIds.includes(labelId) === on) return;
+  store.updateThread(threadId, {
+    labelIds: on ? [...current.labelIds, labelId] : current.labelIds.filter((id) => id !== labelId),
+  });
 }
 
 function revertOptimisticUpdate(action: EmailAction): void {
@@ -153,6 +166,12 @@ function revertOptimisticUpdate(action: EmailAction): void {
       break;
     case "star":
       store.updateThread(action.threadId, { isStarred: !action.starred });
+      break;
+    case "addLabel":
+      setThreadLabel(action.threadId, action.labelId, false);
+      break;
+    case "removeLabel":
+      setThreadLabel(action.threadId, action.labelId, true);
       break;
     // For removes (archive/trash/spam/move), we can't easily restore the thread
     // to the list from here. The next sync will fix it.

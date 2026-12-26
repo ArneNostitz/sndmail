@@ -49,9 +49,18 @@ vi.mock("@/hooks/useRouteNavigation", () => ({
 
 let activeLabel = "inbox";
 
-vi.mock("@/stores/labelStore", () => ({
+vi.mock("@/stores/labelStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/labelStore")>()),
   useLabelStore: (selector: (s: Record<string, unknown>) => unknown) =>
-    selector({ labels: [{ id: "Label_1", name: "Receipts" }] }),
+    selector({ labelsByAccount: {
+      a1: [
+        { id: "Label_1", name: "Receipts", type: "user" },
+        { id: "Label_2", name: "Work/Travel", type: "user" },
+        { id: "Label_3", name: "Third", type: "user" },
+        { id: "all-mail", name: "All Mail", type: "system" },
+      ],
+      a2: [{ id: "Label_1", name: "Holidays", type: "user" }],
+    } }),
 }));
 
 function makeThread(overrides: Partial<Thread> = {}): Thread {
@@ -202,11 +211,15 @@ describe("ThreadCard - who spoke last", () => {
       expect(tag.className).toContain("text-text-secondary");
     });
 
-    it("names the user label a hit is filed under", () => {
-      render(
-        <ThreadCard thread={makeThread({ labelIds: ["Label_1"] })} isSelected={false} onClick={onClick} showFolder />,
-      );
-      expect(screen.getByTestId("thread-folder")).toHaveTextContent("Receipts");
+    it("says Archive in search, but not in All Mail or next to a label", () => {
+      const card = (labelIds: string[]) => <ThreadCard thread={makeThread({ labelIds })} isSelected={false} onClick={onClick} showFolder />;
+      const { rerender } = render(card([]));
+      expect(screen.getByTestId("thread-folder")).toHaveTextContent("Archive");
+      rerender(card(["Label_1"]));
+      expect(screen.queryByTestId("thread-folder")).not.toBeInTheDocument();
+      activeLabel = "all";
+      rerender(card([]));
+      expect(screen.queryByTestId("thread-folder")).not.toBeInTheDocument();
     });
 
     it("does not add a redundant Inbox pill", () => {
@@ -214,6 +227,29 @@ describe("ThreadCard - who spoke last", () => {
         <ThreadCard thread={makeThread({ labelIds: ["INBOX"] })} isSelected={false} onClick={onClick} showFolder />,
       );
       expect(screen.queryByTestId("thread-folder")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("label chips", () => {
+    beforeEach(() => { activeLabel = "inbox"; });
+    const chips = () => screen.queryAllByTestId("label-chip").map((el) => el.textContent);
+    const card = (overrides: Partial<Thread>) => render(<ThreadCard thread={makeThread(overrides)} isSelected={false} onClick={onClick} />);
+
+    it("shows user labels only, nested ones by their last part, and counts the rest", () => {
+      card({ labelIds: ["INBOX", "all-mail", "Label_1", "Label_2", "Label_3"] });
+      expect(chips()).toEqual(["Receipts", "Travel"]);
+      expect(screen.getByText("+1")).toBeInTheDocument();
+    });
+
+    it("leaves out the label being looked at", () => {
+      activeLabel = "Label_1";
+      card({ labelIds: ["Label_1", "Label_3"] });
+      expect(chips()).toEqual(["Third"]);
+    });
+
+    it("names a label by the email's own account", () => {
+      card({ accountId: "a2", labelIds: ["Label_1"] });
+      expect(chips()).toEqual(["Holidays"]);
     });
   });
 });

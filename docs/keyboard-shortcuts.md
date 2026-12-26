@@ -38,6 +38,7 @@ sndmail is designed to be used entirely from the keyboard. All shortcuts are cus
 | `u` | Unsubscribe |
 | `t` | Create task from email (AI) |
 | `v` | Move to folder/label |
+| `l` | Label (keeps the mail where it is) |
 | `Ctrl+Enter` | Send email |
 | `Ctrl+A` | Select all threads |
 | `Ctrl+Shift+A` | Select all from current position |

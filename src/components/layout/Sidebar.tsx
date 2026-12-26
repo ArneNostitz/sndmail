@@ -277,6 +277,16 @@ export function Sidebar({ collapsed }: SidebarProps) {
     openMenu("sidebarNav", { x: e.clientX, y: e.clientY }, { navId });
   }, [openMenu]);
 
+  // Labels of every mailbox, for the rows of a unified list
+  const accounts = useAccountStore((s) => s.accounts);
+  const loadAccountLabels = useLabelStore((s) => s.loadAccountLabels);
+  useEffect(() => {
+    const load = () => { void loadAccountLabels(accounts.map((a) => a.id)); };
+    load();
+    window.addEventListener("sndmail-sync-done", load);
+    return () => window.removeEventListener("sndmail-sync-done", load);
+  }, [accounts, loadAccountLabels]);
+
   // Load labels when active account changes
   useEffect(() => {
     if (activeAccountId) {

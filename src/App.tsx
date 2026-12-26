@@ -74,6 +74,7 @@ import { useShortcutStore } from "./stores/shortcutStore";
 import { getIncompleteTaskCount } from "./services/db/tasks";
 import { useTaskStore } from "./stores/taskStore";
 import { ContextMenuPortal } from "./components/ui/ContextMenuPortal";
+import { LabelDialog } from "./components/labels/LabelDialog";
 import { MoveToFolderDialog } from "./components/email/MoveToFolderDialog";
 import { OfflineBanner } from "./components/ui/OfflineBanner";
 import { ToastHost } from "./components/ui/ToastHost";
@@ -736,6 +737,7 @@ export default function App() {
         />
       </ErrorBoundary>
       <ContextMenuPortal />
+      <LabelDialog />
       <MoveToFolderDialog
         isOpen={moveToFolderState.open}
         threadIds={moveToFolderState.threadIds}

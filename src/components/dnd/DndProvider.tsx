@@ -10,6 +10,8 @@ import {
 } from "@dnd-kit/core";
 import { useThreadStore } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
+import { findThread } from "@/stores/threadLookup";
+import { reportError } from "@/stores/toastStore";
 import { addThreadLabel, removeThreadLabel } from "@/services/emailActions";
 
 // Map sidebar IDs to Gmail label IDs (same as EmailList)
@@ -91,6 +93,16 @@ export function DndProvider({ children }: DndProviderProps) {
     const targetLabel = over.id as string;
     const change = resolveLabelChange(targetLabel, dragData.sourceLabel);
     if (!change) return;
+
+    // The sidebar's labels belong to one mailbox. In another, the same id is
+    // nothing, or a different label.
+    if (!(targetLabel in LABEL_MAP)) {
+      const store = useThreadStore.getState();
+      if (dragData.threadIds.some((id) => (findThread(store, id)?.accountId ?? activeAccountId) !== activeAccountId)) {
+        reportError("That label belongs to another account", "Press l to use the labels of the email's own account.");
+        return;
+      }
+    }
 
     try {
       for (const threadId of dragData.threadIds) {

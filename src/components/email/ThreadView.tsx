@@ -42,6 +42,9 @@ import { recoverMissingBodies } from "@/services/threads/recoverMissingBodies";
 import { SpamBanner } from "./SpamBanner";
 import { reportError, notify } from "@/stores/toastStore";
 import { useMailLinkStore } from "@/stores/mailLinkStore";
+import { useLabelStore, userLabelsOf } from "@/stores/labelStore";
+import { useActiveLabel } from "@/hooks/useRouteNavigation";
+import { LabelChips } from "@/components/labels/LabelChips";
 
 import { Tooltip } from "@/components/ui/Tooltip";
 interface ThreadViewProps {
@@ -114,6 +117,15 @@ export function ThreadView({ thread }: ThreadViewProps) {
   // null = not yet loaded; defer iframe rendering until setting is known
   const [blockImages, setBlockImages] = useState<boolean | null>(null);
   const [allowlistedSenders, setAllowlistedSenders] = useState<Set<string>>(new Set());
+  const labelsByAccount = useLabelStore((s) => s.labelsByAccount);
+  const accountLabelsLoaded = !!threadAccountId && !!labelsByAccount[threadAccountId];
+  // A pop-out window has no sidebar to load them
+  useEffect(() => {
+    if (threadAccountId && !accountLabelsLoaded) void useLabelStore.getState().loadAccountLabels([threadAccountId]);
+  }, [threadAccountId, accountLabelsLoaded]);
+  const activeLabel = useActiveLabel();
+  const threadLabels = userLabelsOf(labelsByAccount, threadAccountId ?? "", thread.labelIds)
+    .filter((l) => l.id !== activeLabel);
   const [restoringFromSpam, setRestoringFromSpam] = useState(false);
   const isSpam = thread.labelIds.includes("SPAM");
 
@@ -633,8 +645,9 @@ export function ThreadView({ thread }: ThreadViewProps) {
                 </span></Tooltip>
               )}
             </h1>
-            <div className="text-xs text-text-tertiary mt-1">
-              {messages.length} message{messages.length !== 1 ? "s" : ""} in this thread
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-text-tertiary">
+              <span>{messages.length} message{messages.length !== 1 ? "s" : ""} in this thread</span>
+              <LabelChips labels={threadLabels} />
             </div>
           </div>
           {/* Summaries are made when asked for, never on open — see useThreadSummary */}

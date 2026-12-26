@@ -513,7 +513,9 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     } else {
       const gmailLabelId = LABEL_MAP[activeLabel] ?? activeLabel;
       dbThreads = await getThreadsForAccounts(
-        accountIds,
+        // A user label exists in the sidebar's mailbox only; its id can name
+        // another label elsewhere
+        LABEL_MAP[activeLabel] === undefined && activeAccountId ? [activeAccountId] : accountIds,
         gmailLabelId.length === 0 ? undefined : gmailLabelId,
         PAGE_SIZE,
         offset,

@@ -1,19 +1,25 @@
 import type { FilterCriteria, FilterActions } from "../db/filters";
 import { getEnabledFiltersForAccount } from "../db/filters";
 import type { ParsedMessage } from "../gmail/messageParser";
+import { isFullAddress } from "@/utils/emailUtils";
 import { addThreadLabel, removeThreadLabel, markThreadRead, starThread } from "../emailActions";
 
 /**
  * Check if a parsed message matches the given filter criteria.
- * All set criteria must match (AND logic). Matching is case-insensitive substring.
+ * All set criteria must match (AND logic). Matching is case-insensitive substring,
+ * except that a complete address in From means exactly that sender: as a
+ * substring, bob@x.com also matched notbob@x.com.
  */
 export function messageMatchesFilter(
   message: ParsedMessage,
   criteria: FilterCriteria,
 ): boolean {
   if (criteria.from) {
+    if (isFullAddress(criteria.from)) {
+      if ((message.fromAddress ?? "").trim().toLowerCase() !== criteria.from.trim().toLowerCase()) return false;
+    }
     const fromStr = `${message.fromName ?? ""} ${message.fromAddress ?? ""}`.toLowerCase();
-    if (!fromStr.includes(criteria.from.toLowerCase())) return false;
+    if (!fromStr.includes(criteria.from.trim().toLowerCase())) return false;
   }
 
   if (criteria.to) {

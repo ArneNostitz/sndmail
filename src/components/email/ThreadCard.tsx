@@ -9,7 +9,8 @@ import { useTimeFormat } from "@/hooks/useTimeFormat";
 import { Paperclip, Star, Check, Pin, BellRing, VolumeX, CheckSquare, Reply } from "lucide-react";
 import { SenderAvatar } from "./SenderAvatar";
 import type { DragData } from "@/components/dnd/DndProvider";
-import { useLabelStore } from "@/stores/labelStore";
+import { useLabelStore, userLabelsOf } from "@/stores/labelStore";
+import { LabelChips } from "@/components/labels/LabelChips";
 import { useAccountStore } from "@/stores/accountStore";
 import { accountColor } from "@/constants/accountColors";
 import { threadFolder, type ThreadFolderId } from "@/utils/threadFolder";
@@ -64,16 +65,22 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
   // Repaint when the 12/24-hour preference changes
   useTimeFormat();
   const isSpam = thread.labelIds.includes("SPAM");
-  // Names for user labels, so a hit filed under one says "Receipts" not "Archive"
-  const labels = useLabelStore((s) => s.labels);
+  const labelsByAccount = useLabelStore((s) => s.labelsByAccount);
+  // The label being looked at is on every row, so it says nothing here
+  const labels = useMemo(
+    () => userLabelsOf(labelsByAccount, thread.accountId, thread.labelIds).filter((l) => l.id !== activeLabel),
+    [labelsByAccount, thread.accountId, thread.labelIds, activeLabel],
+  );
   const folder = useMemo(() => {
     if (!showFolder) return null;
-    const names = new Map(labels.map((l) => [l.id, l.name]));
-    const resolved = threadFolder(thread.labelIds, names);
+    const resolved = threadFolder(thread.labelIds);
+    // The label chips already answer where it is, and "Archive" inside All
+    // Mail says no more than the view itself
+    if (resolved.id === "archive" && (labels.length > 0 || activeLabel === "all")) return null;
     // Inbox is the expected location. The pill exists to call out mail that
-    // lives somewhere else (Archive, Sent, a user label, etc.).
+    // lives somewhere else (Archive, Sent, etc.).
     return resolved.id === "inbox" ? null : resolved;
-  }, [showFolder, labels, thread.labelIds]);
+  }, [showFolder, labels, thread.labelIds, activeLabel]);
 
   // Read selectedThreadIds lazily for drag — avoids subscribing all cards to the Set reference
   const dragData: DragData = useMemo(() => ({
@@ -196,11 +203,14 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
       </div>
 
       {/* Subject and preview use the full row width below the sender line. */}
-      <div className={`mt-1 truncate text-[0.8125rem] ${thread.isRead ? "text-text-secondary" : "text-text-primary"}`}>
-        <HighlightedText
-          text={thread.subject ?? "(No subject)"}
-          terms={highlightTerms}
-        />
+      <div className={`mt-1 flex items-center gap-1.5 text-[0.8125rem] ${thread.isRead ? "text-text-secondary" : "text-text-primary"}`}>
+        <span className="min-w-0 flex-1 truncate">
+          <HighlightedText
+            text={thread.subject ?? "(No subject)"}
+            terms={highlightTerms}
+          />
+        </span>
+        <LabelChips labels={labels} max={2} />
       </div>
 
       {/* Snippet + indicators */}

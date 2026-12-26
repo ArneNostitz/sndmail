@@ -1,8 +1,9 @@
 import { useState, useRef, useCallback, useMemo } from "react";
 import { CSSTransition } from "react-transition-group";
-import { useLabelStore } from "@/stores/labelStore";
+import { sharedLabels, useLabelStore } from "@/stores/labelStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useThreadStore } from "@/stores/threadStore";
+import { findThread } from "@/stores/threadLookup";
 import { useActiveLabel } from "@/hooks/useRouteNavigation";
 import {
   archiveThread,
@@ -33,8 +34,8 @@ interface Destination {
   label: string;
   icon: typeof Inbox;
   type: "system" | "label";
-  /** For IMAP: the folder path to move to */
-  folderPath?: string;
+  /** A label's id in each mailbox it exists in */
+  ids?: Record<string, string>;
 }
 
 /** Maps a sidebar view name onto the destination id that means "here". */
@@ -61,7 +62,7 @@ export function MoveToFolderDialog({
   const inputRef = useRef<HTMLInputElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const labels = useLabelStore((s) => s.labels);
+  const labelsByAccount = useLabelStore((s) => s.labelsByAccount);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const accounts = useAccountStore((s) => s.accounts);
   const activeLabel = useActiveLabel();
@@ -70,14 +71,19 @@ export function MoveToFolderDialog({
 
   // Build the full destination list: system destinations + user labels
   const destinations = useMemo(() => {
-    const userLabels: Destination[] = labels.map((l) => ({
-      id: l.id,
+    // The threads' own mailboxes, not the sidebar's: a label id is only valid
+    // in the mailbox it came from, and names another label anywhere else
+    const store = useThreadStore.getState();
+    const accountIds = threadIds.flatMap((id) => findThread(store, id)?.accountId ?? activeAccountId ?? []);
+    const userLabels: Destination[] = sharedLabels(labelsByAccount, accountIds).map((l) => ({
+      id: Object.values(l.ids)[0]!,
+      ids: l.ids,
       label: l.name,
       icon: Tag,
       type: "label" as const,
     }));
     return [...SYSTEM_DESTINATIONS, ...userLabels];
-  }, [labels]);
+  }, [labelsByAccount, threadIds, activeAccountId]);
 
   // Filter destinations by search query
   const filtered = useMemo(() => {
@@ -105,7 +111,7 @@ export function MoveToFolderDialog({
 
       for (const threadId of threadIds) {
         // The unified list can hold threads from several mailboxes
-        const thread = store.threads.find((t) => t.id === threadId);
+        const thread = findThread(store, threadId);
         const threadAccountId = thread?.accountId ?? activeAccountId;
         if (!threadAccountId) continue;
         const threadIsImap = accountsById.get(threadAccountId)?.provider === "imap";
@@ -126,10 +132,10 @@ export function MoveToFolderDialog({
         } else if (dest.type === "label") {
           if (threadIsImap) {
             // IMAP: move to folder. The label's id is the folder path for IMAP accounts.
-            await moveThread(threadAccountId, threadId, [], dest.id);
+            await moveThread(threadAccountId, threadId, [], dest.ids?.[threadAccountId] ?? dest.id);
           } else {
             // Gmail: add destination label + remove from current location (archive)
-            await addThreadLabel(threadAccountId, threadId, dest.id);
+            await addThreadLabel(threadAccountId, threadId, dest.ids?.[threadAccountId] ?? dest.id);
             // Remove INBOX to complete the "move" semantics
             if (thread?.labelIds.includes("INBOX")) {
               await removeThreadLabel(threadAccountId, threadId, "INBOX");

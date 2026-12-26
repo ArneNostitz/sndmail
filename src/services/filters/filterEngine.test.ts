@@ -22,6 +22,13 @@ describe("messageMatchesFilter", () => {
     expect(messageMatchesFilter(msg, criteria)).toBe(false);
   });
 
+  it("takes a complete address in From as exactly that sender", () => {
+    const criteria: FilterCriteria = { from: "Bob@x.com" };
+    expect(messageMatchesFilter(createMockParsedMessage({ fromAddress: "bob@x.com" }), criteria)).toBe(true);
+    expect(messageMatchesFilter(createMockParsedMessage({ fromAddress: "notbob@x.com" }), criteria)).toBe(false);
+    expect(messageMatchesFilter(createMockParsedMessage({ fromAddress: "other@y.com", fromName: "bob@x.com" }), criteria)).toBe(false);
+  });
+
   it("matches to criteria", () => {
     const msg = createMockParsedMessage();
     const criteria: FilterCriteria = { to: "bob" };

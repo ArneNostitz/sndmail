@@ -181,7 +181,10 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       const threadMap = new Map(state.threadMap);
       const existing = threadMap.get(id);
       if (existing) threadMap.set(id, { ...existing, ...updates });
-      return { threads, threadMap };
+      // Search hits and threads opened from a link live only here
+      const cached = state.cachedThreads.get(id);
+      if (!cached) return { threads, threadMap };
+      return { threads, threadMap, cachedThreads: new Map(state.cachedThreads).set(id, { ...cached, ...updates }) };
     }),
   cacheThread: (thread) =>
     set((state) => {

@@ -53,6 +53,7 @@ import { useThreadStore } from "@/stores/threadStore";
 import { getEmailProvider } from "@/services/email/providerFactory";
 import { enqueuePendingOperation } from "@/services/db/pendingOperations";
 import {
+  addThreadLabel,
   archiveThread,
   trashThread,
   permanentDeleteThread,
@@ -233,6 +234,24 @@ describe("emailActions", () => {
       expect(result.error).toBeTruthy();
       // Revert: set starred to false
       expect(mockUpdateThread).toHaveBeenCalledWith("t1", { isStarred: false });
+    });
+
+    it("shows a new label at once and takes it off again when refused", async () => {
+      vi.mocked(useUIStore.getState).mockReturnValue({ isOnline: true } as never);
+      const row = { id: "t1", labelIds: ["INBOX"] };
+      const updateThread = vi.fn((_id: string, updates: object) => { Object.assign(row, updates); });
+      vi.mocked(useThreadStore.getState).mockReturnValue(createMockThreadStoreState({
+        threadMap: new Map([["t1", row]]), cachedThreads: new Map(), updateThread,
+      }) as never);
+      const addLabel = vi.fn(async () => {
+        expect(row.labelIds).toEqual(["INBOX", "Label_1"]);
+        throw new Error("Invalid label");
+      });
+      vi.mocked(getEmailProvider).mockResolvedValue({ addLabel } as never);
+
+      const result = await addThreadLabel("acct-1", "t1", "Label_1");
+      expect(result.success).toBe(false);
+      expect(row.labelIds).toEqual(["INBOX"]);
     });
 
     it("reverts markRead on permanent error", async () => {

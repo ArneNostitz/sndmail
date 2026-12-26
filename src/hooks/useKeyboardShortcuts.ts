@@ -490,6 +490,14 @@ async function executeAction(actionId: string): Promise<void> {
       }
       break;
     }
+    case "action.label": {
+      const multiIds = useThreadStore.getState().selectedThreadIds;
+      const threadIds = multiIds.size > 0 ? [...multiIds] : selectedId ? [selectedId] : [];
+      if (threadIds.length > 0) {
+        window.dispatchEvent(new CustomEvent("sndmail-label-threads", { detail: { threadIds } }));
+      }
+      break;
+    }
     case "app.commandPalette":
       window.dispatchEvent(new Event("sndmail-toggle-command-palette"));
       break;

@@ -47,6 +47,11 @@ if (requested === 'universal-apple-darwin') {
   const arm = build('aarch64-apple-darwin')
   const intel = build('x86_64-apple-darwin')
   execFileSync('lipo', ['-create', '-output', output, arm, intel], { stdio: 'inherit' })
+  // Tauri joins only the main program for a universal build, but bundles every
+  // binary of the crate from this folder and stops when the helper is missing.
+  const universalDir = join(targetDir, 'universal-apple-darwin', 'release')
+  mkdirSync(universalDir, { recursive: true })
+  copyFileSync(output, join(universalDir, 'sndmail-worker'))
 } else {
   if (!targets.includes(requested)) throw new Error(`Rust target ${requested} is not installed`)
   copyFileSync(build(requested), output)

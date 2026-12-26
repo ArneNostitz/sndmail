@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { CSSTransition } from "react-transition-group";
 import { filterMessagesForSearch, searchMessages } from "@/services/db/search";
+import { NO_LIMIT } from "@/services/db/threads";
 import { useAccountStore, listedAccountIds } from "@/stores/accountStore";
 import { ROW_NOTE_MS, useThreadStore } from "@/stores/threadStore";
 import { useSmartFolderStore } from "@/stores/smartFolderStore";
@@ -32,6 +33,8 @@ const searchPresets = [
   { label: "Unread", token: "is:unread", needsValue: false },
 ] as const;
 
+/** How many hits a search for words shows before it has found them all. */
+const FIRST_HITS = 500;
 /** How long keyword results wait for semantic ones before showing on their own. */
 const SEMANTIC_GRACE_MS = 400;
 /** How long the options stay after the last keystroke or the pointer leaving. */
@@ -132,19 +135,32 @@ export function SearchBar() {
           sort,
           ...folderScope(folder, scope === "current" ? smartFolder : null),
         };
-        const publish = (matches: ReturnType<typeof combineSearchMatches>) => {
+        const publish = (matches: ReturnType<typeof combineSearchMatches>, incomplete = false) => {
           if (cancelled) return;
           useThreadStore
             .getState()
-            .setSearch(searchQuery, new Set(matches.keys()), matches);
+            .setSearch(searchQuery, new Set(matches.keys()), matches, incomplete);
         };
-        const rows = await searchMessages(searchQuery, account, 500, searchScope);
+        // A search for words can find most of the mailbox: the best hits show
+        // at once and the rest follow. Anything else is quick and comes whole.
+        const freeText = parsedQuery.freeText.trim();
+        let rows = await searchMessages(searchQuery, account, freeText ? FIRST_HITS : NO_LIMIT, searchScope);
+        if (cancelled) return;
+        if (freeText && rows.length === FIRST_HITS) {
+          // The same search running again keeps what it had until it is done
+          if (!useThreadStore.getState().searchThreadIds?.size) {
+            publish(combineSearchMatches(rows, [], [], sort), true);
+          }
+          const first = new Set(rows.map((row) => row.message_id));
+          const all = await searchMessages(searchQuery, account, NO_LIMIT, { ...searchScope, withoutExcerpt: true });
+          if (cancelled) return;
+          rows = [...rows, ...all.filter((row) => !first.has(row.message_id))];
+        }
         const keywordMatches = combineSearchMatches(rows, [], [], sort);
         // Hybrid results ride on top of the keyword matches. Semantic search
         // is additive and best-effort: any failure leaves the keyword results
         // untouched, so it never breaks the search itself. The popup toggle
         // turns the semantic layer off for this search.
-        const freeText = parsedQuery.freeText.trim();
         if (!cancelled && freeText && semanticEnabled && isSemanticSearchReady()) {
           // The first query after a pause loads the model, which takes
           // seconds; the keyword results do not wait for that.

@@ -15,7 +15,10 @@ vi.mock("@/services/db/connection", () => ({
 
 import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
 import {
+  getLabelsForThreadPage,
+  getThreadsByIds,
   getThreadsForAccounts,
+  NO_LIMIT,
   getThreadsForCategoryAcrossAccounts,
 } from "./threads";
 
@@ -63,6 +66,20 @@ function addMessage(account: string, thread: string, id: string, from: string, a
 }
 
 describe("real SQLite unified inbox projection", () => {
+  it("lists and looks up more conversations than SQLite takes parameters", async () => {
+    const total = 33_000;
+    db.exec("CREATE INDEX message_thread ON messages(account_id, thread_id); CREATE INDEX label_thread ON thread_labels(account_id, thread_id); BEGIN");
+    for (let i = 0; i < total; i++) {
+      addThread("a", `t${i}`, i);
+      addMessage("a", `t${i}`, `m${i}`, "peer@external.test", i, null);
+    }
+    db.exec("COMMIT");
+    const rows = await getThreadsForAccounts(["a"], "INBOX", NO_LIMIT, 0, ["own@company.test"]);
+    expect(rows).toHaveLength(total);
+    expect(await getThreadsByIds(["a"], rows.map((r) => r.id))).toHaveLength(total);
+    expect((await getLabelsForThreadPage(rows)).size).toBe(total);
+  }, 30_000);
+
   it("uses mailbox and verified alias as own addresses; reply does not change peer preview or inbox position", async () => {
     db.prepare("INSERT INTO accounts VALUES (?, ?)").run("a", "own@company.test");
     db.prepare(`INSERT INTO send_as_aliases (id, account_id, email, is_primary, is_default, treat_as_alias, verification_status, created_at)

@@ -37,6 +37,7 @@ vi.mock("@/services/db/threads", () => ({
   getThreadsForCategoryAcrossAccounts: vi.fn(),
   getThreadsByIds: vi.fn(),
   getLabelsForThreadPage: async () => new Map(),
+  NO_LIMIT: -1,
 }));
 vi.mock("../email/ThreadCard", () => ({
   ThreadCard: ({ thread }: { thread: { id: string; fromName?: string | null; snippet?: string | null } }) => (
@@ -49,8 +50,16 @@ const dbRows = (ids: string[], isRead = 0) =>
   ids.map((id) => ({ id, account_id: "a", is_read: isRead, message_count: 1 })) as unknown as Rows;
 const shown = () => screen.queryAllByTestId("row").map((el) => el.textContent);
 
-// jsdom has no layout to scroll
-Element.prototype.scrollIntoView = vi.fn();
+// jsdom has no layout: give the list a height, and every row the same one
+const LIST_HEIGHT = 800;
+const ROW = 80;
+Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+  configurable: true,
+  get(this: HTMLElement) { return this.hasAttribute("data-index") ? ROW : 0; },
+});
+Object.defineProperty(Element.prototype, "clientHeight", { configurable: true, get: () => LIST_HEIGHT });
+Object.defineProperty(Element.prototype, "clientWidth", { configurable: true, get: () => 300 });
+Element.prototype.scrollTo = vi.fn();
 
 describe("EmailList", () => {
   beforeEach(() => {
@@ -154,15 +163,62 @@ describe("EmailList", () => {
     expect(shown()).toEqual(["trash-1"]);
   });
 
-  it("reloads as many rows as the user had scrolled to", async () => {
-    const ids = Array.from({ length: 80 }, (_, i) => `m${i}`);
-    render(<EmailList />);
-    await waitFor(() => expect(shown()).toHaveLength(3));
-    act(() => useThreadStore.getState().setThreads(ids.map((id) => ({ id })) as never));
-
-    act(() => { window.dispatchEvent(new Event("sndmail-message-sent")); });
-    await waitFor(() =>
-      expect(getThreadsForAccounts).toHaveBeenLastCalledWith(["a"], undefined, 80, 0, []),
+  describe("a folder longer than the screen", () => {
+    const ids = Array.from({ length: 5000 }, (_, i) => `m${i}`);
+    /** Answers like the database: the first rows, or all of them when asked to. */
+    const folder = (rows = ids) => vi.mocked(getThreadsForAccounts).mockImplementation(
+      async (_accounts, _label, limit = 50) => dbRows(limit < 0 ? rows : rows.slice(0, limit)),
     );
+
+    it("counts and selects all of it without scrolling, and draws only what is in view", async () => {
+      folder();
+      render(<EmailList />);
+      await waitFor(() => expect(screen.getByText("5,000 conversations")).toBeInTheDocument());
+      expect(shown().length).toBeLessThan(40);
+
+      act(() => useThreadStore.getState().toggleThreadSelection("m1"));
+      fireEvent.click(screen.getByText("Select all"));
+      expect(useThreadStore.getState().selectedThreadIds.size).toBe(5000);
+      expect(screen.getByText("5,000 selected")).toBeInTheDocument();
+    });
+
+    it("adds the rest to a selection made while it was still loading", async () => {
+      let finish: () => void = () => {};
+      vi.mocked(getThreadsForAccounts).mockImplementation((_accounts, _label, limit = 50) =>
+        limit < 0
+          ? new Promise((resolve) => { finish = () => resolve(dbRows(ids)); })
+          : Promise.resolve(dbRows(ids.slice(0, limit))));
+      render(<EmailList />);
+      await waitFor(() => expect(shown()).toContain("m0"));
+      expect(screen.getByText("Counting conversations…")).toBeInTheDocument();
+      act(() => useThreadStore.getState().selectAll());
+      expect(useThreadStore.getState().selectedThreadIds.size).toBe(200);
+
+      await act(async () => finish());
+      expect(useThreadStore.getState().selectedThreadIds.size).toBe(5000);
+
+      // Only that load joins: what arrives later was never selected
+      folder(["new", ...ids]);
+      act(() => { window.dispatchEvent(new Event("sndmail-message-sent")); });
+      await waitFor(() => expect(screen.getByText("5,001 conversations")).toBeInTheDocument());
+      expect(useThreadStore.getState().selectedThreadIds.has("new")).toBe(false);
+    });
+
+    it("runs one reload at a time, however many are asked for", async () => {
+      folder(["m1"]);
+      render(<EmailList />);
+      await waitFor(() => expect(shown()).toEqual(["m1"]));
+      vi.mocked(getThreadsForAccounts).mockClear();
+      let finish: () => void = () => {};
+      vi.mocked(getThreadsForAccounts).mockImplementation(() =>
+        new Promise((resolve) => { finish = () => resolve(dbRows(["m2"])); }));
+      act(() => { for (let i = 0; i < 5; i++) window.dispatchEvent(new Event("sndmail-message-sent")); });
+      expect(getThreadsForAccounts).toHaveBeenCalledTimes(1);
+      await act(async () => finish());
+      expect(getThreadsForAccounts).toHaveBeenCalledTimes(2);
+      await act(async () => finish());
+      expect(getThreadsForAccounts).toHaveBeenCalledTimes(2);
+      expect(shown()).toEqual(["m2"]);
+    });
   });
 });

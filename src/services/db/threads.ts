@@ -102,6 +102,9 @@ export async function getThreadsForCategory(
   );
 }
 
+/** As `limit`: every row. SQLite reads a negative limit as none. */
+export const NO_LIMIT = -1;
+
 /**
  * Build the placeholder list for an `IN (...)` clause, e.g. `$1, $2, $3`.
  * Returns the placeholders and the index the next parameter should use.
@@ -244,6 +247,9 @@ export async function getThreadsForAccounts(
  * Specific threads by id across accounts, newest first. Search results live
  * anywhere in the mailbox, so they cannot be served by the label-scoped
  * queries above.
+ *
+ * The ids travel as one JSON parameter: SQLite takes only 32,766 of them, and
+ * a search can find more threads than that.
  */
 export async function getThreadsByIds(
   accountIds: string[],
@@ -253,16 +259,15 @@ export async function getThreadsByIds(
   if (accountIds.length === 0 || threadIds.length === 0) return [];
   const db = await getDb();
   const accounts = inClause(accountIds.length);
-  const ids = inClause(threadIds.length, accounts.nextIndex);
-  const peer = peerJoin(ownAddresses, ids.nextIndex);
+  const peer = peerJoin(ownAddresses, accounts.nextIndex + 1);
   return db.select<DbThread[]>(
     `SELECT t.*, m.from_name, m.from_address${peer.select} FROM threads t
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
        AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id AND ${notBinnedSql("m2")})
      ${peer.join}
-     WHERE t.account_id IN (${accounts.placeholders}) AND t.id IN (${ids.placeholders})
+     WHERE t.account_id IN (${accounts.placeholders}) AND t.id IN (SELECT value FROM json_each($${accounts.nextIndex}))
      ORDER BY t.last_message_at DESC`,
-    [...accountIds, ...threadIds, ...peer.params],
+    [...accountIds, JSON.stringify(threadIds), ...peer.params],
   );
 }
 
@@ -396,12 +401,13 @@ export async function getLabelsForThreadPage(threads: { id: string; account_id: 
   const accounts = [...new Set(threads.map((t) => t.account_id))];
   const ids = [...new Set(threads.map((t) => t.id))];
   const a = inClause(accounts.length);
-  const t = inClause(ids.length, a.nextIndex);
   const rows = await db.select<{ account_id: string; thread_id: string; label_id: string }[]>(
-    `SELECT account_id, thread_id, label_id FROM thread_labels WHERE account_id IN (${a.placeholders}) AND thread_id IN (${t.placeholders})`, [...accounts, ...ids]);
+    `SELECT account_id, thread_id, label_id FROM thread_labels WHERE account_id IN (${a.placeholders}) AND thread_id IN (SELECT value FROM json_each($${a.nextIndex}))`, [...accounts, JSON.stringify(ids)]);
   for (const row of rows) {
     const key = JSON.stringify([row.account_id, row.thread_id]);
-    result.set(key, [...(result.get(key) ?? []), row.label_id]);
+    const labels = result.get(key);
+    if (labels) labels.push(row.label_id);
+    else result.set(key, [row.label_id]);
   }
   return result;
 }

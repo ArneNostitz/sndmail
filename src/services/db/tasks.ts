@@ -66,15 +66,12 @@ export async function getTaskThreadIds(
   if (accountIds.length === 0 || threadIds.length === 0) return new Set();
   const db = await getDb();
   const accountPlaceholders = accountIds.map((_, i) => `$${i + 1}`).join(",");
-  const threadPlaceholders = threadIds
-    .map((_, i) => `$${accountIds.length + i + 1}`)
-    .join(",");
   const rows = await db.select<{ thread_id: string }[]>(
     `SELECT DISTINCT thread_id FROM tasks
      WHERE is_completed = 0 AND thread_id IS NOT NULL
        AND thread_account_id IN (${accountPlaceholders})
-       AND thread_id IN (${threadPlaceholders})`,
-    [...accountIds, ...threadIds],
+       AND thread_id IN (SELECT value FROM json_each($${accountIds.length + 1}))`,
+    [...accountIds, JSON.stringify(threadIds)],
   );
   return new Set(rows.map((r) => r.thread_id));
 }

@@ -22,6 +22,8 @@ export interface SearchScope {
   savedQuery?: ParsedSearchQuery;
   /** Only consider these messages, e.g. to re-check hits from the semantic index. */
   messageIds?: string[];
+  /** Leave out the excerpt around the match, which reads every body found. */
+  withoutExcerpt?: boolean;
 }
 
 // A thread the user merged into another has no row of its own in any list, so
@@ -87,16 +89,9 @@ export function buildSearchQuery(
     );
   }
   if (scope.messageIds) {
-    whereClauses.push(
-      `m.id IN (${
-        scope.messageIds
-          .map((id) => {
-            params.push(id);
-            return `$${paramIdx++}`;
-          })
-          .join(",") || "NULL"
-      })`,
-    );
+    // One JSON parameter: SQLite takes only 32,766 of them
+    whereClauses.push(`m.id IN (SELECT value FROM json_each($${paramIdx++}))`);
+    params.push(JSON.stringify(scope.messageIds));
   }
   if (scope.labelIds?.length === 1 && scope.labelIds[0] === "TRASH") {
     whereClauses.push(inTrashSql("m"));
@@ -215,10 +210,10 @@ export function buildSearchQuery(
   const orderBy = `ORDER BY ${scope.sort === "relevance" && needsFts ? "rank ASC, " : ""}${chronologicalOrder}, m.account_id ASC, ${VISIBLE_THREAD} ASC, m.date DESC, m.id ASC`;
 
   // Return a small body-centered excerpt for the result row. Keeping this in
-  // SQL avoids loading as many as 500 complete message bodies into React.
+  // SQL avoids loading complete message bodies into React.
   const excerptTerm = (parsed.freeText.match(/"[^"]+"|\S+/g) ?? [])[0]?.replace(/^"|"$/g, "");
   let matchExcerptSelect = "NULL as match_excerpt";
-  if (excerptTerm) {
+  if (excerptTerm && !scope.withoutExcerpt) {
     params.push(excerptTerm);
     const placeholder = `$${paramIdx++}`;
     const bodyPosition = `instr(lower(COALESCE(m.body_text,'')), lower(${placeholder}))`;

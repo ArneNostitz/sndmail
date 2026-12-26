@@ -61,16 +61,22 @@ interface ThreadState {
   /** Folder the search covers; "current" is the one on screen. */
   searchScope: string;
   searchMatches: Map<string, SearchMatch>;
+  /** Part of the hits is shown while the rest is still being found. */
+  searchIncomplete: boolean;
   /**
-   * Ids of the rows the list is actually showing, in display order.
+   * Ids of the rows in the list, in display order, scrolled into view or not.
    *
-   * `threads` is the loaded page of the current label, which is NOT what the
+   * `threads` is the mail of the current label, which is NOT what the
    * user sees: search results come from elsewhere, and read filters, bundles
    * and held threads all remove rows. Every selection works off this list, so
-   * "select all" can never reach a thread that is not on screen.
+   * "select all" can never reach a thread that is not in the list.
    */
   visibleThreadIds: string[];
-  setVisibleThreadIds: (ids: string[]) => void;
+  /** The rest of a large folder or search is still being loaded. */
+  listIncomplete: boolean;
+  /** A "select all" made before every row was there: the rest joins it. */
+  pendingSelect: "all" | "fromHere" | null;
+  setVisibleThreadIds: (ids: string[], incomplete?: boolean) => void;
   setThreads: (threads: Thread[]) => void;
   selectThread: (id: string | null) => void;
   toggleThreadSelection: (id: string) => void;
@@ -114,12 +120,13 @@ interface ThreadState {
     query: string,
     threadIds: Set<string> | null,
     matches?: Map<string, SearchMatch>,
+    incomplete?: boolean,
   ) => void;
   clearSearch: () => void;
   setSearchScope: (scope: string) => void;
   /**
    * When a search is cleared with a thread selected, this id tells the list
-   * to load the page that contains it so the row stays in context.
+   * to scroll to it so the row stays in context.
    */
   focusThreadIdOnSearchClear: string | null;
   setFocusThreadIdOnSearchClear: (id: string | null) => void;
@@ -156,7 +163,10 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
   searchThreadIds: null,
   searchScope: "current",
   searchMatches: new Map(),
+  searchIncomplete: false,
   visibleThreadIds: [],
+  listIncomplete: false,
+  pendingSelect: null,
   selectionAnchorId: null,
   selectionHeadId: null,
   removingThreadIds: new Set<string>(),
@@ -174,7 +184,8 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       removingThreadIds: new Set<string>(),
       rowNotes: new Map([...state.rowNotes].filter(([id]) => !state.removingThreadIds.has(id))),
     })),
-  setVisibleThreadIds: (ids) =>
+  setVisibleThreadIds: (ids, incomplete = false) => {
+    const { pendingSelect } = get();
     set((state) => {
       // A selection must never outlive the rows it was made on, or a later
       // bulk action would hit threads the user cannot see
@@ -182,10 +193,13 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       const selectedThreadIds = new Set(
         [...state.selectedThreadIds].filter((id) => visible.has(id)),
       );
-      return { visibleThreadIds: ids, selectedThreadIds };
-    }),
+      return { visibleThreadIds: ids, selectedThreadIds, listIncomplete: incomplete };
+    });
+    if (pendingSelect === "all") get().selectAll();
+    else if (pendingSelect === "fromHere") get().selectAllFromHere();
+  },
   selectThread: (selectedThreadId) =>
-    set({ selectedThreadId, selectedThreadIds: new Set(), selectionAnchorId: null, selectionHeadId: null }),
+    set({ selectedThreadId, selectedThreadIds: new Set(), pendingSelect: null, selectionAnchorId: null, selectionHeadId: null }),
   toggleThreadSelection: (id) =>
     set((state) => {
       const next = new Set(state.selectedThreadIds);
@@ -196,10 +210,10 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       // With nothing ticked yet, the open mail itself gets ticked
       if (next.has(id) && state.selectedThreadIds.size > 0) {
         next.delete(id);
-        return { selectedThreadIds: next, selectionAnchorId: null, selectionHeadId: null };
+        return { selectedThreadIds: next, pendingSelect: null, selectionAnchorId: null, selectionHeadId: null };
       }
       next.add(id);
-      return { selectedThreadIds: next, selectionAnchorId: id, selectionHeadId: id };
+      return { selectedThreadIds: next, pendingSelect: null, selectionAnchorId: id, selectionHeadId: id };
     }),
   selectThreadRange: (id) => {
     const state = get();
@@ -217,7 +231,7 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       for (const row of rowsBetween(state, anchor, state.selectionHeadId)) next.delete(row);
     }
     for (const row of target) next.add(row);
-    set({ selectedThreadIds: next, selectionAnchorId: anchor, selectionHeadId: id });
+    set({ selectedThreadIds: next, pendingSelect: null, selectionAnchorId: anchor, selectionHeadId: id });
   },
   extendSelection: (step) => {
     const state = get();
@@ -235,23 +249,24 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
     else get().selectThreadRange(target);
   },
   clearMultiSelect: () =>
-    set({ selectedThreadIds: new Set(), selectionAnchorId: null, selectionHeadId: null }),
+    set({ selectedThreadIds: new Set(), pendingSelect: null, selectionAnchorId: null, selectionHeadId: null }),
   selectAll: () => {
-    // Only what is on screen — in a search that is the hits, not the label
-    // page sitting behind them
-    const { visibleThreadIds, removingThreadIds } = get();
+    // The whole list — in a search that is the hits, not the label behind them
+    const { visibleThreadIds, removingThreadIds, listIncomplete } = get();
     set({
+      pendingSelect: listIncomplete ? "all" : null,
       selectedThreadIds: new Set(visibleThreadIds.filter((id) => !removingThreadIds.has(id))),
       selectionAnchorId: null,
       selectionHeadId: null,
     });
   },
   selectAllFromHere: () => {
-    const { visibleThreadIds, selectedThreadId, removingThreadIds } = get();
+    const { visibleThreadIds, selectedThreadId, removingThreadIds, listIncomplete } = get();
     const idx = selectedThreadId ? visibleThreadIds.indexOf(selectedThreadId) : -1;
     const startIdx = idx === -1 ? 0 : idx;
     const ids = visibleThreadIds.slice(startIdx).filter((id) => !removingThreadIds.has(id));
     set((s) => ({
+      pendingSelect: listIncomplete ? "fromHere" : null,
       selectedThreadIds: new Set([...s.selectedThreadIds, ...ids]),
       selectionAnchorId: null,
       selectionHeadId: null,
@@ -359,10 +374,10 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
         selectedThreadIds: next,
       };
     }),
-  setSearch: (query, threadIds, searchMatches = new Map()) =>
-    set({ searchQuery: query, searchThreadIds: threadIds, searchMatches }),
+  setSearch: (query, threadIds, searchMatches = new Map(), searchIncomplete = false) =>
+    set({ searchQuery: query, searchThreadIds: threadIds, searchMatches, searchIncomplete }),
   clearSearch: () =>
-    set({ searchQuery: "", searchThreadIds: null, searchMatches: new Map() }),
+    set({ searchQuery: "", searchThreadIds: null, searchMatches: new Map(), searchIncomplete: false }),
   setSearchScope: (searchScope) => set({ searchScope }),
   setFocusThreadIdOnSearchClear: (id) => set({ focusThreadIdOnSearchClear: id }),
 }));

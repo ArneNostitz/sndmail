@@ -679,12 +679,12 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Filters & rules",
         summary: "Auto-sort incoming email by sender, subject, or content.",
         description:
-          "Create rules in Settings > Mail Rules to match sender, subject, or content and apply labels, archive, trash, star, or mark as read. Criteria use case-insensitive AND matching, and actions from matching rules combine. The background helper downloads mail while sndmail is closed; filters and other heavier processing run after you open the app.",
+          "Create rules in Settings > Mail Rules to match sender, subject, or content and add the email to Tasks, mark it as important, label, star, pin, snooze, archive or trash it, mark it as read, choose its category, or always notify you. Criteria use case-insensitive AND matching, and actions from matching rules combine. The background helper downloads mail while sndmail is closed; filters and other heavier processing run after you open the app.",
         tips: [
           { text: "For one sender: right-click their email and choose Make Rule... The address is filled in, so you only pick what happens to their new emails." },
           { text: "Create filters in Settings > Mail Rules." },
           { text: "Criteria: match by From, Subject, or Content (AND logic)." },
-          { text: "Actions: apply label, archive, trash, star, mark as read. Trash takes only the matching email, not its conversation." },
+          { text: "Add to Tasks makes one open task per conversation, linked to the email. Mark as important stars it, so it shows under Important in the inbox. Trash takes only the matching email, not its conversation." },
           { text: "Multiple matching filters merge their actions." },
           { text: "Messages synced while sndmail is closed are filtered when you open the app." },
         ],

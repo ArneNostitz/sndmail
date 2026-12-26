@@ -3,6 +3,8 @@ import { TextField } from "@/components/ui/TextField";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { getLabelsForAccount, type DbLabel } from "@/services/db/labels";
 import { insertFilter, updateFilter, type FilterActions, type FilterCriteria } from "@/services/db/filters";
+import { ALL_CATEGORIES } from "@/services/db/threadCategories";
+import { getSnoozePresets } from "@/services/snooze/presets";
 import { reportError } from "@/stores/toastStore";
 
 interface FilterFormProps {
@@ -15,6 +17,44 @@ interface FilterFormProps {
   actions?: FilterActions;
   onSaved: () => void;
   onCancel: () => void;
+}
+
+const TOGGLES: {
+  key: "addTask" | "important" | "star" | "pin" | "markRead" | "archive" | "trash" | "notify";
+  label: string;
+  hint?: string;
+}[] = [
+  { key: "addTask", label: "Add to Tasks", hint: "Makes a task with the email's subject, linked to the email. One open task per conversation" },
+  { key: "important", label: "Mark as important", hint: "Shows it under Important in the inbox by starring it, and marks it as important in Gmail" },
+  { key: "star", label: "Star" },
+  { key: "pin", label: "Pin to top" },
+  { key: "markRead", label: "Mark as read" },
+  { key: "archive", label: "Archive" },
+  { key: "trash", label: "Trash" },
+  { key: "notify", label: "Notify me", hint: "Always notify for a message this rule matches, whatever the notification filters say" },
+];
+
+function Choice<T extends string>({ label, value, options, onChange }: {
+  label: string;
+  value: T | undefined;
+  options: { value: T; label: string }[];
+  onChange: (value: T | undefined) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2">
+      <span className="text-xs text-text-secondary w-20">{label}</span>
+      <select
+        value={value ?? ""}
+        onChange={(e) => onChange(options.find((option) => option.value === e.target.value)?.value)}
+        className="flex-1 bg-bg-tertiary text-text-primary text-xs px-2 py-1 rounded border border-border-primary"
+      >
+        <option value="">None</option>
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>{option.label}</option>
+        ))}
+      </select>
+    </label>
+  );
 }
 
 /** Only what is filled in, trimmed. */
@@ -140,44 +180,40 @@ export function FilterForm({
         <div className="text-xs font-medium text-text-secondary mb-1.5">Actions</div>
         <div className="space-y-1.5">
           {labels.length > 0 && (
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-text-secondary w-20">Apply label</span>
-              <select
-                value={actions.applyLabel ?? ""}
-                onChange={(e) => setActions({ ...actions, applyLabel: e.target.value })}
-                className="flex-1 bg-bg-tertiary text-text-primary text-xs px-2 py-1 rounded border border-border-primary"
-              >
-                <option value="">None</option>
-                {labels.map((l) => (
-                  <option key={l.id} value={l.id}>{l.name}</option>
-                ))}
-              </select>
-            </div>
+            <Choice
+              label="Apply label"
+              value={actions.applyLabel}
+              options={labels.map((label) => ({ value: label.id, label: label.name }))}
+              onChange={(applyLabel) => setActions({ ...actions, applyLabel })}
+            />
           )}
-          <div className="flex flex-wrap gap-3">
-            <label className="flex items-center gap-1.5 text-xs text-text-secondary">
-              <input type="checkbox" checked={actions.archive ?? false} onChange={(e) => setActions({ ...actions, archive: e.target.checked })} className="rounded" />
-              Archive
-            </label>
-            <label className="flex items-center gap-1.5 text-xs text-text-secondary">
-              <input type="checkbox" checked={actions.star ?? false} onChange={(e) => setActions({ ...actions, star: e.target.checked })} className="rounded" />
-              Star
-            </label>
-            <label className="flex items-center gap-1.5 text-xs text-text-secondary">
-              <input type="checkbox" checked={actions.markRead ?? false} onChange={(e) => setActions({ ...actions, markRead: e.target.checked })} className="rounded" />
-              Mark as read
-            </label>
-            <label className="flex items-center gap-1.5 text-xs text-text-secondary">
-              <input type="checkbox" checked={actions.trash ?? false} onChange={(e) => setActions({ ...actions, trash: e.target.checked })} className="rounded" />
-              Trash
-            </label>
-            <Tooltip content="Always notify for a message this rule matches, whatever the notification filters say"><label
-              className="flex items-center gap-1.5 text-xs text-text-secondary"
-
-            >
-              <input type="checkbox" checked={actions.notify ?? false} onChange={(e) => setActions({ ...actions, notify: e.target.checked })} className="rounded" />
-              Notify me
-            </label></Tooltip>
+          <Choice
+            label="Category"
+            value={actions.category}
+            options={ALL_CATEGORIES.map((category) => ({ value: category, label: category }))}
+            onChange={(category) => setActions({ ...actions, category })}
+          />
+          <Choice
+            label="Snooze until"
+            value={actions.snooze}
+            options={getSnoozePresets().map(({ id, label }) => ({ value: id, label }))}
+            onChange={(snooze) => setActions({ ...actions, snooze })}
+          />
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-1">
+            {TOGGLES.map(({ key, label, hint }) => {
+              const toggle = (
+                <label key={key} className="flex items-center gap-1.5 text-xs text-text-secondary">
+                  <input
+                    type="checkbox"
+                    checked={actions[key] ?? false}
+                    onChange={(e) => setActions({ ...actions, [key]: e.target.checked })}
+                    className="rounded"
+                  />
+                  {label}
+                </label>
+              );
+              return hint ? <Tooltip key={key} content={hint}>{toggle}</Tooltip> : toggle;
+            })}
           </div>
         </div>
       </div>

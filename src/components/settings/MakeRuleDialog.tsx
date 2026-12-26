@@ -38,7 +38,7 @@ export function MakeRuleDialog() {
   };
 
   return (
-    <Modal isOpen={open} onClose={close} title="Make rule" width="w-96" aside>
+    <Modal isOpen={open} onClose={close} title="Make rule" width="w-96" panelClassName="max-h-[calc(100vh-1rem)] overflow-y-auto" aside>
       {target && (
         // Focusable, so a click between the fields keeps the keyboard in here
         <div

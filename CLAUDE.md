@@ -73,7 +73,7 @@ Tauri v2 desktop app: Rust backend + React 19 frontend communicating via Tauri I
    - `google/` — `calendar.ts` handles Google Calendar API (list calendars, fetch events, create events, token refresh).
    - `composer/` — `draftAutoSave.ts` auto-saves drafts every 3 seconds (debounced). Watches composer state changes via Zustand subscribe.
    - `search/` — `searchParser.ts` parses Gmail-style operators (`from:`, `to:`, `subject:`, `has:attachment`, `is:unread/read/starred`, `before:`, `after:`, `label:`). `searchQueryBuilder.ts` builds SQL queries from parsed operators.
-   - `filters/` — `filterEngine.ts` auto-applies filters to incoming messages during sync. Criteria use AND logic (case-insensitive substring matching). Actions: applyLabel, archive, trash, star, markRead.
+   - `filters/` — `filterEngine.ts` auto-applies filters to incoming messages during sync. Criteria use AND logic (case-insensitive substring matching). Actions: applyLabel, archive, trash, star, markRead, notify, addTask, important (star + Gmail's IMPORTANT), pin, category, snooze. The app carries them out; the helper evaluates only `notify` (`worker/mail/rules.rs`), so keep its matching in step with `messageMatchesFilter`.
    - `categorization/` — `ruleEngine.ts` applies rule-based categorization (pattern matching on sender/subject) before falling back to AI.
    - `snooze/` — Background interval checkers for snooze unsnooze and scheduled sends.
    - `followup/` — `followupManager.ts` checks for follow-up reminders (threads with no reply after user-set delay).

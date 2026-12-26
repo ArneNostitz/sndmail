@@ -5,9 +5,18 @@ import { createMockParsedMessage } from "@/test/mocks";
 import { getEnabledFiltersForAccount } from "../db/filters";
 import { getAccount } from "../db/accounts";
 import * as actions from "../emailActions";
+import { pinThread } from "../db/threads";
+import { setThreadCategory } from "../db/threadCategories";
+import { getTasksForThread, insertTask } from "../db/tasks";
+import { snoozeThread } from "../snooze/snoozeManager";
+import { TASKS_CHANGED_EVENT } from "../tasks/taskSource";
 
 vi.mock("../db/filters", () => ({ getEnabledFiltersForAccount: vi.fn() }));
 vi.mock("../db/accounts", () => ({ getAccount: vi.fn() }));
+vi.mock("../db/threads", () => ({ pinThread: vi.fn(async () => {}) }));
+vi.mock("../db/threadCategories", () => ({ setThreadCategory: vi.fn(async () => {}) }));
+vi.mock("../db/tasks", () => ({ getTasksForThread: vi.fn(async () => []), insertTask: vi.fn(async () => "id") }));
+vi.mock("../snooze/snoozeManager", () => ({ snoozeThread: vi.fn(async () => ({ success: true })) }));
 vi.mock("../emailActions", () => {
   const ok = () => vi.fn(() => Promise.resolve({ success: true }));
   return {
@@ -61,6 +70,68 @@ describe("applyFiltersToMessages", () => {
 
     expect(actions.trashThread).toHaveBeenCalledWith("acc-1", "thread-1", ["msg-1"]);
     expect(actions.addThreadLabel).not.toHaveBeenCalled();
+  });
+
+  it("makes one linked task for a conversation", async () => {
+    const changed = vi.fn();
+    window.addEventListener(TASKS_CHANGED_EVENT, changed);
+    vi.mocked(getEnabledFiltersForAccount).mockResolvedValue([
+      { criteria_json: "{}", actions_json: '{"addTask":true}' },
+      { criteria_json: "{}", actions_json: '{"addTask":true}' },
+    ] as never);
+    await applyFiltersToMessages("acc-1", [
+      createMockParsedMessage({ subject: "Sign the lease" }),
+      createMockParsedMessage({ id: "msg-2", subject: "Re: Sign the lease" }),
+    ]);
+    window.removeEventListener(TASKS_CHANGED_EVENT, changed);
+
+    expect(insertTask).toHaveBeenCalledTimes(1);
+    expect(insertTask).toHaveBeenCalledWith({
+      id: "rule:acc-1:msg-1", accountId: "acc-1", title: "Sign the lease", threadId: "thread-1", threadAccountId: "acc-1",
+    });
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["an open task", { id: "x", is_completed: 0, kind: "task" }, 0],
+    ["this email's task, already done", { id: "rule:acc-1:msg-1", is_completed: 1, kind: "task" }, 0],
+    ["an older task, already done", { id: "x", is_completed: 1, kind: "task" }, 1],
+    ["only a reminder", { id: "x", is_completed: 0, kind: "reminder" }, 1],
+  ])("with %s on the conversation", async (_name, task, added) => {
+    vi.mocked(getTasksForThread).mockResolvedValueOnce([task] as never);
+    await run("gmail_api", { addTask: true });
+    expect(insertTask).toHaveBeenCalledTimes(added);
+  });
+
+  it("stars important mail, and tells Gmail it is important", async () => {
+    await run("gmail_api", { important: true });
+    expect(actions.starThread).toHaveBeenCalledWith("acc-1", "thread-1", [], true);
+    expect(actions.addThreadLabel).toHaveBeenCalledWith("acc-1", "thread-1", "IMPORTANT");
+
+    vi.clearAllMocks();
+    await run("imap", { important: true });
+    expect(actions.starThread).toHaveBeenCalledWith("acc-1", "thread-1", ["msg-1"], true);
+    expect(actions.moveImapThread).not.toHaveBeenCalled();
+  });
+
+  it("pins and sets the category", async () => {
+    await run("imap", { pin: true, category: "Updates" });
+    expect(pinThread).toHaveBeenCalledWith("acc-1", "thread-1");
+    expect(setThreadCategory).toHaveBeenCalledWith("acc-1", "thread-1", "Updates", true);
+  });
+
+  it.each(["gmail_api", "imap"])("snoozes instead of archiving on %s", async (provider) => {
+    await run(provider, { snooze: "tomorrow", archive: true });
+    expect(snoozeThread).toHaveBeenCalledWith("acc-1", "thread-1", expect.any(Number));
+    expect(vi.mocked(snoozeThread).mock.calls[0]![2]).toBeGreaterThan(Date.now() / 1000);
+    expect(actions.removeThreadLabel).not.toHaveBeenCalled();
+    expect(actions.archiveThread).not.toHaveBeenCalled();
+  });
+
+  it.each(["gmail_api", "imap"])("does not snooze binned mail on %s", async (provider) => {
+    await run(provider, { snooze: "tomorrow", trash: true });
+    expect(actions.trashThread).toHaveBeenCalled();
+    expect(snoozeThread).not.toHaveBeenCalled();
   });
 });
 

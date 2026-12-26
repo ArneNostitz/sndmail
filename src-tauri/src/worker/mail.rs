@@ -23,6 +23,7 @@ mod code;
 mod otp;
 mod sent;
 mod push;
+mod rules;
 mod trash;
 use crate::imap::{
     client as imap,

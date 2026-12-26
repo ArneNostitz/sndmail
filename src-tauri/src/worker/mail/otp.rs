@@ -71,9 +71,14 @@ pub(super) async fn maybe_notify_mail(
     let accounts: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'notify_accounts'")
         .fetch_optional(&mut *db).await.map_err(|e| format!("mail notification setting: {e}"))?;
     if accounts.as_deref().is_some_and(|v| !v.split(',').any(|item| item.trim() == account)) { return Ok(()); }
+    // Unreadable rules must not hold up the mail itself
+    let asked = super::rules::ask_to_notify(db, account, message).await.unwrap_or_else(|error| {
+        log::warn!("{error}");
+        false
+    });
     let smart: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'smart_notifications'")
         .fetch_optional(&mut *db).await.map_err(|e| format!("mail notification setting: {e}"))?;
-    if smart.as_deref() != Some("false") {
+    if smart.as_deref() != Some("false") && !asked {
         let vip: bool = if let Some(from) = from_address {
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM notification_vips WHERE account_id = ? AND lower(email_address) = lower(?)")
                 .bind(account).bind(from).fetch_one(&mut *db).await.unwrap_or(0) > 0

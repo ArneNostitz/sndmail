@@ -114,7 +114,7 @@ beforeEach(() => {
 describe("deleting everything from a sender", () => {
   it("takes exactly that sender's mail and leaves mail to them, replies and lookalikes", async () => {
     label = "all";
-    await deleteAllFromSender(HELLO, ["a"]);
+    await deleteAllFromSender([HELLO], ["a"]);
 
     expect(confirmDialog.mock.calls[0]![0]).toContain("all 2 emails");
     expect(moved()).toEqual(["old", "theirs"]);
@@ -122,24 +122,36 @@ describe("deleting everything from a sender", () => {
     expect(await shown("lookalike")).toEqual(["say", "named"]);
   });
 
+  it("takes several senders at once and says how much is from each", async () => {
+    const SAM = "sam@other.test";
+    thread("two", ["INBOX"], [["again", SAM]]);
+    await deleteAllFromSender([SAM, HELLO], ["a"]);
+    const question = confirmDialog.mock.calls[0]![0] as string;
+    expect(question).toContain("all 3 emails from 2 senders in Inbox");
+    expect(question).toContain(`\n\n2 from ${SAM}\n1 from ${HELLO}`);
+    expect(moved()).toEqual(["again", "colleague", "theirs"]);
+    expect(await shown("talk")).toEqual(["mine"]);
+    expect(await shown("lookalike")).toEqual(["say", "named"]);
+  });
+
   it("takes only what is in the folder on screen", async () => {
     thread("binned", ["TRASH"], [["gone", HELLO]]);
-    await deleteAllFromSender(HELLO, ["a"]);
+    await deleteAllFromSender([HELLO], ["a"]);
     expect(confirmDialog.mock.calls[0]![0]).toContain("in Inbox to Trash");
     expect(moved()).toEqual(["theirs"]);
 
     label = "all";
-    await deleteAllFromSender(HELLO, ["a"]);
+    await deleteAllFromSender([HELLO], ["a"]);
     expect(moved()).toEqual(["old", "theirs"]);
 
-    await deleteAllFromSender(HELLO, ["a"]);
+    await deleteAllFromSender([HELLO], ["a"]);
     expect(confirmDialog).toHaveBeenCalledTimes(2);
   });
 
   it("deletes for good what the sender has in Trash, and nothing else", async () => {
     thread("binned", ["TRASH"], [["gone", HELLO], ["reply", ME]]);
     label = "trash";
-    await deleteAllFromSender(HELLO, ["a"]);
+    await deleteAllFromSender([HELLO], ["a"]);
     expect(confirmDialog.mock.calls[0]![0]).toContain("Permanently delete the 1 email");
     expect(provider.permanentDelete.mock.calls).toEqual([["binned", ["gone"]]]);
     expect(provider.trash).not.toHaveBeenCalled();
@@ -156,7 +168,7 @@ describe("deleting everything from a sender", () => {
 
     it("shows the emptied list, then goes back to the folder", async () => {
       search(["talk"]);
-      await deleteAllFromSender(HELLO, ["a"]);
+      await deleteAllFromSender([HELLO], ["a"]);
       vi.advanceTimersByTime(200);
       search([]);
       vi.advanceTimersByTime(EMPTIED_SEARCH_MS - 1);
@@ -168,14 +180,14 @@ describe("deleting everything from a sender", () => {
 
     it("stays while hits remain, and leaves a newer search alone", async () => {
       search(["talk"]);
-      await deleteAllFromSender(HELLO, ["a"]);
+      await deleteAllFromSender([HELLO], ["a"]);
       vi.advanceTimersByTime(200);
       search(["talk"]); // the search ran again and still finds something
       vi.advanceTimersByTime(10_000);
       expect(query()).toBe(`from:${HELLO}`);
 
       thread("more", ["INBOX"], [["again", HELLO]]);
-      await deleteAllFromSender(HELLO, ["a"]);
+      await deleteAllFromSender([HELLO], ["a"]);
       search([]);
       useThreadStore.setState({ searchQuery: "from:sam", searchThreadIds: new Set() });
       vi.advanceTimersByTime(10_000);
@@ -193,29 +205,29 @@ describe("deleting everything from a sender", () => {
     });
 
     it("takes what arrived in the inbox, never the user's own replies", async () => {
-      await deleteAllFromSender(HELLO, ["a"]);
+      await deleteAllFromSender([HELLO], ["a"]);
       expect(moved()).toEqual(["theirs"]);
       expect(await shown("stephan")).toEqual(["his", "reply"]);
     });
 
     it("takes only the user's replies in Sent", async () => {
       label = "sent";
-      await deleteAllFromSender(HELLO, ["a"]);
+      await deleteAllFromSender([HELLO], ["a"]);
       expect(moved()).toEqual(["reply"]);
-      await deleteAllFromSender("stephan@other.test", ["a"]);
+      await deleteAllFromSender(["stephan@other.test"], ["a"]);
       expect(moved()).toEqual(["reply"]);
     });
   });
 
   it("deletes nothing when the question is declined", async () => {
     confirmDialog.mockResolvedValue(false);
-    await deleteAllFromSender(HELLO, ["a"]);
+    await deleteAllFromSender([HELLO], ["a"]);
     expect(provider.trash).not.toHaveBeenCalled();
   });
 
   it("keeps the user's own emails everywhere but in Sent", async () => {
     label = "all";
-    await deleteAllFromSender(ME, ["a"]);
+    await deleteAllFromSender([ME], ["a"]);
     expect(moved()).toEqual([]);
   });
 
@@ -224,7 +236,7 @@ describe("deleting everything from a sender", () => {
     db.exec("INSERT INTO thread_labels (account_id, thread_id, label_id) VALUES ('a', 'talk', 'SENT')");
     db.exec("UPDATE messages SET sent_by_me = 1 WHERE id = 'mine'");
     label = "sent";
-    await deleteAllFromSender(ME, ["a"]);
+    await deleteAllFromSender([ME], ["a"]);
     expect(confirmDialog.mock.calls[0]![0]).toContain("one of your own addresses");
     expect(moved()).toEqual(["mine"]);
   });
@@ -250,28 +262,29 @@ describe("deleting a person", () => {
     return ask;
   };
 
-  it("takes their emails from every folder and keeps the user's replies", async () => {
+  it("takes their emails in the folder on screen and keeps the user's replies", async () => {
     const ask = askPerson("withReplies");
     await deletePeople([SAM]);
     expect(ask).not.toHaveBeenCalled();
-    expect(confirmDialog.mock.calls[0]![0]).toContain(`all 4 emails from ${SAM}`);
-    expect(moved()).toEqual(["colleague", "first", "last", "older"]);
+    expect(confirmDialog.mock.calls[0]![0]).toContain(`all 3 emails from ${SAM} in Inbox`);
+    expect(moved()).toEqual(["colleague", "first", "last"]);
+    expect(await shown("filed")).toEqual(["older"]);
     expect(await shown("sam")).toEqual(["answer", "other"]);
   });
 
   it("asks about the replies with ⌥, every time, and never takes a draft", async () => {
     const ask = askPerson(null);
     await deletePeople([SAM], { offerReplies: true });
-    expect(ask).toHaveBeenCalledWith({ person: SAM, theirs: 4, replies: 1 });
+    expect(ask).toHaveBeenCalledWith({ person: SAM, folder: "Inbox", theirs: 3, replies: 1 });
     expect(moved()).toEqual([]);
 
     askPerson("theirs");
     await deletePeople([SAM], { offerReplies: true });
-    expect(moved()).toEqual(["colleague", "first", "last", "older"]);
+    expect(moved()).toEqual(["colleague", "first", "last"]);
 
     askPerson("withReplies");
     await deletePeople([SAM], { offerReplies: true });
-    expect(moved()).toEqual(["answer", "colleague", "first", "last", "older"]);
+    expect(moved()).toEqual(["answer", "colleague", "first", "last"]);
     expect(confirmDialog).not.toHaveBeenCalled();
     expect(await shown("sam")).toEqual(["other"]);
   });
@@ -282,10 +295,32 @@ describe("deleting a person", () => {
     db.prepare("UPDATE messages SET sent_by_me = 1, to_addresses = ? WHERE id = 'toSam'").run(SAM);
     db.exec("UPDATE messages SET sent_by_me = 0 WHERE id IN ('theirs', 'old')");
     db.exec("UPDATE messages SET sent_by_me = 1 WHERE id = 'mine'");
+    label = "all";
     const ask = askPerson("withReplies");
     await deletePeople([HELLO], { offerReplies: true });
-    expect(ask).toHaveBeenCalledWith({ person: HELLO, theirs: 2, replies: 1 });
+    expect(ask).toHaveBeenCalledWith({ person: HELLO, folder: "All mail", theirs: 2, replies: 1 });
     expect(moved()).toEqual(["mine", "old", "theirs"]);
+  });
+
+  it("takes nothing from a folder that has none of their mail, or that the view leaves out", async () => {
+    for (label of ["sent", "trash", "spam", "starred"]) await deletePeople([SAM]);
+    expect(confirmDialog).not.toHaveBeenCalled();
+    expect(moved()).toEqual([]);
+  });
+
+  it("stays in one mailbox under a user label, whose id names another label elsewhere", async () => {
+    db.exec("INSERT INTO accounts (id, email) VALUES ('b', 'b@example.test')");
+    db.exec("INSERT INTO labels (id, account_id, name, type) VALUES ('Label_1', 'a', 'Work', 'user'), ('Label_1', 'b', 'Home', 'user')");
+    db.exec("INSERT INTO threads (id, account_id, message_count) VALUES ('home', 'b', 1)");
+    db.exec("INSERT INTO thread_labels (account_id, thread_id, label_id) VALUES ('a', 'filed', 'Label_1'), ('b', 'home', 'Label_1')");
+    db.prepare("INSERT INTO messages (id, account_id, thread_id, from_address, date) VALUES ('private', 'b', 'home', ?, 1)").run(SAM);
+    useAccountStore.setState({ unifiedInbox: true, accounts: ["a", "b"].map((id) =>
+      ({ id, email: id === "a" ? ME : "b@example.test", isActive: true, provider: "gmail_api" })) as never });
+    label = "Label_1";
+    await deletePeople([SAM]);
+    await deleteAllFromSender([SAM], ["a", "b"]);
+    expect(moved()).toEqual(["older"]);
+    useAccountStore.setState({ unifiedInbox: false });
   });
 
   it("does nothing when only replies are left or the question is declined", async () => {

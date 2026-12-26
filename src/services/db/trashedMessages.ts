@@ -1,4 +1,5 @@
 import { sentByMeSql } from "@/services/accounts/sentByMe";
+import { completeAddresses } from "@/services/search/searchParser";
 import { getDb } from "./connection";
 
 /*
@@ -166,16 +167,19 @@ export async function deleteMessagesFromDb(
   );
 }
 
-const FULL_ADDRESS = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
-
 /**
  * SQL matching mail by its sender. A complete address means exactly that
  * address: matched loosely, `hello@x.com` also caught `sayhello@x.com` and
  * anyone whose display name mentions it. Anything shorter stays a search for
- * part of the name or address.
+ * part of the name or address. Several complete addresses can be listed with
+ * commas between them.
  */
 export function senderMatchSql(alias: string, from: string, placeholder: string): string {
-  return FULL_ADDRESS.test(from.trim())
+  const addresses = completeAddresses(from);
+  if (addresses.length > 1) {
+    return `instr(',' || LOWER(REPLACE(${placeholder}, ' ', '')) || ',', ',' || LOWER(TRIM(COALESCE(${alias}.from_address, ''))) || ',') > 0`;
+  }
+  return addresses.length === 1
     ? `LOWER(TRIM(COALESCE(${alias}.from_address, ''))) = LOWER(TRIM(${placeholder}))`
     : `(${alias}.from_address LIKE '%' || ${placeholder} || '%' OR ${alias}.from_name LIKE '%' || ${placeholder} || '%')`;
 }

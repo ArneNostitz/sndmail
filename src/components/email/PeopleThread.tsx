@@ -6,6 +6,10 @@ import { getAllowlistedSenders } from "@/services/db/imageAllowlist";
 import { cacheThreadForOpening } from "@/services/threads/openThread";
 import { recoverMissingBodies } from "@/services/threads/recoverMissingBodies";
 import { deletePeople } from "@/services/deleteMail";
+import { folderName } from "@/services/search/folderScope";
+import { useActiveLabel } from "@/hooks/useRouteNavigation";
+import { useLabelStore } from "@/stores/labelStore";
+import { useSmartFolderStore } from "@/stores/smartFolderStore";
 import { useAltKey } from "@/hooks/useAltKey";
 import { useOwnAddresses } from "@/hooks/useOwnAddresses";
 import { mailAccounts, useAccountStore } from "@/stores/accountStore";
@@ -354,6 +358,10 @@ function FoldButton({ icon: Icon, label, onClick }: {
 /** Whose mail this is, as chips that can be dropped, widened to the host, or added to. */
 function PeopleHeader({ scope }: { scope: string[] }) {
   const withReplies = useAltKey();
+  const activeLabel = useActiveLabel();
+  const labels = useLabelStore((s) => s.labels);
+  const smartFolders = useSmartFolderStore((s) => s.folders);
+  const folder = folderName(activeLabel, labels, smartFolders.find((f) => `smart-folder:${f.id}` === activeLabel));
   const [draft, setDraft] = useState("");
   const [invalid, setInvalid] = useState(false);
 
@@ -418,8 +426,8 @@ function PeopleHeader({ scope }: { scope: string[] }) {
         </div>
       </div>
       <Tooltip content={withReplies
-        ? "Delete all their emails, and choose whether your replies go too"
-        : "Delete all their emails. Your replies stay. ⌥-click to delete them too"}>
+        ? `Delete all their emails in ${folder}, and choose whether your replies go too`
+        : `Delete all their emails in ${folder}. Your replies stay. ⌥-click to delete them too`}>
         <button
           onClick={(e) => void deletePeople(scope, { offerReplies: e.altKey })}
           aria-label={withReplies ? "Delete all emails with replies" : "Delete all emails from them"}

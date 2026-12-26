@@ -37,7 +37,7 @@ function useDialogKeys(cancel: () => void) {
 const emails = (n: number) => `${n} email${n === 1 ? "" : "s"}`;
 const replies = (n: number) => `${n} email${n === 1 ? "" : "s"} you sent them`;
 
-function PersonQuestion({ question: { person, theirs, replies: mine } }: { question: DeletePersonQuestion }) {
+function PersonQuestion({ question: { person, folder, theirs, replies: mine } }: { question: DeletePersonQuestion }) {
   const answer = useDeleteScopeStore((s) => s.answerPerson);
   const cancel = useCallback(() => answer(null), [answer]);
   useDialogKeys(cancel);
@@ -45,9 +45,9 @@ function PersonQuestion({ question: { person, theirs, replies: mine } }: { quest
   return (
     <Modal isOpen onClose={cancel} title="Delete your replies too?" width="w-full max-w-md mx-4" zIndex="z-[200]">
       <div className="px-4 py-3 space-y-3 text-sm text-text-secondary">
-        <p>There are {emails(theirs)} from {person} and {replies(mine)}, in all folders and mailboxes.</p>
+        <p>The conversations in {folder} hold {emails(theirs)} from {person} and {replies(mine)}.</p>
         <p className="text-xs text-text-tertiary">
-          Deleted emails go to Trash. Emails from other people in the same conversations stay.
+          Only emails in these conversations go to Trash. Your replies would also leave Sent. Other folders and emails from other people stay.
         </p>
       </div>
       <div className="px-4 py-3 border-t border-border-primary flex justify-end gap-2">

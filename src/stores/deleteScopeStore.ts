@@ -21,6 +21,8 @@ export interface DeleteScopeAnswer {
 /** Deleting a person with ⌥: their emails alone, or the user's replies as well. */
 export interface DeletePersonQuestion {
   person: string;
+  /** The folder on screen; nothing outside it is deleted */
+  folder: string;
   theirs: number;
   replies: number;
 }

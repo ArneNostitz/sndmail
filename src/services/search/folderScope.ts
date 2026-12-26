@@ -31,6 +31,14 @@ export function folderScope(
   };
 }
 
+/**
+ * The mailboxes whose mail a folder lists. User labels and smart folders belong
+ * to the sidebar's mailbox: elsewhere the same label id names another label.
+ */
+export function folderAccounts(folder: string, listed: string[], activeAccountId: string | null): string[] {
+  return FOLDER_LABEL_IDS[folder] === undefined && activeAccountId ? [activeAccountId] : listed;
+}
+
 /** The name a person knows the folder by. */
 export function folderName(
   folder: string,

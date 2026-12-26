@@ -17,7 +17,7 @@ import { getTaskThreadIds, getReminderThreadIds } from "@/services/db/tasks";
 import { getBundleRules, getHeldThreadIds, getBundleSummaries, type DbBundleRule } from "@/services/db/bundleRules";
 import { getGmailClient } from "@/services/gmail/tokenManager";
 import { archiveThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
-import { parseSearchQuery } from "@/services/search/searchParser";
+import { parseSearchQuery, searchedSenders, senderQuery } from "@/services/search/searchParser";
 import { useAltKey } from "@/hooks/useAltKey";
 import { deleteAllFromSender, deleteConversations } from "@/services/deleteMail";
 import { useLabelStore } from "@/stores/labelStore";
@@ -485,21 +485,30 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     });
   }, [filteredThreads, searchThreadIds, activeLabel, activeCategory, categoryMap, bundledCategorySet, heldThreadIds]);
 
-  // The sender the selected row names, which in a sender search is not always
-  // the one the conversation goes by
-  const senderAddress = (visibleThreads.find((t) => t.id === selectedThreadId) ?? selectedThread)?.fromAddress;
+  // Whose mail the sender button is about: everyone in the ticked rows, else
+  // everyone in the sender search on screen, else the open row. A row in a
+  // sender search does not always go by the sender of the conversation.
+  const senders = useMemo(() => {
+    const rows = selectedThreadIds.size > 0
+      ? visibleThreads.filter((t) => selectedThreadIds.has(t.id))
+      : [visibleThreads.find((t) => t.id === selectedThreadId) ?? selectedThread];
+    const searched = selectedThreadIds.size === 0 && searchThreadIds !== null ? searchedSenders(searchQuery) : [];
+    if (searched.length > 0) return searched;
+    return [...new Set(rows.map((t) => t?.fromAddress?.trim().toLowerCase()).filter((a): a is string => !!a))];
+  }, [visibleThreads, selectedThreadIds, selectedThreadId, selectedThread, searchThreadIds, searchQuery]);
+  const senderNames = senders.length > 1 ? `${senders.length} senders` : senders[0];
+  const showsSenders = senders.length > 0 && searchQuery === senderQuery(senders);
 
   const altHeld = useAltKey();
-  const deletesSender = altHeld && !!senderAddress;
+  const deletesSender = altHeld && senders.length > 0;
 
   const handleShowAllFromSender = useCallback(async (e: React.MouseEvent) => {
-    const sender = senderAddress;
-    if (!sender) return;
+    if (senders.length === 0) return;
     if (e.altKey) {
-      await deleteAllFromSender(sender, accountIds);
+      await deleteAllFromSender(senders, accountIds);
       return;
     }
-    const query = `from:${sender}`;
+    const query = senderQuery(senders);
     const { searchQuery, setSearch, setSearchScope, clearSearch } = useThreadStore.getState();
     // Clicking again reverses the search and returns to the mailbox view
     if (searchQuery === query) {
@@ -509,7 +518,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     // Always the folder on screen, whatever an earlier search was set to
     setSearchScope("current");
     setSearch(query, new Set());
-  }, [senderAddress, accountIds]);
+  }, [senders, accountIds]);
 
   // Selection is made against what is on screen, so the store has to know
   // which rows those are — search hits and filtered views included
@@ -896,21 +905,21 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
           </span>
         </div>
         <div className="flex items-center gap-1.5">
-          <Tooltip content={!senderAddress
+          <Tooltip content={senders.length === 0
                 ? "Select a thread to search by its sender"
                 : deletesSender
-                  ? `Delete all emails from ${senderAddress} in this folder${activeLabel === "trash" ? " for good" : ""}`
-                : `${searchQuery === `from:${senderAddress}`
+                  ? `Delete all emails from ${senderNames} in this folder${activeLabel === "trash" ? " for good" : ""}`
+                : `${showsSenders
                     ? "Clear this search and go back to the mailbox"
-                    : `Show all messages from ${senderAddress} in this folder`}. ⌥-click ${activeLabel === "trash" ? "deletes them for good" : "moves them all to Trash"}.`}><button
+                    : `Show all messages from ${senderNames} in this folder`}. ⌥-click ${activeLabel === "trash" ? "deletes them for good" : "moves them all to Trash"}.`}><button
             onClick={handleShowAllFromSender}
-            aria-label={deletesSender ? "Delete all messages from this sender" : "Show all messages from this sender"}
-            disabled={!senderAddress}
+            aria-label={deletesSender ? `Delete all messages from ${senders.length > 1 ? "these senders" : "this sender"}` : `Show all messages from ${senders.length > 1 ? "these senders" : "this sender"}`}
+            disabled={senders.length === 0}
 
             className={`rounded-lg p-1.5 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
               deletesSender
                 ? "bg-danger/10 text-danger hover:bg-danger/20"
-                : senderAddress && searchQuery === `from:${senderAddress}`
+                : showsSenders
                 ? "bg-bg-tertiary text-text-primary hover:bg-bg-hover"
                 : "text-text-tertiary hover:bg-bg-hover hover:text-text-primary"
             }`}

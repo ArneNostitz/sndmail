@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { EmailList } from "./EmailList";
 import { useThreadStore } from "@/stores/threadStore";
 import { useUIStore } from "@/stores/uiStore";
@@ -24,6 +24,8 @@ vi.mock("@/stores/accountStore", () => ({
 }));
 vi.mock("@/services/accounts/ownAddresses", () => ({ collectOwnAddresses: async () => [] }));
 vi.mock("@/services/emailActions", () => ({}));
+const deleteAllFromSender = vi.hoisted(() => vi.fn());
+vi.mock("@/services/deleteMail", () => ({ deleteAllFromSender, deleteConversations: vi.fn() }));
 vi.mock("@/services/gmail/tokenManager", () => ({ getGmailClient: vi.fn() }));
 vi.mock("@/services/db/connection", () => ({ getDb: vi.fn() }));
 vi.mock("@/services/db/tasks", () => ({
@@ -81,6 +83,29 @@ describe("EmailList", () => {
     // Another query must not start out with these rows
     act(() => useThreadStore.getState().setSearch("other", new Set(["h1"])));
     expect(shown()).toEqual([]);
+  });
+
+  it("shows and deletes mail from every sender in the selection", async () => {
+    const from: Record<string, string> = { m1: "Zoe@x.test", m2: "ann@x.test", m3: "zoe@x.test" };
+    vi.mocked(getThreadsForAccounts).mockResolvedValue(
+      dbRows(["m1", "m2", "m3"]).map((row) => ({ ...row, from_address: from[row.id]! })),
+    );
+    render(<EmailList />);
+    await waitFor(() => expect(shown()).toEqual(["m1", "m2", "m3"]));
+    expect(screen.getByLabelText("Show all messages from this sender")).toBeDisabled();
+    act(() => useThreadStore.getState().selectAll());
+
+    fireEvent.click(screen.getByLabelText("Show all messages from these senders"), { altKey: true });
+    expect(deleteAllFromSender).toHaveBeenLastCalledWith(["zoe@x.test", "ann@x.test"], ["a"]);
+
+    fireEvent.click(screen.getByLabelText("Show all messages from these senders"));
+    expect(useThreadStore.getState().searchQuery).toBe("from:ann@x.test,zoe@x.test");
+    // The results start with nothing ticked; the button still means all of them
+    act(() => useThreadStore.getState().clearMultiSelect());
+    fireEvent.click(screen.getByLabelText("Show all messages from these senders"), { altKey: true });
+    expect(deleteAllFromSender).toHaveBeenLastCalledWith(["ann@x.test", "zoe@x.test"], ["a"]);
+    fireEvent.click(screen.getByLabelText("Show all messages from these senders"));
+    expect(useThreadStore.getState().searchThreadIds).toBeNull();
   });
 
   it("shows the email a sender search found, not the conversation's newest", async () => {

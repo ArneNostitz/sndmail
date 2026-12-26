@@ -18,6 +18,28 @@ export interface ParsedSearchQuery {
   label?: string;
 }
 
+const FULL_ADDRESS = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+/**
+ * The complete addresses in a `from:` value, which may list several separated
+ * by commas. Empty when any part is only a fragment: that is a looser search.
+ */
+export function completeAddresses(from: string | undefined): string[] {
+  const parts = (from ?? "").split(",").map((part) => part.trim().toLowerCase());
+  return parts.every((part) => FULL_ADDRESS.test(part)) ? [...new Set(parts)] : [];
+}
+
+/** The search for everything these addresses sent, the same for any order. */
+export function senderQuery(addresses: string[]): string {
+  return `from:${[...new Set(addresses.map((a) => a.trim().toLowerCase()))].sort().join(",")}`;
+}
+
+/** Whose mail a search lists, when it asks for complete addresses and nothing else. */
+export function searchedSenders(query: string): string[] {
+  const senders = completeAddresses(parseSearchQuery(query).from);
+  return senders.length > 0 && senderQuery(senders) === query.trim().toLowerCase() ? senders : [];
+}
+
 const OPERATOR_REGEX = /(?:^|\s)(from|to|subject|has|is|before|after|label):\s*(?:"([^"]+)"|(\S+))/gi;
 
 /**

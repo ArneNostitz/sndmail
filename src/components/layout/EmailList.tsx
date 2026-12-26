@@ -15,6 +15,7 @@ import { getTaskThreadIds, getReminderThreadIds } from "@/services/db/tasks";
 import { getBundleRules, getHeldThreadIds, getBundleSummaries, type DbBundleRule } from "@/services/db/bundleRules";
 import { getGmailClient } from "@/services/gmail/tokenManager";
 import { archiveThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
+import { parseSearchQuery } from "@/services/search/searchParser";
 import { deleteAllFromSender, deleteConversations } from "@/services/deleteMail";
 import { useLabelStore } from "@/stores/labelStore";
 import { useSmartFolderStore } from "@/stores/smartFolderStore";
@@ -135,25 +136,6 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     setUnsubStatus("idle");
     if (unsubResetRef.current) clearTimeout(unsubResetRef.current);
   }, [selectedThreadId]);
-
-  const handleShowAllFromSender = useCallback(async (e: React.MouseEvent) => {
-    const sender = selectedThread?.fromAddress;
-    if (!sender) return;
-    if (e.altKey) {
-      await deleteAllFromSender(sender, accountIds);
-      return;
-    }
-    const query = `from:${sender}`;
-    const { searchQuery, setSearch, setSearchScope, clearSearch } = useThreadStore.getState();
-    // Clicking again reverses the search and returns to the mailbox view
-    if (searchQuery === query) {
-      clearSearch();
-      return;
-    }
-    // Always the folder on screen, whatever an earlier search was set to
-    setSearchScope("current");
-    setSearch(query, new Set());
-  }, [selectedThread, accountIds]);
 
   const handleQuickUnsubscribe = useCallback(async () => {
     if (!selectedThread || unsubStatus === "loading" || unsubStatus === "done") return;
@@ -417,10 +399,26 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchThreadIds, accountScopeKey, ownAddressKey, mapDbThreads]);
 
+  // A sender search lists emails, so each row shows the one that was found.
+  // The conversation's own row can carry somebody else's name and text.
+  const showHits = searchThreadIds !== null && !!parseSearchQuery(searchQuery).from;
+  const showHit = useCallback((thread: Thread): Thread => {
+    const hit = showHits ? searchMatches.get(thread.id)?.hit : undefined;
+    if (!hit) return thread;
+    return {
+      ...thread,
+      fromName: hit.fromName,
+      fromAddress: hit.fromAddress,
+      snippet: hit.snippet,
+      lastMessageAt: hit.date,
+      lastFromMe: !!hit.fromAddress && ownAddressSet.has(hit.fromAddress.toLowerCase()),
+    };
+  }, [showHits, searchMatches, ownAddressSet]);
+
   const filteredThreads = useMemo(() => {
     // Never display results belonging to an older query while loading.
     let filtered = searchThreadIds !== null
-      ? searchResults?.ids === searchThreadIds ? searchResults.threads : []
+      ? searchResults?.ids === searchThreadIds ? searchResults.threads.map(showHit) : []
       : threads;
     // Apply read filter
     if (searchThreadIds === null && readFilter === "unread") filtered = filtered.filter((t) => !t.isRead);
@@ -432,7 +430,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     }
     // Category filtering is now server-side (Phase 4) — no client-side filter needed
     return filtered;
-  }, [threads, readFilter, searchThreadIds, searchResults, activeLabel, inboxFocus]);
+  }, [threads, readFilter, searchThreadIds, searchResults, activeLabel, inboxFocus, showHit]);
 
   // Pre-compute bundled category Set for O(1) lookups in filter
   const bundledCategorySet = useMemo(
@@ -452,6 +450,29 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
       return true;
     });
   }, [filteredThreads, searchThreadIds, activeLabel, activeCategory, categoryMap, bundledCategorySet, heldThreadIds]);
+
+  // The sender the selected row names, which in a sender search is not always
+  // the one the conversation goes by
+  const senderAddress = (visibleThreads.find((t) => t.id === selectedThreadId) ?? selectedThread)?.fromAddress;
+
+  const handleShowAllFromSender = useCallback(async (e: React.MouseEvent) => {
+    const sender = senderAddress;
+    if (!sender) return;
+    if (e.altKey) {
+      await deleteAllFromSender(sender, accountIds);
+      return;
+    }
+    const query = `from:${sender}`;
+    const { searchQuery, setSearch, setSearchScope, clearSearch } = useThreadStore.getState();
+    // Clicking again reverses the search and returns to the mailbox view
+    if (searchQuery === query) {
+      clearSearch();
+      return;
+    }
+    // Always the folder on screen, whatever an earlier search was set to
+    setSearchScope("current");
+    setSearch(query, new Set());
+  }, [senderAddress, accountIds]);
 
   // Selection is made against what is on screen, so the store has to know
   // which rows those are — search hits and filtered views included
@@ -806,17 +827,17 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
           </span>
         </div>
         <div className="flex items-center gap-1.5">
-          <Tooltip content={!selectedThread?.fromAddress
+          <Tooltip content={!senderAddress
                 ? "Select a thread to search by its sender"
-                : `${searchQuery === `from:${selectedThread.fromAddress}`
+                : `${searchQuery === `from:${senderAddress}`
                     ? "Clear this search and go back to the mailbox"
-                    : `Show all messages from ${selectedThread.fromAddress} in this folder`}. ⌥-click ${activeLabel === "trash" ? "deletes them for good" : "moves them all to Trash"}.`}><button
+                    : `Show all messages from ${senderAddress} in this folder`}. ⌥-click ${activeLabel === "trash" ? "deletes them for good" : "moves them all to Trash"}.`}><button
             onClick={handleShowAllFromSender}
             aria-label="Show all messages from this sender"
-            disabled={!selectedThread?.fromAddress}
+            disabled={!senderAddress}
 
             className={`rounded-lg p-1.5 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-              selectedThread?.fromAddress && searchQuery === `from:${selectedThread.fromAddress}`
+              senderAddress && searchQuery === `from:${senderAddress}`
                 ? "bg-bg-tertiary text-text-primary hover:bg-bg-hover"
                 : "text-text-tertiary hover:bg-bg-hover hover:text-text-primary"
             }`}

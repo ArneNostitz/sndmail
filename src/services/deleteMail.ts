@@ -272,7 +272,8 @@ export async function deleteAllFromSender(sender: string, accountIds: string[]):
       return;
     }
     const own = await collectOwnAddresses(useAccountStore.getState().accounts, accountIds);
-    const isOwn = own.some((address) => address.toLowerCase() === sender.trim().toLowerCase());
+    // The inbox holds only what was received, also from an own address
+    const isOwn = label !== "inbox" && own.some((address) => address.toLowerCase() === sender.trim().toLowerCase());
     if (!(await confirmDeleteFromSender(sender, messages.length, folder, permanent, isOwn))) return;
     await sweep([...groupByThread(messages).values()], permanent);
   } catch (err) {

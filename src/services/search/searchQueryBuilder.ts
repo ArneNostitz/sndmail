@@ -1,5 +1,5 @@
 import type { ParsedSearchQuery } from "./searchParser";
-import { inTrashSql, notBinnedSql, senderMatchSql } from "@/services/db/trashedMessages";
+import { inTrashSql, notBinnedSql, receivedSql, senderMatchSql } from "@/services/db/trashedMessages";
 
 interface BuiltQuery {
   sql: string;
@@ -12,6 +12,12 @@ export interface SearchScope {
   sort?: SearchSort;
   labelIds?: string[];
   excludeSpamTrash?: boolean;
+  /**
+   * With `from:`, only mail the user received, or only mail they sent. Folders
+   * are kept per conversation, so the inbox also holds the user's replies and
+   * Sent what they were replying to.
+   */
+  direction?: "received" | "sent";
   accountIds?: string[];
   savedQuery?: ParsedSearchQuery;
 }
@@ -117,6 +123,7 @@ export function buildSearchQuery(
     );
     params.push(parsed.from);
     paramIdx++;
+    if (scope.direction) whereClauses.push(`${scope.direction === "sent" ? "NOT " : ""}(${receivedSql("m")})`);
   }
 
   // to: operator
@@ -181,7 +188,8 @@ export function buildSearchQuery(
   const whereStr =
     whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
   fromClause += " LEFT JOIN threads search_thread ON search_thread.account_id = m.account_id AND search_thread.id = m.thread_id";
-  const threadDate = "COALESCE(search_thread.last_message_at, m.date)";
+  // A sender search lists that sender's emails, so it goes by their date
+  const threadDate = parsed.from ? "m.date" : "COALESCE(search_thread.last_message_at, m.date)";
   const chronologicalOrder = `${threadDate} ${scope.sort === "oldest" ? "ASC" : "DESC"}`;
   const orderBy = `ORDER BY ${scope.sort === "relevance" && needsFts ? "rank ASC, " : ""}${chronologicalOrder}, m.account_id ASC, m.thread_id ASC, m.date DESC, m.id ASC`;
 

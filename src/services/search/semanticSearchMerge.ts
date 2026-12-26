@@ -1,3 +1,4 @@
+import type { SearchResult } from "@/services/db/search";
 import type { SearchMatch } from "@/stores/threadStore";
 import type { SemanticHit } from "./semanticSearchRuntime";
 
@@ -50,6 +51,16 @@ export function semanticHitPassesScope(
     if (tags.has("spam") || tags.has("trash")) return false;
   }
   return true;
+}
+
+/** The part of a hit that a list row shows. */
+export function hitRow(row: SearchResult): NonNullable<SearchMatch["hit"]> {
+  return {
+    fromName: row.from_name,
+    fromAddress: row.from_address,
+    snippet: row.snippet,
+    date: row.date,
+  };
 }
 
 function hitExcerpt(hit: SemanticHit): string | null {

@@ -14,7 +14,7 @@ import {
   isSemanticSearchReady,
   semanticSearch,
 } from "@/services/search/semanticSearchRuntime";
-import { mergeSemanticHits } from "@/services/search/semanticSearchMerge";
+import { hitRow, mergeSemanticHits } from "@/services/search/semanticSearchMerge";
 
 import { Tooltip } from "@/components/ui/Tooltip";
 const searchPresets = [
@@ -120,6 +120,7 @@ export function SearchBar() {
             matches.set(hit.thread_id, {
               messageIds: new Set([hit.message_id]),
               excerpt: hit.match_excerpt?.replace(/\s+/g, " ").trim() || null,
+              hit: hitRow(hit),
             });
           }
         }

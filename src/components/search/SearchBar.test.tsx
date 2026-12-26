@@ -102,6 +102,7 @@ describe("SearchBar", () => {
     expect(useThreadStore.getState().searchMatches.get("t1")).toEqual({
       messageIds: new Set(["m1"]),
       excerpt: "The exact invoice line is here",
+      hit: expect.objectContaining({ fromAddress: expect.anything() }),
     });
   });
 
@@ -214,6 +215,7 @@ describe("SearchBar", () => {
     expect(matches.get("t1")).toEqual({
       messageIds: new Set(["m1"]),
       excerpt: "Keyword excerpt",
+      hit: expect.objectContaining({ fromAddress: expect.anything() }),
     });
     expect(matches.get("t2")).toEqual({
       messageIds: new Set(["m2"]),
@@ -286,6 +288,7 @@ describe("SearchBar", () => {
     expect(useThreadStore.getState().searchMatches.get("t1")).toEqual({
       messageIds: new Set(["m1"]),
       excerpt: "Keyword excerpt",
+      hit: expect.objectContaining({ fromAddress: expect.anything() }),
     });
   });
 });

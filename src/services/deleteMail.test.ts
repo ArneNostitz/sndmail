@@ -108,7 +108,7 @@ describe("deleting everything from a sender", () => {
     expect(confirmDialog.mock.calls[0]![0]).toContain("in Inbox to Trash");
     expect(moved()).toEqual(["theirs"]);
 
-    label = "sent";
+    label = "all";
     await deleteAllFromSender(HELLO, ["a"]);
     expect(moved()).toEqual(["old", "theirs"]);
 
@@ -163,6 +163,29 @@ describe("deleting everything from a sender", () => {
     });
   });
 
+  // One of the user's addresses writes to others and also sends them app mail
+  describe("an address the user both sends from and receives at", () => {
+    beforeEach(() => {
+      db.prepare("INSERT INTO send_as_aliases (id, account_id, email) VALUES ('s', 'a', ?)").run(HELLO);
+      thread("stephan", ["INBOX", "SENT"], [["his", "stephan@other.test"], ["reply", HELLO]]);
+      db.prepare("UPDATE messages SET to_addresses = 'stephan@other.test' WHERE id = 'reply'").run();
+    });
+
+    it("takes what arrived in the inbox, never the user's own replies", async () => {
+      await deleteAllFromSender(HELLO, ["a"]);
+      expect(moved()).toEqual(["theirs"]);
+      expect(await shown("stephan")).toEqual(["his", "reply"]);
+    });
+
+    it("takes only the user's replies in Sent", async () => {
+      label = "sent";
+      await deleteAllFromSender(HELLO, ["a"]);
+      expect(moved()).toEqual(["reply"]);
+      await deleteAllFromSender("stephan@other.test", ["a"]);
+      expect(moved()).toEqual(["reply"]);
+    });
+  });
+
   it("deletes nothing when the question is declined", async () => {
     confirmDialog.mockResolvedValue(false);
     await deleteAllFromSender(HELLO, ["a"]);
@@ -171,6 +194,7 @@ describe("deleting everything from a sender", () => {
 
   it("warns that an own address includes sent mail, and keeps drafts", async () => {
     thread("draft", ["DRAFT"], [["unsent", ME]]);
+    label = "all";
     await deleteAllFromSender(ME, ["a"]);
     expect(confirmDialog.mock.calls[0]![0]).toContain("one of your own addresses");
     expect(moved()).toEqual(["mine"]);

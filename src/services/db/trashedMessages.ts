@@ -21,6 +21,17 @@ export const inTrashSql = (alias: string) => `(${isBinned(alias)} OR EXISTS (
     AND binned_thread.thread_id = ${alias}.thread_id
     AND binned_thread.label_id = 'TRASH'))`;
 
+/**
+ * A message the user received. One of their own addresses can also write to
+ * them, so mail from it counts as sent only when none of them is a recipient.
+ */
+export const receivedSql = (alias: string) => `NOT (
+  LOWER(COALESCE(${alias}.from_address, '')) IN (
+    SELECT LOWER(email) FROM accounts UNION SELECT LOWER(email) FROM send_as_aliases)
+  AND NOT EXISTS (
+    SELECT 1 FROM (SELECT email FROM accounts UNION SELECT email FROM send_as_aliases) own
+    WHERE instr(LOWER(COALESCE(${alias}.to_addresses, '') || ' ' || COALESCE(${alias}.cc_addresses, '')), LOWER(own.email)) > 0))`;
+
 /** Ids of a conversation's messages, split by whether they are in Trash. */
 export async function getMessageIdsByTrash(
   accountId: string,

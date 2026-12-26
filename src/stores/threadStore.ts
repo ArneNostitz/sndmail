@@ -33,6 +33,13 @@ export interface Thread {
 export interface SearchMatch {
   messageIds: Set<string>;
   excerpt: string | null;
+  /** The email that put the conversation in this place of the results. */
+  hit?: {
+    fromName: string | null;
+    fromAddress: string | null;
+    snippet: string | null;
+    date: number;
+  };
 }
 
 interface ThreadState {

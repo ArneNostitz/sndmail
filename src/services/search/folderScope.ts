@@ -22,10 +22,11 @@ const FOLDER_LABEL_IDS: Record<string, string[]> = {
 export function folderScope(
   folder: string,
   smartFolder?: { query: string } | null,
-): Required<Pick<SearchScope, "labelIds" | "excludeSpamTrash">> & Pick<SearchScope, "savedQuery"> {
+): Required<Pick<SearchScope, "labelIds" | "excludeSpamTrash">> & Pick<SearchScope, "savedQuery" | "direction"> {
   return {
     labelIds: FOLDER_LABEL_IDS[folder] ?? (folder.startsWith("smart-folder:") ? [] : [folder]),
     excludeSpamTrash: folder !== "everywhere" && folder !== "spam" && folder !== "trash",
+    ...(folder === "inbox" ? { direction: "received" } : folder === "sent" ? { direction: "sent" } : {}),
     ...(smartFolder ? { savedQuery: parseSearchQuery(resolveQueryTokens(smartFolder.query)) } : {}),
   };
 }

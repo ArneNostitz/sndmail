@@ -80,10 +80,10 @@ describe("ContextMenu", () => {
     render(<ContextMenu items={[{ id: "reply", label: "Reply", shortcutId: "action.reply" }]}
       position={{ x: 20, y: 20 }} onClose={onClose} />);
     expect(screen.getByText("r")).toBeInTheDocument();
-    act(() => useShortcutStore.setState({ keyMap: { "action.reply": "Ctrl+Shift+R" } }));
+    act(() => useShortcutStore.setState({ keyMap: { "action.reply": ["Ctrl+Shift+R", "r"] } }));
     expect(screen.getByText("Ctrl+Shift+R")).toBeInTheDocument();
     expect(screen.queryByText("r")).not.toBeInTheDocument();
-    act(() => useShortcutStore.setState({ keyMap: { "action.reply": "" } }));
+    act(() => useShortcutStore.setState({ keyMap: { "action.reply": [] } }));
     expect(screen.queryByText("Ctrl+Shift+R")).not.toBeInTheDocument();
   });
 

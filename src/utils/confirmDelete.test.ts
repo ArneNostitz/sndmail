@@ -26,7 +26,7 @@ describe("confirmDelete", () => {
   it("always asks before a permanent delete", async () => {
     await expect(confirmDelete(1, true)).resolves.toBe(true);
     expect(confirmDialog).toHaveBeenCalledOnce();
-    expect(String(confirmDialog.mock.calls[0]?.[0])).toContain("cannot be undone");
+    expect(String(confirmDialog.mock.calls[0]?.[0])).toContain("undo it for a few seconds");
   });
 
   it("passes a refusal through", async () => {

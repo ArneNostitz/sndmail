@@ -4,11 +4,12 @@ import { Sidebar } from "./components/layout/Sidebar";
 import { AddAccount } from "./components/accounts/AddAccount";
 import { Composer } from "./components/composer/Composer";
 import { UndoSendToast } from "./components/composer/UndoSendToast";
+import { UndoActionToast } from "@/components/email/UndoActionToast";
 import { CommandPalette } from "./components/search/CommandPalette";
 import { ShortcutsHelp } from "./components/search/ShortcutsHelp";
 import { AskInbox } from "./components/search/AskInbox";
 import { useUIStore } from "./stores/uiStore";
-import { useAccountStore } from "./stores/accountStore";
+import { mailAccounts, useAccountStore } from "./stores/accountStore";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { runMigrations } from "./services/db/migrations";
 import { seedBuiltInGoogleCredentials } from "./services/gmail/builtInCredentials";
@@ -55,16 +56,16 @@ import {
   startPreCacheManager,
   stopPreCacheManager,
 } from "./services/attachments/preCacheManager";
-import {
-  startUpdateChecker,
-  stopUpdateChecker,
-} from "./services/updateManager";
+import { startBodyTextBackfill } from "./services/search/bodyTextBackfill";
 import { fetchSendAsAliases } from "./services/gmail/sendAs";
 import { refreshAfterAccountAdded } from "./services/accounts/accountLifecycle";
 import { startSemanticSearchStatusObserver } from "./services/search/semanticSearchRuntime";
 
 /** How often a long initial sync pushes what it has stored so far to the UI. */
 const INCREMENTAL_REFRESH_MS = 1_500;
+/** Least time between two catch-ups when the window regains focus. Short, so
+ * that a label changed in Gmail's own window is there on switching back. */
+const FOCUS_CATCH_UP_MS = 10_000;
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { getGmailClient } from "./services/gmail/tokenManager";
 import { invoke } from "@tauri-apps/api/core";
@@ -74,11 +75,12 @@ import { useShortcutStore } from "./stores/shortcutStore";
 import { getIncompleteTaskCount } from "./services/db/tasks";
 import { useTaskStore } from "./stores/taskStore";
 import { ContextMenuPortal } from "./components/ui/ContextMenuPortal";
+import { LabelDialog } from "./components/labels/LabelDialog";
 import { MoveToFolderDialog } from "./components/email/MoveToFolderDialog";
 import { OfflineBanner } from "./components/ui/OfflineBanner";
+import { DeleteScopeDialog } from "./components/email/DeleteScopeDialog";
 import { ToastHost } from "./components/ui/ToastHost";
 import { reportError } from "./stores/toastStore";
-import { UpdateToast } from "./components/ui/UpdateToast";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { formatSyncError } from "./utils/networkErrors";
 import { getThemeById, COLOR_THEMES } from "./constants/themes";
@@ -139,6 +141,7 @@ export default function App() {
   const [moveToFolderState, setMoveToFolderState] = useState<{ open: boolean; threadIds: string[] }>({ open: false, threadIds: [] });
   const deepLinkCleanupRef = useRef<(() => void) | undefined>(undefined);
   const workerChangeCleanupRef = useRef<(() => void) | undefined>(undefined);
+  const bodyTextCleanupRef = useRef<(() => void) | null>(null);
 
   // Sync bridge: router state → Zustand stores (temporary)
   useRouterSyncBridge();
@@ -251,6 +254,24 @@ export default function App() {
       window.removeEventListener("sndmail-open-signin-link", handleSignInLink);
       window.removeEventListener("sndmail-move-to-folder", handleMoveToFolder);
     };
+  }, []);
+
+  // Push covers the inbox. Coming back to the window also picks up what the
+  // server never announces: mail filed past the inbox, changes in other folders.
+  useEffect(() => {
+    let last = Date.now();
+    const catchUp = () => {
+      if (Date.now() - last < FOCUS_CATCH_UP_MS) return;
+      last = Date.now();
+      if (backgroundWorkerOwnsSync()) {
+        void wakeBackgroundWorker().catch(() => {});
+        return;
+      }
+      const ids = mailAccounts(useAccountStore.getState().accounts).filter((a) => a.isActive).map((a) => a.id);
+      if (ids.length > 0) void triggerSync(ids);
+    };
+    window.addEventListener("focus", catchUp);
+    return () => window.removeEventListener("focus", catchUp);
   }, []);
 
   // Listen for tray "Check for Mail" button
@@ -484,6 +505,7 @@ export default function App() {
         startBundleChecker();
         startQueueProcessor();
         startPreCacheManager();
+        bodyTextCleanupRef.current = startBodyTextBackfill();
 
         // Initialize notifications. Not awaited: on a bundled macOS build the
         // first run shows the system permission prompt, and the rest of
@@ -505,9 +527,6 @@ export default function App() {
           const count = await getIncompleteTaskCount(activeAcct);
           useTaskStore.getState().setIncompleteCount(count);
         }
-
-        // Start auto-update checker
-        startUpdateChecker();
       } catch (err) {
         console.error("Failed to initialize:", err);
       }
@@ -531,7 +550,7 @@ export default function App() {
       stopBundleChecker();
       stopQueueProcessor();
       stopPreCacheManager();
-      stopUpdateChecker();
+      bodyTextCleanupRef.current?.();
       unregisterComposeShortcut();
       deepLinkCleanupRef.current?.();
       workerChangeCleanupRef.current?.();
@@ -695,6 +714,7 @@ export default function App() {
     <div className="app-workspace relative flex h-full w-full flex-col overflow-hidden text-text-primary">
       <OfflineBanner />
       <ToastHost />
+      <DeleteScopeDialog />
       <DndProvider>
         <WorkspaceToolbar onAddAccount={() => setShowAddAccount(true)} />
         <div className="canvas-shell flex flex-1 min-w-0 overflow-hidden">
@@ -718,7 +738,7 @@ export default function App() {
         <Composer />
       </ErrorBoundary>
       <UndoSendToast />
-      <UpdateToast />
+      <UndoActionToast />
       <ErrorBoundary name="CommandPalette">
         <CommandPalette
           isOpen={showCommandPalette}
@@ -736,6 +756,7 @@ export default function App() {
         />
       </ErrorBoundary>
       <ContextMenuPortal />
+      <LabelDialog />
       <MoveToFolderDialog
         isOpen={moveToFolderState.open}
         threadIds={moveToFolderState.threadIds}

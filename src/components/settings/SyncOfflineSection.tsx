@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Section } from "./SettingsSection";
 
-/** What the offline queue is holding, and a way to retry or drop it. */
+/** What the offline queue is holding, if anything, and a way to retry or drop it. */
 export function SyncOfflineSection() {
   const [pendingCount, setPendingCount] = useState(0);
   const [failedCount, setFailedCount] = useState(0);
@@ -39,8 +39,10 @@ export function SyncOfflineSection() {
     }
   };
 
+  if (pendingCount === 0 && failedCount === 0) return null;
+
   return (
-    <Section title="Sync & Offline">
+    <Section title="Waiting to sync">
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <div>

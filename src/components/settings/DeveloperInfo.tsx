@@ -4,10 +4,9 @@ import { Button } from "@/components/ui/Button";
 import { FIX_NUMBER, BUILD_INFO, formatBuildLabel, buildWebUrl } from "@/constants/build";
 import { formatDateTime } from "@/utils/date";
 import { useTimeFormat } from "@/hooks/useTimeFormat";
-import { UPDATE_SOURCE_CONFIGURED } from "@/services/updateManager";
 import { Section } from "./SettingsSection";
 
-/** Versions, update source and the WebView inspector. */
+/** Versions and the WebView inspector. */
 export function DeveloperInfo() {
   useTimeFormat();
   const [appVersion, setAppVersion] = useState("");
@@ -74,14 +73,6 @@ export function DeveloperInfo() {
         <InfoRow label="Tauri version" value={tauriVersion || "..."} />
         <InfoRow label="WebView version" value={webviewVersion || "..."} />
         <InfoRow label="Platform" value={platformLabel} />
-      </Section>
-
-      <Section title="Updates">
-        <p className="text-sm text-text-secondary">
-          {UPDATE_SOURCE_CONFIGURED
-            ? "sndmail checks for signed updates in the background."
-            : "Automatic updates are unavailable until a signed sndmail release source is configured."}
-        </p>
       </Section>
 
       <Section title="Developer Tools">

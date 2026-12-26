@@ -1,5 +1,6 @@
 import { router } from "./index";
 import { useUIStore } from "@/stores/uiStore";
+import { parsePeopleScope } from "@/utils/peopleScope";
 
 /** Known system labels that map to /mail/$label */
 const SYSTEM_LABELS = new Set([
@@ -105,6 +106,7 @@ export function navigateToThread(threadId: string): void {
   const search = { ...location.search } as Record<string, string>;
   delete search["account"];
   delete search["linkedThread"];
+  delete search["people"];
 
   // Already on a mail/$label route
   const mailMatch = pathname.match(/^\/mail\/([^/]+)/);
@@ -147,6 +149,36 @@ export function navigateToThread(threadId: string): void {
 }
 
 /**
+ * Show every email from these senders and hosts in the reading pane, or put
+ * the pane back when the list is empty.
+ *
+ * The list behind it stays where it is — label, selected thread and all — and
+ * the scope lives in the URL, so Back returns to the thread it came from.
+ */
+export function navigateToPeople(entries: string[]): void {
+  const { pathname, search: current } = router.state.location;
+  const onMail = /^\/(mail|label|smart-folder)\//.test(pathname);
+  const search = { ...(onMail ? current : {}) } as Record<string, string>;
+  const scope = parsePeopleScope(entries.join(","));
+  if (scope.length > 0) search["people"] = scope.join(",");
+  else delete search["people"];
+  // "." rather than the pathname: a label id in it may hold characters the
+  // router would read as a route pattern
+  if (onMail) router.navigate({ to: ".", search });
+  else router.navigate({ to: "/mail/$label", params: { label: "inbox" }, search });
+}
+
+/** Pop-out windows render one thread with no router, so there is nowhere to open it. */
+export function canOpenPeople(): boolean {
+  return !new URLSearchParams(window.location.search).has("thread");
+}
+
+/** Whether a people thread currently covers the reading pane. */
+export function isPeopleOpen(): boolean {
+  return !!(router.state.location.search as Record<string, unknown>)["people"];
+}
+
+/**
  * Open the settings dialog on an optional tab.
  *
  * Settings is an overlay rather than a route, so this leaves the current
@@ -169,6 +201,12 @@ export function navigateToHelp(topic = "getting-started"): void {
 export function navigateBack(): void {
   const { location } = router.state;
   const pathname = location.pathname;
+
+  // Leave the people thread first; what it covered is still open underneath
+  if (isPeopleOpen()) {
+    navigateToPeople([]);
+    return;
+  }
 
   // If on a thread sub-route, go to parent
   const mailThreadMatch = pathname.match(/^\/mail\/([^/]+)\/thread\//);

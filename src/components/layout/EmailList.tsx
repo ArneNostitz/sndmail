@@ -18,6 +18,7 @@ import { getBundleRules, getHeldThreadIds, getBundleSummaries, type DbBundleRule
 import { getGmailClient } from "@/services/gmail/tokenManager";
 import { archiveThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
 import { parseSearchQuery } from "@/services/search/searchParser";
+import { useAltKey } from "@/hooks/useAltKey";
 import { deleteAllFromSender, deleteConversations } from "@/services/deleteMail";
 import { useLabelStore } from "@/stores/labelStore";
 import { useSmartFolderStore } from "@/stores/smartFolderStore";
@@ -488,6 +489,9 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   // the one the conversation goes by
   const senderAddress = (visibleThreads.find((t) => t.id === selectedThreadId) ?? selectedThread)?.fromAddress;
 
+  const altHeld = useAltKey();
+  const deletesSender = altHeld && !!senderAddress;
+
   const handleShowAllFromSender = useCallback(async (e: React.MouseEvent) => {
     const sender = senderAddress;
     if (!sender) return;
@@ -894,20 +898,24 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
         <div className="flex items-center gap-1.5">
           <Tooltip content={!senderAddress
                 ? "Select a thread to search by its sender"
+                : deletesSender
+                  ? `Delete all emails from ${senderAddress} in this folder${activeLabel === "trash" ? " for good" : ""}`
                 : `${searchQuery === `from:${senderAddress}`
                     ? "Clear this search and go back to the mailbox"
                     : `Show all messages from ${senderAddress} in this folder`}. ⌥-click ${activeLabel === "trash" ? "deletes them for good" : "moves them all to Trash"}.`}><button
             onClick={handleShowAllFromSender}
-            aria-label="Show all messages from this sender"
+            aria-label={deletesSender ? "Delete all messages from this sender" : "Show all messages from this sender"}
             disabled={!senderAddress}
 
             className={`rounded-lg p-1.5 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-              senderAddress && searchQuery === `from:${senderAddress}`
+              deletesSender
+                ? "bg-danger/10 text-danger hover:bg-danger/20"
+                : senderAddress && searchQuery === `from:${senderAddress}`
                 ? "bg-bg-tertiary text-text-primary hover:bg-bg-hover"
                 : "text-text-tertiary hover:bg-bg-hover hover:text-text-primary"
             }`}
           >
-            <UserSearch size={15} />
+            {deletesSender ? <Trash2 size={15} /> : <UserSearch size={15} />}
           </button></Tooltip>
           <Tooltip content={unsubStatus === "done"
                 ? "Unsubscribed"

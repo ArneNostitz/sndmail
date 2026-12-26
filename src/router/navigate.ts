@@ -175,7 +175,13 @@ export function canOpenPeople(): boolean {
 
 /** Whether a people thread currently covers the reading pane. */
 export function isPeopleOpen(): boolean {
-  return !!(router.state.location.search as Record<string, unknown>)["people"];
+  return openPeople().length > 0;
+}
+
+/** Whose people thread covers the reading pane, if one does. */
+export function openPeople(): string[] {
+  const { people } = router.state.location.search as Record<string, unknown>;
+  return parsePeopleScope(typeof people === "string" ? people : null);
 }
 
 /**

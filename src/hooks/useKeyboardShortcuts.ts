@@ -8,9 +8,9 @@ import { useShortcutStore } from "@/stores/shortcutStore";
 import type { KeyMap } from "@/constants/shortcuts";
 import { bindingFromEvent, canonicalKey } from "@/utils/shortcutKeys";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
-import { navigateToLabel, navigateToThread, navigateBack, getActiveLabel, getSelectedThreadId, isPeopleOpen } from "@/router/navigate";
+import { navigateToLabel, navigateToThread, navigateBack, getActiveLabel, getSelectedThreadId, isPeopleOpen, openPeople } from "@/router/navigate";
 import { archiveThread, starThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
-import { deleteConversations, deleteOneMessage } from "@/services/deleteMail";
+import { deleteConversations, deleteOneMessage, deletePeople } from "@/services/deleteMail";
 import { pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
 import { getMessagesForThread } from "@/services/db/messages";
 import { parseUnsubscribeUrl } from "@/components/email/MessageItem";
@@ -208,13 +208,22 @@ async function executeAction(actionId: string, altKey = false): Promise<void> {
   const threadById = (id: string | null) =>
     id ? findThread(useThreadStore.getState(), id) : undefined;
   const selectedId = getSelectedThreadId();
+  // With no single email picked in it, deleting in a people thread means the
+  // person. Rows ticked in the list go first, like for every other action.
+  if (
+    actionId === "action.delete" && isPeopleOpen() && (altKey || !selectedMessage()) &&
+    useThreadStore.getState().selectedThreadIds.size === 0
+  ) {
+    await deletePeople(openPeople(), { offerReplies: altKey });
+    return;
+  }
   // A people thread covers the selected conversation. Acting on what is no
   // longer on screen would archive or trash a mail the user is not looking at;
   // rows ticked in the list are still in plain sight.
   if (
     isPeopleOpen() && THREAD_ACTIONS.has(actionId) &&
     // One email picked in the people thread is on screen, and goes alone
-    !(actionId === "action.delete" && !altKey && selectedMessage()) &&
+    actionId !== "action.delete" &&
     useThreadStore.getState().selectedThreadIds.size === 0
   ) return;
   const currentIdx = threads.findIndex((t) => t.id === selectedId);

@@ -48,6 +48,7 @@ const defaultKeyMap: Record<string, string[]> = {
   "app.help": ["?"],
   "action.selectAll": ["Ctrl+A"],
   "action.archive": ["e"],
+  "action.delete": ["#", "Backspace"],
   "action.summarizeThread": ["z"],
   "nav.escape": ["Escape"],
   "action.star": ["s"],
@@ -73,6 +74,11 @@ vi.mock("@/stores/shortcutStore", () => ({
 vi.mock("@/stores/contextMenuStore", () => ({
   useContextMenuStore: { getState: () => ({ menuType: null, closeMenu: vi.fn() }) },
 }));
+const deletePeople = vi.hoisted(() => vi.fn());
+vi.mock("@/services/deleteMail", async (original) => ({
+  ...(await original<typeof import("@/services/deleteMail")>()),
+  deletePeople,
+}));
 const route = vi.hoisted(() => ({ selected: null as string | null, people: false }));
 vi.mock("@/router/navigate", () => ({
   navigateToLabel: vi.fn(),
@@ -81,6 +87,7 @@ vi.mock("@/router/navigate", () => ({
   getActiveLabel: () => "inbox",
   getSelectedThreadId: () => route.selected,
   isPeopleOpen: () => route.people,
+  openPeople: () => (route.people ? ["sam@acme.com"] : []),
 }));
 vi.mock("@/services/emailActions", () => ({
   archiveThread: vi.fn(),
@@ -134,6 +141,21 @@ describe("useKeyboardShortcuts", () => {
       route.selected = null;
       route.people = false;
       window.removeEventListener(SUMMARIZE_THREAD_EVENT, listener);
+    }
+  });
+
+  it("deletes the person when a people thread is open, with replies on offer for ⌥", () => {
+    route.selected = "t1";
+    route.people = true;
+    try {
+      renderHook(() => useKeyboardShortcuts());
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+      expect(deletePeople).toHaveBeenLastCalledWith(["sam@acme.com"], { offerReplies: false });
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", altKey: true, bubbles: true }));
+      expect(deletePeople).toHaveBeenLastCalledWith(["sam@acme.com"], { offerReplies: true });
+    } finally {
+      route.selected = null;
+      route.people = false;
     }
   });
 

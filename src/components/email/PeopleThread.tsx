@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronsDownUp, ChevronsUpDown, ExternalLink, Plus, UserRound, X } from "lucide-react";
+import { ChevronsDownUp, ChevronsUpDown, ExternalLink, Plus, Trash2, UserRound, X } from "lucide-react";
 import { getMessagesWithPeople, type DbMessage, type PeopleCursor } from "@/services/db/messages";
 import { getSetting } from "@/services/db/settings";
 import { getAllowlistedSenders } from "@/services/db/imageAllowlist";
 import { cacheThreadForOpening } from "@/services/threads/openThread";
 import { recoverMissingBodies } from "@/services/threads/recoverMissingBodies";
+import { deletePeople } from "@/services/deleteMail";
+import { useAltKey } from "@/hooks/useAltKey";
 import { useOwnAddresses } from "@/hooks/useOwnAddresses";
 import { mailAccounts, useAccountStore } from "@/stores/accountStore";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
@@ -351,6 +353,7 @@ function FoldButton({ icon: Icon, label, onClick }: {
 
 /** Whose mail this is, as chips that can be dropped, widened to the host, or added to. */
 function PeopleHeader({ scope }: { scope: string[] }) {
+  const withReplies = useAltKey();
   const [draft, setDraft] = useState("");
   const [invalid, setInvalid] = useState(false);
 
@@ -414,6 +417,17 @@ function PeopleHeader({ scope }: { scope: string[] }) {
           {invalid && <span role="alert" className="text-danger">Type an address or a host like acme.com</span>}
         </div>
       </div>
+      <Tooltip content={withReplies
+        ? "Delete all their emails, and choose whether your replies go too"
+        : "Delete all their emails. Your replies stay. ⌥-click to delete them too"}>
+        <button
+          onClick={(e) => void deletePeople(scope, { offerReplies: e.altKey })}
+          aria-label={withReplies ? "Delete all emails with replies" : "Delete all emails from them"}
+          className={`toolbar-icon-button h-7 w-7 shrink-0 ${withReplies ? "bg-danger/10 text-danger" : "hover:text-danger"}`}
+        >
+          <Trash2 size={14} />
+        </button>
+      </Tooltip>
       <Tooltip content="Close and go back">
         <button onClick={() => navigateToPeople([])} aria-label="Close all emails view" className="toolbar-icon-button h-7 w-7 shrink-0">
           <X size={14} />

@@ -24,10 +24,13 @@ vi.mock("@/services/email/providerFactory", () => ({
 }));
 
 let label = "inbox";
+let people: string[] = [];
 vi.mock("@/router/navigate", () => ({
   getActiveLabel: () => label,
   getSelectedThreadId: () => null,
   navigateToThread: vi.fn(),
+  openPeople: () => people,
+  navigateToPeople: (entries: string[]) => { people = entries; },
 }));
 
 const confirmDialog = vi.fn();
@@ -42,7 +45,7 @@ import { getMessagesForThread, getMessagesForThreads } from "./db/messages";
 import { getThreadsForAccounts } from "./db/threads";
 import { applyFiltersToMessages } from "./filters/filterEngine";
 import { useAccountStore } from "@/stores/accountStore";
-import { useDeleteScopeStore, type DeleteScopeAnswer } from "@/stores/deleteScopeStore";
+import { useDeleteScopeStore, type DeletePersonAnswer, type DeleteScopeAnswer } from "@/stores/deleteScopeStore";
 import { useThreadStore } from "@/stores/threadStore";
 import * as mail from "./deleteMail";
 import { commitAll } from "./undo";
@@ -57,6 +60,7 @@ const settled = <A extends unknown[]>(run: (...args: A) => Promise<void>) =>
   };
 const deleteAllFromSender = settled(mail.deleteAllFromSender);
 const deleteConversations = settled(mail.deleteConversations);
+const deletePeople = settled(mail.deletePeople);
 const deleteOneMessage = settled(mail.deleteOneMessage);
 
 vi.stubGlobal("window", Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
@@ -209,16 +213,116 @@ describe("deleting everything from a sender", () => {
     expect(provider.trash).not.toHaveBeenCalled();
   });
 
+  it("keeps the user's own emails everywhere but in Sent", async () => {
+    label = "all";
+    await deleteAllFromSender(ME, ["a"]);
+    expect(moved()).toEqual([]);
+  });
+
   it("warns that an own address includes sent mail, and keeps drafts", async () => {
     thread("draft", ["DRAFT"], [["unsent", ME]]);
-    label = "all";
+    db.exec("INSERT INTO thread_labels (account_id, thread_id, label_id) VALUES ('a', 'talk', 'SENT')");
+    db.exec("UPDATE messages SET sent_by_me = 1 WHERE id = 'mine'");
+    label = "sent";
     await deleteAllFromSender(ME, ["a"]);
     expect(confirmDialog.mock.calls[0]![0]).toContain("one of your own addresses");
     expect(moved()).toEqual(["mine"]);
   });
 });
 
+describe("deleting a person", () => {
+  const SAM = "sam@other.test";
+  beforeEach(() => {
+    people = [SAM];
+    useAccountStore.setState({ accounts: [{ id: "a", email: ME, isActive: true, provider: "gmail_api" }] as never });
+    thread("sam", ["INBOX", "SENT"], [["first", SAM], ["answer", ME], ["other", "x@other.test"], ["last", SAM]]);
+    thread("filed", ["SENT"], [["older", SAM]]);
+    thread("binned", ["TRASH"], [["gone", SAM]]);
+    thread("draft", ["INBOX", "SENT", "DRAFT"], [["unsent", ME]]);
+    db.prepare("UPDATE messages SET to_addresses = ? WHERE id IN ('answer', 'unsent')").run(SAM);
+    db.exec("UPDATE messages SET sent_by_me = 1 WHERE id = 'answer'");
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const askPerson = (answer: DeletePersonAnswer | null) => {
+    const ask = vi.fn().mockResolvedValue(answer);
+    useDeleteScopeStore.setState({ askPerson: ask });
+    return ask;
+  };
+
+  it("takes their emails from every folder and keeps the user's replies", async () => {
+    const ask = askPerson("withReplies");
+    await deletePeople([SAM]);
+    expect(ask).not.toHaveBeenCalled();
+    expect(confirmDialog.mock.calls[0]![0]).toContain(`all 4 emails from ${SAM}`);
+    expect(moved()).toEqual(["colleague", "first", "last", "older"]);
+    expect(await shown("sam")).toEqual(["answer", "other"]);
+  });
+
+  it("asks about the replies with ⌥, every time, and never takes a draft", async () => {
+    const ask = askPerson(null);
+    await deletePeople([SAM], { offerReplies: true });
+    expect(ask).toHaveBeenCalledWith({ person: SAM, theirs: 4, replies: 1 });
+    expect(moved()).toEqual([]);
+
+    askPerson("theirs");
+    await deletePeople([SAM], { offerReplies: true });
+    expect(moved()).toEqual(["colleague", "first", "last", "older"]);
+
+    askPerson("withReplies");
+    await deletePeople([SAM], { offerReplies: true });
+    expect(moved()).toEqual(["answer", "colleague", "first", "last", "older"]);
+    expect(confirmDialog).not.toHaveBeenCalled();
+    expect(await shown("sam")).toEqual(["other"]);
+  });
+
+  it("does not count what the user sent to others from an address they share", async () => {
+    db.prepare("INSERT INTO send_as_aliases (id, account_id, email) VALUES ('s', 'a', ?)").run(HELLO);
+    thread("elsewhere", ["INBOX", "SENT"], [["toSam", HELLO]]);
+    db.prepare("UPDATE messages SET sent_by_me = 1, to_addresses = ? WHERE id = 'toSam'").run(SAM);
+    db.exec("UPDATE messages SET sent_by_me = 0 WHERE id IN ('theirs', 'old')");
+    db.exec("UPDATE messages SET sent_by_me = 1 WHERE id = 'mine'");
+    const ask = askPerson("withReplies");
+    await deletePeople([HELLO], { offerReplies: true });
+    expect(ask).toHaveBeenCalledWith({ person: HELLO, theirs: 2, replies: 1 });
+    expect(moved()).toEqual(["mine", "old", "theirs"]);
+  });
+
+  it("does nothing when only replies are left or the question is declined", async () => {
+    confirmDialog.mockResolvedValueOnce(false);
+    await deletePeople([SAM]);
+    expect(moved()).toEqual([]);
+    await deletePeople([SAM]);
+    provider.trash.mockClear();
+    await deletePeople([SAM]);
+    expect(moved()).toEqual([]);
+    expect(await shown("sam")).toContain("answer");
+  });
+
+  it("closes the view a moment later, unless it shows somebody else by then", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await deletePeople([SAM]);
+    expect(people).toEqual([SAM]);
+    vi.advanceTimersByTime(EMPTIED_SEARCH_MS);
+    expect(people).toEqual([]);
+
+    people = ["x@other.test"];
+    await deletePeople(people);
+    people = ["y@other.test"];
+    vi.advanceTimersByTime(EMPTIED_SEARCH_MS);
+    expect(people).toEqual(["y@other.test"]);
+  });
+});
+
 describe("deleting rows", () => {
+  it.each(["conversations", "all"])("leaves the user's newer reply alone in %s", async (view) => {
+    label = view;
+    thread("replied", ["INBOX", "SENT"], [["question", "sam@other.test"], ["reply", ME]]);
+    answerWith({ scope: "newest", remember: false });
+    await deleteConversations([{ accountId: "a", threadId: "replied" }]);
+    expect(moved()).toEqual(["question"]);
+  });
+
   it("takes only the sender's mail from a list filtered by sender", async () => {
     useThreadStore.setState({
       searchQuery: `from:${HELLO}`,

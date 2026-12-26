@@ -113,6 +113,58 @@ export async function getMessagesWithPeople(
 ): Promise<DbMessage[]> {
   if (accountIds.length === 0 || scope.length === 0) return [];
   const db = await getDb();
+  const { where, params, bind } = peopleFilter(accountIds, scope, ownAddresses);
+  let page = "";
+  if (before) {
+    const date = bind(before.date);
+    page = `AND (m.date < ${date} OR (m.date = ${date} AND m.id < ${bind(before.id)}))`;
+  }
+
+  // Bodies are only read for the page that is shown, not for every row sorted
+  return db.select<DbMessage[]>(
+    `SELECT * FROM messages WHERE rowid IN (
+       SELECT m.rowid FROM messages m
+       WHERE ${where} ${page}
+       ORDER BY m.date DESC, m.id DESC
+       LIMIT ${bind(limit)}
+     )
+     ORDER BY date DESC, id DESC`,
+    params,
+  );
+}
+
+export type PeopleMessage = Pick<DbMessage,
+  "account_id" | "id" | "thread_id" | "from_address" | "to_addresses" | "cc_addresses" | "sent_by_me"
+> & {
+  /** May be text the user has not sent: its conversation holds a draft */
+  maybe_draft: number;
+};
+
+/** All of what `getMessagesWithPeople` pages through, without the content. As wide as that. */
+export async function getAllMessagesWithPeople(
+  accountIds: string[],
+  scope: PeopleScope,
+  ownAddresses: string[],
+): Promise<PeopleMessage[]> {
+  if (accountIds.length === 0 || scope.length === 0) return [];
+  const db = await getDb();
+  const { where, params } = peopleFilter(accountIds, scope, ownAddresses);
+  return db.select<PeopleMessage[]>(
+    `SELECT m.account_id, m.id, m.thread_id, m.from_address, m.to_addresses, m.cc_addresses, m.sent_by_me,
+            (m.sent_by_me IS NULL AND ${hasLabelSql("'DRAFT'")}) AS maybe_draft
+     FROM messages m WHERE ${where} ORDER BY m.date DESC, m.id DESC`,
+    params,
+  );
+}
+
+const hasLabelSql = (labels: string) => `EXISTS (
+           SELECT 1 FROM thread_labels tl
+           WHERE tl.account_id = m.account_id AND tl.thread_id = m.thread_id
+             AND tl.label_id IN (${labels})
+         )`;
+
+/** The condition behind a people thread, on `messages m`. */
+function peopleFilter(accountIds: string[], scope: PeopleScope, ownAddresses: string[]) {
   const params: unknown[] = [];
   const bind = (value: unknown) => {
     params.push(value);
@@ -136,41 +188,23 @@ export async function getMessagesWithPeople(
     const anywhere = bind(`%${escape(entry)}%`);
     toThem.push(contains("m.to_addresses", anywhere), contains("m.cc_addresses", anywhere));
   }
-  const hasLabel = (labels: string) => `EXISTS (
-           SELECT 1 FROM thread_labels tl
-           WHERE tl.account_id = m.account_id AND tl.thread_id = m.thread_id
-             AND tl.label_id IN (${labels})
-         )`;
-
   const matches = [`(${fromThem.join(" OR ")})`];
   if (ownAddresses.length > 0) {
     const own = ownAddresses.map((address) => bind(address.toLowerCase())).join(", ");
     matches.push(`(${sentByMeSql("m", own)}
            AND (${toThem.join(" OR ")})
-           AND (NOT ${hasLabel("'DRAFT'")} OR ${hasLabel("'SENT'")}))`);
-  }
-  let page = "";
-  if (before) {
-    const date = bind(before.date);
-    page = `AND (m.date < ${date} OR (m.date = ${date} AND m.id < ${bind(before.id)}))`;
+           AND (NOT ${hasLabelSql("'DRAFT'")} OR ${hasLabelSql("'SENT'")}))`);
   }
 
-  // Bodies are only read for the page that is shown, not for every row sorted
-  return db.select<DbMessage[]>(
-    `SELECT * FROM messages WHERE rowid IN (
-       SELECT m.rowid FROM messages m
-       WHERE m.account_id IN (${accounts})
-         AND m.is_read_receipt = 0
-         ${page}
-         AND (${matches.join("\n           OR ")})
-         AND NOT ${hasLabel("'TRASH', 'SPAM'")}
-         AND ${notBinnedSql("m")}
-       ORDER BY m.date DESC, m.id DESC
-       LIMIT ${bind(limit)}
-     )
-     ORDER BY date DESC, id DESC`,
+  return {
     params,
-  );
+    bind,
+    where: `m.account_id IN (${accounts})
+         AND m.is_read_receipt = 0
+         AND (${matches.join("\n           OR ")})
+         AND NOT ${hasLabelSql("'TRASH', 'SPAM'")}
+         AND ${notBinnedSql("m")}`,
+  };
 }
 
 /** Just the text of the given messages, which may sit in different mailboxes. */

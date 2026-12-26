@@ -6,6 +6,8 @@ const getMessagesWithPeople = vi.hoisted(() => vi.fn());
 const nav = vi.hoisted(() => ({ navigateToPeople: vi.fn(), navigateToThread: vi.fn() }));
 vi.mock("@/services/db/messages", () => ({ getMessagesWithPeople }));
 vi.mock("@/router/navigate", () => nav);
+const deletePeople = vi.hoisted(() => vi.fn());
+vi.mock("@/services/deleteMail", () => ({ deletePeople }));
 vi.mock("@/hooks/useOwnAddresses", () => {
   const own = new Set(["me@home.org"]);
   return { useOwnAddresses: () => own };
@@ -96,6 +98,17 @@ it("widens to the host, adds another, and refuses nonsense", async () => {
   fireEvent.change(input, { target: { value: "@beta.io" } });
   fireEvent.submit(input);
   expect(nav.navigateToPeople).toHaveBeenLastCalledWith(["sam@acme.com", "beta.io"]);
+});
+
+it("deletes the person, and asks about replies only with ⌥", async () => {
+  render(<PeopleThread people="sam@acme.com" />);
+  await screen.findByTestId("mine");
+  fireEvent.click(screen.getByLabelText("Delete all emails from them"));
+  expect(deletePeople).toHaveBeenLastCalledWith(["sam@acme.com"], { offerReplies: false });
+  fireEvent.keyDown(window, { key: "Alt", altKey: true });
+  fireEvent.click(screen.getByLabelText("Delete all emails with replies"), { altKey: true });
+  expect(deletePeople).toHaveBeenLastCalledWith(["sam@acme.com"], { offerReplies: true });
+  fireEvent.keyUp(window, { key: "Alt" });
 });
 
 it("does not offer a public mail host", async () => {

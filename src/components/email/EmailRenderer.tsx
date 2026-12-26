@@ -9,6 +9,7 @@ import { useUIStore } from "@/stores/uiStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { useTaskStore } from "@/stores/taskStore";
+import { watchAltKey } from "@/hooks/useAltKey";
 import { SHOW_TODO_EVENT, todoMarksForMessage } from "@/services/tasks/taskSource";
 import {
   TODO_MARK_ATTR,
@@ -395,7 +396,9 @@ export function EmailRenderer({
       useTaskStore.getState().setSelectedTaskId(id);
       window.dispatchEvent(new CustomEvent(SHOW_TODO_EVENT));
     };
+    let unwatchAltKey: (() => void) | undefined;
     const unbindDocument = () => {
+      unwatchAltKey?.();
       boundDocument?.removeEventListener("mouseover", handleMouseOver);
       boundDocument?.removeEventListener("mouseout", handleMouseOut);
       boundDocument?.removeEventListener("click", handleClick);
@@ -411,6 +414,7 @@ export function EmailRenderer({
       if (!activeDocument?.body) return;
       unbindDocument();
       boundDocument = activeDocument;
+      unwatchAltKey = watchAltKey(activeDocument);
       activeDocument.addEventListener("contextmenu", handleSelectionContextMenu);
       activeDocument.addEventListener("mouseup", showSelectionActions);
       activeDocument.addEventListener("selectionchange", showSelectionActions);

@@ -1,12 +1,64 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
-import { useDeleteScopeStore, type DeleteScope, type DeleteScopeQuestion } from "@/stores/deleteScopeStore";
+import {
+  useDeleteScopeStore, type DeletePersonQuestion, type DeleteScope, type DeleteScopeQuestion,
+} from "@/stores/deleteScopeStore";
 
-/** Asks what a normal delete should take, until the answer is remembered. */
+/**
+ * Asks what a normal delete should take, until the answer is remembered, and
+ * whether deleting a person with ⌥ held takes the user's replies too.
+ */
 export function DeleteScopeDialog() {
   const question = useDeleteScopeStore((s) => s.question);
+  const person = useDeleteScopeStore((s) => s.personQuestion);
+  if (person) return <PersonQuestion question={person} />;
   return question ? <Question question={question} /> : null;
+}
+
+/**
+ * The dialog has the keyboard: a mail shortcut must not reach the list behind
+ * it. Tab, Enter and Space are the browser's own and still work.
+ */
+function useDialogKeys(cancel: () => void) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cancel();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [cancel]);
+}
+
+const emails = (n: number) => `${n} email${n === 1 ? "" : "s"}`;
+const replies = (n: number) => `${n} email${n === 1 ? "" : "s"} you sent them`;
+
+function PersonQuestion({ question: { person, theirs, replies: mine } }: { question: DeletePersonQuestion }) {
+  const answer = useDeleteScopeStore((s) => s.answerPerson);
+  const cancel = useCallback(() => answer(null), [answer]);
+  useDialogKeys(cancel);
+
+  return (
+    <Modal isOpen onClose={cancel} title="Delete your replies too?" width="w-full max-w-md mx-4" zIndex="z-[200]">
+      <div className="px-4 py-3 space-y-3 text-sm text-text-secondary">
+        <p>There are {emails(theirs)} from {person} and {replies(mine)}, in all folders and mailboxes.</p>
+        <p className="text-xs text-text-tertiary">
+          Deleted emails go to Trash. Emails from other people in the same conversations stay.
+        </p>
+      </div>
+      <div className="px-4 py-3 border-t border-border-primary flex justify-end gap-2">
+        <Button onClick={cancel}>Cancel</Button>
+        <Button variant="danger" autoFocus={theirs === 0} onClick={() => answer("withReplies")}>Delete all with replies</Button>
+        {theirs > 0 && (
+          <Button variant="primary" autoFocus onClick={() => answer("theirs")}>Keep my replies</Button>
+        )}
+      </div>
+    </Modal>
+  );
 }
 
 function Question({ question }: { question: DeleteScopeQuestion }) {
@@ -14,24 +66,13 @@ function Question({ question }: { question: DeleteScopeQuestion }) {
   const [remember, setRemember] = useState(false);
   const one = question.conversations === 1;
 
-  // The dialog has the keyboard: a mail shortcut must not reach the list
-  // behind it. Tab, Enter and Space are the browser's own and still work.
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      e.stopPropagation();
-      if (e.key === "Escape") {
-        e.preventDefault();
-        answer(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [answer]);
+  const cancel = useCallback(() => answer(null), [answer]);
+  useDialogKeys(cancel);
 
   const choose = (scope: DeleteScope) => answer({ scope, remember });
 
   return (
-    <Modal isOpen onClose={() => answer(null)} title="What should Delete take?" width="w-full max-w-md mx-4" zIndex="z-[200]">
+    <Modal isOpen onClose={cancel} title="What should Delete take?" width="w-full max-w-md mx-4" zIndex="z-[200]">
       <div className="px-4 py-3 space-y-3 text-sm text-text-secondary">
         <p>
           {one

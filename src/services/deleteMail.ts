@@ -1,4 +1,6 @@
 import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
+import { isSentByMe } from "@/services/accounts/sentByMe";
+import { getAllMessagesWithPeople } from "@/services/db/messages";
 import { getSetting, setSetting } from "@/services/db/settings";
 import { searchMessages } from "@/services/db/search";
 import { getSmartFolderById } from "@/services/db/smartFolders";
@@ -18,14 +20,15 @@ import {
 import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
 import { folderName, folderScope } from "@/services/search/folderScope";
 import { parseSearchQuery } from "@/services/search/searchParser";
-import { getActiveLabel } from "@/router/navigate";
-import { useAccountStore } from "@/stores/accountStore";
+import { getActiveLabel, navigateToPeople, openPeople } from "@/router/navigate";
+import { mailAccounts, useAccountStore } from "@/stores/accountStore";
 import { DELETE_SCOPE_SETTING, useDeleteScopeStore, type DeleteScope } from "@/stores/deleteScopeStore";
 import { useLabelStore } from "@/stores/labelStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { notify, reportError } from "@/stores/toastStore";
-import { confirmDelete, confirmDeleteFromSender } from "@/utils/confirmDelete";
+import { confirmDelete, confirmDeleteFromSender, confirmDeletePerson } from "@/utils/confirmDelete";
 import { DELETE_NOTE, DISCARD_NOTE, TRASH_NOTE } from "@/utils/rowNote";
+import { messageInPeopleScope, peopleEntryLabel, type PeopleScope } from "@/utils/peopleScope";
 import { undoable } from "@/services/undo";
 import { useUndoStore } from "@/stores/undoStore";
 
@@ -38,7 +41,10 @@ import { useUndoStore } from "@/stores/undoStore";
  * 3. In an ordinary list a delete takes the newest email, the one the row
  *    shows. With ⌥ held it takes the whole conversation. The user is asked
  *    which one a normal delete means until they have it remembered.
- * 4. Inside Trash a delete is permanent and takes only what is in Trash.
+ * 4. A person deleted from their people thread goes everywhere, not only in one
+ *    folder, because that is what the thread shows. What the user wrote stays;
+ *    with ⌥ held a dialog offers to take it too.
+ * 5. Inside Trash a delete is permanent and takes only what is in Trash.
  */
 
 const key = (accountId: string, id: string) => `${accountId}\n${id}`;
@@ -181,9 +187,10 @@ export async function deleteConversations(
   let confirmed = false;
   if (!whole && !permanent && label !== "drafts") {
     const accountIds = [...new Set(targets.map((t) => t.accountId))];
-    const own = label === "inbox"
-      ? await collectOwnAddresses(useAccountStore.getState().accounts, accountIds)
-      : [];
+    // The user's own replies are only up for deleting where they are listed
+    const own = label === "sent"
+      ? []
+      : await collectOwnAddresses(useAccountStore.getState().accounts, accountIds);
     const newest = (await Promise.all(targets.map(async (t) => {
       const message = await getNewestMessage(t.accountId, t.threadId, own);
       return message && { ...t, ...message };
@@ -258,7 +265,8 @@ export async function deleteOneMessage(
 
 /**
  * Move everything one address wrote in the folder on screen to Trash; in Trash
- * itself, delete it for good. Takes exactly what the sender search shows there.
+ * itself, delete it for good. Takes what the sender search shows there, except
+ * that mail the user sent from that address is only taken in Sent and Trash.
  * Works on messages, never on conversations: mail to the address and other
  * people's replies are not touched.
  */
@@ -268,8 +276,12 @@ export async function deleteAllFromSender(sender: string, accountIds: string[]):
     const permanent = label === "trash";
     const smartFolder = await openSmartFolder(label);
     const folder = folderName(label, useLabelStore.getState().labels, smartFolder);
+    const own = new Set(await collectOwnAddresses(useAccountStore.getState().accounts, accountIds));
+    const takesSent = label === "sent" || label === "trash";
     const inFolder = new Set(
       (await searchMessages(`from:${sender}`, undefined, -1, { accountIds, ...folderScope(label, smartFolder) }))
+        // The inbox query has already left out what the user sent
+        .filter((hit) => takesSent || label === "inbox" || !isSentByMe(hit, own))
         .map((hit) => key(hit.account_id, hit.message_id)),
     );
     const messages = (await getMessagesFromSender(accountIds, sender, { inTrash: permanent }))
@@ -278,12 +290,52 @@ export async function deleteAllFromSender(sender: string, accountIds: string[]):
       notify("info", `No emails from ${sender} in ${folder}`);
       return;
     }
-    const own = await collectOwnAddresses(useAccountStore.getState().accounts, accountIds);
-    // The inbox holds only what was received, also from an own address
-    const isOwn = label !== "inbox" && own.some((address) => address.toLowerCase() === sender.trim().toLowerCase());
+    const isOwn = takesSent && own.has(sender.trim().toLowerCase());
     if (!(await confirmDeleteFromSender(sender, messages.length, folder, permanent, isOwn))) return;
     await sweep([...groupByThread(messages).values()], permanent);
   } catch (err) {
     reportError(`Could not delete the emails from ${sender}`, err);
+  }
+}
+
+/**
+ * Delete everyone in a people thread: every email they sent, in all folders
+ * and mailboxes, as the thread shows it. What the user wrote to them stays,
+ * unless they held ⌥ (`offerReplies`) and then chose to take it along.
+ */
+export async function deletePeople(scope: PeopleScope, { offerReplies = false } = {}): Promise<void> {
+  const person = scope.map(peopleEntryLabel).join(" and ");
+  try {
+    const { accounts } = useAccountStore.getState();
+    const accountIds = mailAccounts(accounts).filter((a) => a.isActive).map((a) => a.id);
+    const own = new Set(await collectOwnAddresses(accounts, accountIds));
+    const all = (await getAllMessagesWithPeople(accountIds, scope, [...own]))
+      .filter((m) => messageInPeopleScope(m, scope, own));
+    const theirs = all.filter((m) => !isSentByMe(m, own));
+    // Written to them. When they share an address with the user, mail from it to
+    // others is in the thread too, and is no reply.
+    const replies = all.filter((m) => isSentByMe(m, own) && !m.maybe_draft
+      && messageInPeopleScope({ ...m, from_address: null, sent_by_me: 1 }, scope, own));
+
+    let messages = theirs;
+    if (offerReplies && replies.length > 0) {
+      const answer = await useDeleteScopeStore.getState()
+        .askPerson({ person, theirs: theirs.length, replies: replies.length });
+      if (!answer) return;
+      if (answer === "withReplies") messages = [...theirs, ...replies];
+    } else if (theirs.length === 0) {
+      notify("info", replies.length > 0
+        ? `Only your own emails to ${person} are left. ⌥-click Delete to take them too.`
+        : `No emails from ${person}`);
+      return;
+    } else if (!(await confirmDeletePerson(person, theirs.length, replies.length))) return;
+
+    await sweep([...groupByThread(messages).values()], false);
+    // Leave the emptied thread up for a moment, like an emptied sender search
+    setTimeout(() => {
+      if (openPeople().join() === scope.join()) navigateToPeople([]);
+    }, EMPTIED_SEARCH_MS);
+  } catch (err) {
+    reportError(`Could not delete the emails from ${person}`, err);
   }
 }

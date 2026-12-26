@@ -47,6 +47,17 @@ export function confirmDeleteFromSender(
   );
 }
 
+/** Deleting a person covers every folder, and what the user wrote stays. */
+export function confirmDeletePerson(person: string, count: number, replies: number): Promise<boolean> {
+  const emails = count === 1 ? "the 1 email" : `all ${count} emails`;
+  return ask(
+    `Move ${emails} from ${person} to Trash, in all folders and mailboxes? `
+      + (replies > 0 ? `The ${replies === 1 ? "email" : `${replies} emails`} you sent them and emails from others stay.` : "Emails from others stay."),
+    false,
+    "Delete all from this person",
+  );
+}
+
 async function ask(message: string, permanent: boolean, title: string): Promise<boolean> {
   try {
     const { confirm } = await import("@tauri-apps/plugin-dialog");

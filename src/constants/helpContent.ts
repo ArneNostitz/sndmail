@@ -761,7 +761,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Label emails and senders",
         summary: "Add labels without moving the email.",
         description:
-          "Press L to open the label list for the selected email. Type to find a label or create a new one, and press Enter to add it, or to remove one it already has. The email stays where it is. To label everything one person sends, right-click an email and choose Label This Sender: the label goes on their emails already in sndMail and on every new one. This adds a mail rule, which you can change under Settings, Mail Rules. Labels show in the email list and at the top of an open email, except the one whose folder you are in.",
+          "Press L to open the label list for the selected email. Type to find a label or create a new one, and press Enter to add it, or to remove one it already has. The email stays where it is. To label everything one person sends, right-click an email and choose Label This Sender: the label goes on their emails already in sndMail and on every new one. This adds a mail rule, which you can change under Settings, Mail Rules. Labels show in the email list and at the top of an open email, except the one whose folder you are in. Labels you change in Gmail itself show up here by themselves.",
         tips: [
           { text: "Open the label list", shortcutId: "action.label" },
           { text: "Works with multi-selected threads." },

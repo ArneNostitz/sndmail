@@ -19,6 +19,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use async_imap::extensions::idle::IdleResponse;
+use async_imap::types::NameAttribute;
+use futures::StreamExt;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -41,6 +43,7 @@ const SLEEP_TICK: Duration = Duration::from_secs(5);
 const STABLE_AFTER: Duration = Duration::from_secs(60);
 
 pub(crate) const NO_IDLE: &str = "server does not support IMAP IDLE";
+pub(crate) const NO_FOLDER: &str = "IMAP IDLE: folder not available";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum IdleEvent {
@@ -48,6 +51,37 @@ pub(crate) enum IdleEvent {
     Live,
     /// The server says the mailbox changed.
     Changed,
+}
+
+/// Which mailbox a connection listens to; IDLE only speaks about one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Folder {
+    Inbox,
+    /// Gmail's All Mail, whose name is translated and so has to be looked up.
+    AllMail,
+    /// By its readable name.
+    Named(String),
+}
+
+impl Folder {
+    async fn path(&self, session: &mut super::client::ImapSession) -> Result<String, String> {
+        match self {
+            Folder::Inbox => Ok("INBOX".into()),
+            Folder::Named(name) => Ok(utf7_imap::encode_utf7_imap(name.clone())),
+            Folder::AllMail => {
+                let names = reply("list", session.list(Some(""), Some("*"))).await?;
+                let names: Vec<_> = tokio::time::timeout(REPLY_TIMEOUT, names.collect())
+                    .await
+                    .map_err(|_| "IMAP IDLE list timed out".to_string())?;
+                names
+                    .iter()
+                    .flatten()
+                    .find(|name| name.attributes().contains(&NameAttribute::All))
+                    .map(|name| name.name().to_owned())
+                    .ok_or_else(|| NO_FOLDER.to_owned())
+            }
+        }
+    }
 }
 
 /// Resolves shortly after the computer wakes from sleep. The monotonic clock
@@ -72,10 +106,11 @@ async fn reply<T, E: std::fmt::Display>(
         .map_err(|error| format!("IMAP IDLE {what}: {error}"))
 }
 
-/// Hold one IDLE connection on INBOX until it ends. Returns `Ok` only when
+/// Hold one IDLE connection on `folder` until it ends. Returns `Ok` only when
 /// cancelled; every other ending is an error and the caller reconnects.
 pub(crate) async fn hold(
     config: &ImapConfig,
+    folder: &Folder,
     token: &CancellationToken,
     mut on_event: impl FnMut(IdleEvent),
 ) -> Result<(), String> {
@@ -83,7 +118,8 @@ pub(crate) async fn hold(
     if !reply("capability", session.capabilities()).await?.has_str("IDLE") {
         return Err(NO_IDLE.into());
     }
-    reply("select", session.select("INBOX")).await?;
+    let path = folder.path(&mut session).await?;
+    reply("select", session.select(&path)).await?;
     // Mail can also be announced between two IDLE commands. The library files
     // those lines here instead of returning them.
     let between = session.unsolicited_responses.clone();
@@ -260,7 +296,7 @@ async fn watch_loop(
     let mut redial = Redial::default();
     loop {
         let mut live_since = None;
-        let outcome = hold(&config, &token, |event| match event {
+        let outcome = hold(&config, &Folder::Inbox, &token, |event| match event {
             IdleEvent::Live => {
                 live_since = Some(tokio::time::Instant::now());
                 emit_status(&app, &account_id, "connected");

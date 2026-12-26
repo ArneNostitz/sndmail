@@ -72,12 +72,15 @@ struct Mailbox {
     redial: Arc<Notify>,
     sync: tokio::task::JoinHandle<()>,
     push: tokio::task::JoinHandle<()>,
+    /// Gmail only: the connections that hear about labels.
+    labels: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Drop for Mailbox {
     fn drop(&mut self) {
         self.sync.abort();
         self.push.abort();
+        if let Some(labels) = &self.labels { labels.abort(); }
     }
 }
 
@@ -103,6 +106,8 @@ impl Drop for SyncingGuard {
 #[derive(Default)]
 struct Synced {
     changed: bool,
+    /// Labels were made, renamed, recoloured or deleted.
+    relabeled: bool,
     /// A server change was left for later because a local action on the same
     /// thread has not been sent yet.
     deferred: bool,
@@ -217,10 +222,14 @@ async fn refresh_mailboxes(
         }
         let bell = Arc::new(Notify::new());
         let redial = Arc::new(Notify::new());
-        let second_looks: &[Duration] = if provider == "gmail_api" { &GMAIL_SECOND_LOOKS } else { &[] };
+        let relabeled = Arc::new(Notify::new());
+        let gmail = provider == "gmail_api";
+        let second_looks: &[Duration] = if gmail { &GMAIL_SECOND_LOOKS } else { &[] };
+        let labels = gmail.then(|| tokio::spawn(push::watch_labels(context.clone(), client.clone(), id.clone(), bell.clone(), relabeled.clone())));
         mailboxes.insert(id.clone(), Mailbox {
-            sync: tokio::spawn(run_mailbox(context.clone(), client.clone(), syncing.clone(), id.clone(), bell.clone(), second_looks)),
+            sync: tokio::spawn(run_mailbox(context.clone(), client.clone(), syncing.clone(), id.clone(), bell.clone(), relabeled, second_looks)),
             push: tokio::spawn(push::watch(context.clone(), client.clone(), id, bell.clone(), redial.clone())),
+            labels,
             bell,
             redial,
         });
@@ -235,13 +244,16 @@ async fn run_mailbox(
     syncing: Syncing,
     id: String,
     bell: Arc<Notify>,
+    relabeled: Arc<Notify>,
     second_looks: &'static [Duration],
 ) {
     let mut failures = 0;
     let mut looks = [].iter();
     let mut announce = true;
     loop {
-        let wait = match sync_mailbox(&context, &client, &syncing, &id, announce).await {
+        let result = sync_mailbox(&context, &client, &syncing, &id, announce).await;
+        if matches!(result, Ok(Synced { relabeled: true, .. })) { relabeled.notify_one(); }
+        let wait = match result {
             Ok(Synced { deferred: false, .. }) => { failures = 0; looks.next().copied() }
             Ok(_) => { failures += 1; Some(retry_delay(failures)) }
             Err(error) => {
@@ -280,7 +292,7 @@ async fn sync_mailbox(
     let result = if account.provider == "imap" {
         sync_imap(&mut db, client, &mut account, force_full).await
     } else {
-        sync_gmail(&mut db, client, &mut account, force_full).await
+        sync_gmail(&mut db, client, &mut account, force_full, announce).await
     };
     match &result {
         Ok(synced) => {
@@ -778,11 +790,12 @@ async fn sync_gmail(
     http: &reqwest::Client,
     account: &mut Account,
     force_full: bool,
+    check_labels: bool,
 ) -> Result<Synced, String> {
-    match sync_gmail_once(db, http, account, force_full).await {
+    match sync_gmail_once(db, http, account, force_full, check_labels).await {
         Err(error) if error == "GMAIL_UNAUTHORIZED" => {
             account.token_expires_at = 0;
-            sync_gmail_once(db, http, account, force_full).await
+            sync_gmail_once(db, http, account, force_full, check_labels).await
         }
         result => result,
     }
@@ -793,9 +806,11 @@ async fn sync_gmail_once(
     http: &reqwest::Client,
     account: &mut Account,
     force_full: bool,
+    check_labels: bool,
 ) -> Result<Synced, String> {
     let token = gmail_token(db, http, account).await?;
     let mut changed = false;
+    let mut relabeled = false;
     // Conversation to its last History record; 0 in a full scan
     let mut affected = HashMap::<String, u64>::new();
     let mut new_inbox = HashSet::<String>::new();
@@ -897,7 +912,15 @@ async fn sync_gmail_once(
                 break;
             }
         }
-        sync_gmail_labels(db, http, &token, &account.id).await?;
+    }
+    // Gmail's history does not mention a label being made, renamed or deleted.
+    if initial || check_labels {
+        match sync_gmail_labels(db, http, &token, &account.id).await {
+            Ok(moved) => relabeled = moved,
+            Err(error) if error == "GMAIL_UNAUTHORIZED" => return Err(error),
+            Err(error) => log::warn!("labels not checked: {}", error_category(&error)),
+        }
+        changed |= relabeled;
     }
 
     // History can expire before the worker runs again. A complete bounded
@@ -969,7 +992,7 @@ async fn sync_gmail_once(
     )
     .await?;
     if !deferred { with_progress(|all| all.remove(&account.id)); }
-    Ok(Synced { changed, deferred })
+    Ok(Synced { changed, relabeled, deferred })
 }
 
 async fn delete_gmail_thread(db: &mut SqliteConnection, account: &str, thread: &str) -> Result<(), String> {
@@ -991,29 +1014,55 @@ async fn delete_gmail_thread(db: &mut SqliteConnection, account: &str, thread: &
     }
 }
 
+/// Name, type, background and text colour of a label.
+type LabelLook = (Option<String>, Option<String>, Option<String>, Option<String>);
+
+/// Make the labels what they are in Gmail. Only what differs is written, and
+/// only over what was there before asking: the app may be changing one itself.
 async fn sync_gmail_labels(
     db: &mut SqliteConnection,
     http: &reqwest::Client,
     token: &str,
     account: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    let stored: HashMap<String, LabelLook> = sqlx::query("SELECT id, name, type, color_bg, color_fg FROM labels WHERE account_id = ?")
+        .bind(account).fetch_all(&mut *db).await.map_err(db_error)?
+        .iter().map(|row| (row.get("id"), (row.get("name"), row.get("type"), row.get("color_bg"), row.get("color_fg")))).collect();
     let response = gmail_get(http, token, "/labels")
         .await?
         .ok_or("Gmail labels unavailable")?;
-    if let Some(labels) = response["labels"].as_array() {
-        for label in labels {
-            let Some(id) = label["id"].as_str() else {
-                continue;
-            };
-            sqlx::query("INSERT INTO labels (id, account_id, name, type, color_bg, color_fg) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET name = excluded.name, type = excluded.type, color_bg = excluded.color_bg, color_fg = excluded.color_fg")
-                .bind(id).bind(account).bind(label["name"].as_str().unwrap_or(id))
-                .bind(label["type"].as_str().unwrap_or("system"))
-                .bind(label["color"]["backgroundColor"].as_str())
-                .bind(label["color"]["textColor"].as_str())
-                .execute(&mut *db).await.map_err(db_error)?;
-        }
+    // Gmail always lists its own labels, so an empty answer is not one
+    let labels = response["labels"].as_array().filter(|labels| !labels.is_empty()).ok_or("Gmail labels unavailable")?;
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    let mut live = HashSet::new();
+    let mut changed = false;
+    for label in labels {
+        let Some(id) = label["id"].as_str() else { continue };
+        live.insert(id);
+        let look: LabelLook = (
+            Some(label["name"].as_str().unwrap_or(id).to_owned()),
+            Some(label["type"].as_str().unwrap_or("system").to_owned()),
+            text(&label["color"]["backgroundColor"]),
+            text(&label["color"]["textColor"]),
+        );
+        let written = match stored.get(id) {
+            Some(before) if *before == look => continue,
+            Some(before) => sqlx::query("UPDATE labels SET name = ?, type = ?, color_bg = ?, color_fg = ? WHERE account_id = ? AND id = ? AND name IS ? AND color_bg IS ? AND color_fg IS ?")
+                .bind(&look.0).bind(&look.1).bind(&look.2).bind(&look.3).bind(account).bind(id)
+                .bind(&before.0).bind(&before.2).bind(&before.3),
+            None => sqlx::query("INSERT OR IGNORE INTO labels (name, type, color_bg, color_fg, account_id, id) VALUES (?, ?, ?, ?, ?, ?)")
+                .bind(&look.0).bind(&look.1).bind(&look.2).bind(&look.3).bind(account).bind(id),
+        };
+        changed |= written.execute(&mut *db).await.map_err(db_error)?.rows_affected() > 0;
     }
-    Ok(())
+    let deleted = stored.iter().filter(|(id, look)| look.1.as_deref() == Some("user") && !live.contains(id.as_str()));
+    for (id, _) in deleted {
+        for table in ["DELETE FROM thread_labels WHERE account_id = ? AND label_id = ?", "DELETE FROM labels WHERE account_id = ? AND id = ?"] {
+            sqlx::query(table).bind(account).bind(id).execute(&mut *db).await.map_err(db_error)?;
+        }
+        changed = true;
+    }
+    Ok(changed)
 }
 
 fn gmail_header<'a>(message: &'a Value, name: &str) -> Option<&'a str> {
@@ -1634,7 +1683,7 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
         Err(error) => log::warn!("sent mail check failed: {}", error_category(&error)),
     }
     mark_sync(db, &account.id, Some("imap")).await?;
-    Ok(Synced { changed, deferred: withheld })
+    Ok(Synced { changed, relabeled: false, deferred: withheld })
 }
 
 fn folder_label(folder: &ImapFolder) -> (String, String, &'static str) {

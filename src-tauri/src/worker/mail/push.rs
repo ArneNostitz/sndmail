@@ -6,14 +6,20 @@ use std::sync::Arc;
 
 use tokio::sync::Notify;
 use tokio::time::Instant;
+use tokio_util::task::AbortOnDropHandle;
 
 use super::*;
-use crate::imap::idle::{hold, is_refusal, IdleEvent, Redial, NO_IDLE};
+use crate::imap::idle::{hold, is_refusal, Folder, IdleEvent, Redial, NO_FOLDER, NO_IDLE};
 
 const GMAIL_IMAP_HOST: &str = "imap.gmail.com";
 
 /// Network trouble this many times in a row is worth showing as a failure.
 const FAILURES_WORTH_SHOWING: u32 = 5;
+
+/// How many labels get a connection of their own. Gmail allows 15 connections
+/// per account, shared with the person's other mail apps: with the inbox and
+/// All Mail this takes 8 of them.
+const WATCHED_LABELS: usize = 6;
 
 /// Gmail's IMAP endpoint (host, port, security). Fixture runs point it at a
 /// local emulator or leave it unset, which turns the Gmail doorbell off so a
@@ -91,7 +97,7 @@ pub(super) async fn watch(
         let error = {
             let connection = async {
                 let Some(config) = config(&context, &http, &id).await? else { return Ok(()) };
-                hold(&config, &shutdown, |event| {
+                hold(&config, &Folder::Inbox, &shutdown, |event| {
                     if event == IdleEvent::Live { let _ = live.send(()); }
                     // `Live` rings too: mail that came in while nobody was
                     // connected is not announced.
@@ -120,6 +126,88 @@ pub(super) async fn watch(
         tokio::select! {
             _ = shutdown.cancelled() => return,
             _ = redial.notified() => {},
+            _ = tokio::time::sleep(delay) => {},
+        }
+    }
+}
+
+/// Gmail announces a change only on a connection to the folder it happens in,
+/// and to IMAP a label is a folder: labelled mail appears there and unlabelled
+/// mail leaves. So besides the inbox this listens to All Mail and to the labels
+/// used last. Losing one of these costs promptness, not mail, and is not shown
+/// as a problem: any other ring, or returning to the window, picks it all up.
+/// `relabeled` says that labels were made, renamed or deleted.
+pub(super) async fn watch_labels(
+    context: WorkerContext,
+    http: reqwest::Client,
+    id: String,
+    bell: Arc<Notify>,
+    relabeled: Arc<Notify>,
+) {
+    if gmail_endpoint().is_none() { return; }
+    let mut open: HashMap<Folder, AbortOnDropHandle<()>> = HashMap::new();
+    loop {
+        match label_names(&context, &id).await {
+            Ok(names) => {
+                open.retain(|folder, _| match folder {
+                    Folder::Named(name) => names.contains(name),
+                    _ => true,
+                });
+                let wanted = std::iter::once(Folder::AllMail).chain(names.into_iter().map(Folder::Named));
+                for folder in wanted {
+                    if open.len() > WATCHED_LABELS { break; }
+                    if open.contains_key(&folder) { continue; }
+                    let first = Duration::from_millis(500 * (open.len() as u64 + 1));
+                    let watcher = watch_folder(context.clone(), http.clone(), id.clone(), folder.clone(), bell.clone(), first);
+                    open.insert(folder, AbortOnDropHandle::new(tokio::spawn(watcher)));
+                }
+            }
+            Err(error) => log::warn!("labels to watch not read: {}", error_category(&error)),
+        }
+        relabeled.notified().await;
+    }
+}
+
+/// The person's own labels, the ones on the newest mail first.
+async fn label_names(context: &WorkerContext, account: &str) -> Result<Vec<String>, String> {
+    let mut db = open_db(context).await?;
+    sqlx::query_scalar("SELECT l.name FROM labels l WHERE l.account_id = ?1 AND l.type = 'user' ORDER BY (SELECT MAX(t.last_message_at) FROM thread_labels tl JOIN threads t ON t.account_id = tl.account_id AND t.id = tl.thread_id WHERE tl.account_id = ?1 AND tl.label_id = l.id) DESC, l.name")
+        .bind(account).fetch_all(&mut db).await.map_err(db_error)
+}
+
+async fn watch_folder(
+    context: WorkerContext,
+    http: reqwest::Client,
+    id: String,
+    folder: Folder,
+    bell: Arc<Notify>,
+    first: Duration,
+) {
+    let shutdown = context.shutdown();
+    let mut attempts = Redial::default();
+    let mut opened_before = false;
+    tokio::time::sleep(first).await;
+    loop {
+        let mut live_since = None;
+        let result = async {
+            let Some(config) = config(&context, &http, &id).await? else { return Ok(()) };
+            hold(&config, &folder, &shutdown, |event| {
+                if event == IdleEvent::Live {
+                    live_since = Some(Instant::now());
+                    // The inbox connection already rings when everything starts
+                    if !std::mem::replace(&mut opened_before, true) { return; }
+                }
+                bell.notify_one();
+            }).await
+        }.await;
+        let Err(error) = result else { return };
+        // A label hidden from IMAP or too many connections: not soon again
+        let unavailable = refused(&error) || error == NO_FOLDER
+            || error.starts_with("IMAP IDLE select") || error.contains("simultaneous connections");
+        let delay = attempts.after(live_since.map(|since| since.elapsed()), unavailable);
+        log::info!("label push ended, next attempt in {}s: {}", delay.as_secs(), error_category(&error));
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
             _ = tokio::time::sleep(delay) => {},
         }
     }

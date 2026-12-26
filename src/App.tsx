@@ -63,8 +63,9 @@ import { startSemanticSearchStatusObserver } from "./services/search/semanticSea
 
 /** How often a long initial sync pushes what it has stored so far to the UI. */
 const INCREMENTAL_REFRESH_MS = 1_500;
-/** Least time between two catch-ups when the window regains focus. */
-const FOCUS_CATCH_UP_MS = 60_000;
+/** Least time between two catch-ups when the window regains focus. Short, so
+ * that a label changed in Gmail's own window is there on switching back. */
+const FOCUS_CATCH_UP_MS = 10_000;
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { getGmailClient } from "./services/gmail/tokenManager";
 import { invoke } from "@tauri-apps/api/core";

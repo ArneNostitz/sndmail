@@ -33,10 +33,23 @@ class Mailbox(fixture.Handler):
     """A Gmail API mailbox whose history can lag behind the IMAP doorbell."""
     arrivals = []  # (history id, message id, visible from)
     histories = 0
+    user_labels = {"Label_1": "Work", "Label_2": "B\u00fccher/Neu"}
+    labelled = {}  # message id -> its labels
+    label_changes = []  # (history id, message id)
 
     @classmethod
     def deliver(cls, message_id, lag=0.0):
-        cls.arrivals.append((101 + len(cls.arrivals), message_id, time.monotonic() + lag))
+        cls.arrivals.append((cls.next_id(), message_id, time.monotonic() + lag))
+
+    @classmethod
+    def next_id(cls):
+        return 101 + len(cls.arrivals) + len(cls.label_changes)
+
+    @classmethod
+    def relabel(cls, message_id, labels):
+        """Change labels the way Gmail's own web page does."""
+        cls.labelled[message_id] = labels
+        cls.label_changes.append((cls.next_id(), message_id))
 
     def visible(self):
         return [a for a in self.arrivals if a[2] <= time.monotonic()]
@@ -46,11 +59,12 @@ class Mailbox(fixture.Handler):
         if self.headers.get("Authorization") != "Bearer fixture-access-new":
             self.send_error(401)
             return
-        latest = str(max([100] + [a[0] for a in self.visible()]))
+        latest = str(max([100] + [a[0] for a in self.visible()] + [c[0] for c in self.label_changes]))
         if url.path.endswith("/profile"):
             data = {"historyId": latest}
         elif url.path.endswith("/labels"):
-            data = {"labels": []}
+            data = {"labels": [{"id": "INBOX", "name": "INBOX", "type": "system"}] + [
+                {"id": id, "name": name, "type": "user"} for id, name in self.user_labels.items()]}
         elif url.path.endswith("/threads"):
             data = {"threads": []}
         elif url.path.endswith("/history"):
@@ -58,11 +72,14 @@ class Mailbox(fixture.Handler):
             start = int(parse_qs(url.query)["startHistoryId"][0])
             data = {"historyId": latest, "history": [
                 {"messagesAdded": [{"message": {"id": m, "threadId": f"t-{m}", "labelIds": ["INBOX"]}}]}
-                for h, m, _ in self.visible() if h > start]}
+                for h, m, _ in self.visible() if h > start] + [
+                {"id": str(h), "labelsAdded": [{"message": {"id": m, "threadId": f"t-{m}"}}]}
+                for h, m in self.label_changes if h > start]}
         else:
             message_id = url.path.rsplit("/t-", 1)[1]
             message = json.loads(json.dumps(fixture.MESSAGE))
-            message.update(id=message_id, threadId=f"t-{message_id}", snippet="Hello", labelIds=["INBOX"])
+            message.update(id=message_id, threadId=f"t-{message_id}", snippet="Hello",
+                           labelIds=self.labelled.get(message_id, ["INBOX"]))
             data = {"id": f"t-{message_id}", "messages": [message]}
         payload = json.dumps(data).encode()
         self.send_response(200)
@@ -170,6 +187,43 @@ def main():
             gap = until("mail that came in during a reconnect", lambda: stored("m-gap"))
             assert gap < 5, f"reconnect took {gap:.1f}s"
             until("push connection reopened", lambda: push_state("z-gmail")[0] == "connected")
+
+            # Labels changed in Gmail itself
+            def has_label(message_id, label):
+                return query("SELECT 1 FROM thread_labels WHERE thread_id=? AND label_id=?", f"t-{message_id}", label)
+
+            def names():
+                return dict(query("SELECT id, name FROM labels WHERE account_id='z-gmail' AND type='user'"))
+
+            folders = ["INBOX", "Work", "[Gmail]/Alle Nachrichten", "B&APw-cher/Neu"]
+            until("a connection for each label", lambda: fixture.GmailImap.folders() == sorted(folders))
+            time.sleep(16)  # the second looks of the reconnect
+            Mailbox.relabel("m-ring", ["INBOX", "Label_1"])
+            assert fixture.GmailImap.ring("Work") == 1
+            added = until("a label added in Gmail", lambda: has_label("m-ring", "Label_1"))
+            Mailbox.relabel("m-ring", ["INBOX"])
+            fixture.GmailImap.ring("Work", b"* 1 EXPUNGE\r\n")
+            removed = until("a label removed in Gmail", lambda: not has_label("m-ring", "Label_1"))
+            assert max(added, removed) < 4, (added, removed)
+
+            Mailbox.relabel("m-ring", ["INBOX", "Label_2"])
+            assert fixture.GmailImap.ring("B&APw-cher/Neu") == 1
+            until("a second label", lambda: has_label("m-ring", "Label_2"))
+            Mailbox.user_labels = {"Label_1": "Job", "Label_3": "New"}
+            fixture.GmailImap.ring("[Gmail]/Alle Nachrichten")
+            until("labels renamed, made and deleted in Gmail", lambda: names() == {"Label_1": "Job", "Label_3": "New"})
+            assert not has_label("m-ring", "Label_2"), "a deleted label stayed on its mail"
+            until("connections follow the labels", lambda: fixture.GmailImap.folders() == sorted(
+                ["INBOX", "[Gmail]/Alle Nachrichten", "Job", "New"]))
+            time.sleep(16)
+            quiet = Mailbox.histories
+            events = query("SELECT MAX(seq) FROM worker_change_events")
+            time.sleep(6)
+            assert Mailbox.histories == quiet, "the label connections ask without being told"
+            fixture.GmailImap.ring()
+            time.sleep(5)
+            assert query("SELECT MAX(seq) FROM worker_change_events") == events, "unchanged labels reported as a change"
+            print(f"PASS: label added {added:.1f}s, removed {removed:.1f}s; renamed, new and deleted labels follow")
             print(f"PASS: push {rang:.1f}s, late history {lagged:.1f}s, reconnect catch-up {gap:.1f}s, "
                   "no requests while idle, unaffected by a silent and a refusing server")
         except BaseException:

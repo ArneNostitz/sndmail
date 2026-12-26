@@ -34,6 +34,7 @@ import { TaskSidebar } from "@/components/tasks/TaskSidebar";
 import { ThreadTasksSection } from "@/components/tasks/ThreadTasksSection";
 import { SubjectWithTodos } from "@/components/tasks/SubjectWithTodos";
 import { TodoLinkLines } from "@/components/tasks/TodoLinkLines";
+import { useThreadLabelRefresh } from "@/hooks/useThreadLabelRefresh";
 import { useThreadTodos } from "@/hooks/useThreadTodos";
 import { useRevealTodo } from "@/hooks/useRevealTodo";
 import { useTaskStore } from "@/stores/taskStore";
@@ -131,6 +132,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
   useEffect(() => {
     if (threadAccountId && !accountLabelsLoaded) void useLabelStore.getState().loadAccountLabels([threadAccountId]);
   }, [threadAccountId, accountLabelsLoaded]);
+  useThreadLabelRefresh(threadAccountId, thread.id);
   const activeLabel = useActiveLabel();
   const threadLabels = userLabelsOf(labelsByAccount, threadAccountId ?? "", thread.labelIds)
     .filter((l) => l.id !== activeLabel);

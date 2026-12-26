@@ -297,7 +297,7 @@ def await_mail(path, deadline=20):
 
 
 class GmailImap(socketserver.StreamRequestHandler):
-    """Stands in for imap.gmail.com: XOAUTH2, SELECT INBOX, IDLE. The worker
+    """Stands in for imap.gmail.com: XOAUTH2, LIST, SELECT, IDLE. The worker
     uses it only as a doorbell, so nothing here serves mail."""
     logins = []
     idling = []
@@ -310,6 +310,9 @@ class GmailImap(socketserver.StreamRequestHandler):
         while True:
             line = self.rfile.readline()
             if not line:
+                with GmailImap.lock:
+                    if self in GmailImap.idling:
+                        GmailImap.idling.remove(self)
                 return
             line = line.decode(errors="replace").strip()
             if idle_tag and line.upper() == "DONE":
@@ -339,7 +342,11 @@ class GmailImap(socketserver.StreamRequestHandler):
                 with GmailImap.lock:
                     GmailImap.logins.append((fields.get("user"), fields.get("auth")))
             elif command in ("SELECT", "EXAMINE"):
+                self.folder = line.split(" ", 2)[2].strip('"')
                 self.wfile.write(b"* 1 EXISTS\r\n* OK [UIDVALIDITY 1] valid\r\n")
+            elif command == "LIST":
+                self.wfile.write(b'* LIST (\\HasNoChildren) "/" "INBOX"\r\n'
+                                 b'* LIST (\\All \\HasNoChildren) "/" "[Gmail]/Alle Nachrichten"\r\n')
             elif command == "IDLE":
                 self.wfile.write(b"+ idling\r\n")
                 self.wfile.flush()
@@ -361,12 +368,18 @@ class GmailImap(socketserver.StreamRequestHandler):
         self.wfile.flush()
 
     @classmethod
-    def ring(cls):
+    def folders(cls):
         with cls.lock:
-            for handler in cls.idling:
-                handler.wfile.write(b"* 2 EXISTS\r\n")
+            return sorted(handler.folder for handler in cls.idling)
+
+    @classmethod
+    def ring(cls, folder="INBOX", line=b"* 2 EXISTS\r\n"):
+        with cls.lock:
+            listening = [handler for handler in cls.idling if handler.folder == folder]
+            for handler in listening:
+                handler.wfile.write(line)
                 handler.wfile.flush()
-            return len(cls.idling)
+            return len(listening)
 
 
 def wake(data):

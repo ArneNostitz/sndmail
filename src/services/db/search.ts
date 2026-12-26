@@ -1,5 +1,5 @@
 import { getDb } from "./connection";
-import { parseSearchQuery } from "../search/searchParser";
+import { parseSearchQuery, type ParsedSearchQuery } from "../search/searchParser";
 import { buildSearchQuery, type SearchScope } from "../search/searchQueryBuilder";
 
 export interface SearchResult {
@@ -12,6 +12,8 @@ export interface SearchResult {
   snippet: string | null;
   match_excerpt: string | null;
   date: number;
+  /** Newest activity in the thread — what newest/oldest sorting goes by. */
+  thread_date: number;
   rank: number;
 }
 
@@ -31,5 +33,28 @@ export async function searchMessages(
   if (!ftsQuery) return [];
 
   const { sql, params } = buildSearchQuery(parseSearchQuery(ftsQuery), accountId, limit, scope);
+  return db.select<SearchResult[]>(sql, params);
+}
+
+/**
+ * Look the given messages up again under the filters of a search, ignoring its
+ * free text. The semantic index knows only what a message says; whether it is
+ * unread, from the right person or still in the folder being searched is
+ * something only the mail database can answer.
+ */
+export async function filterMessagesForSearch(
+  messageIds: string[],
+  parsed: ParsedSearchQuery,
+  accountId?: string,
+  scope: SearchScope = {},
+): Promise<SearchResult[]> {
+  if (messageIds.length === 0) return [];
+  const db = await getDb();
+  const { sql, params } = buildSearchQuery(
+    { ...parsed, freeText: "" },
+    accountId,
+    messageIds.length,
+    { ...scope, messageIds },
+  );
   return db.select<SearchResult[]>(sql, params);
 }

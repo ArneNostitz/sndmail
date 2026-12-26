@@ -55,6 +55,7 @@ import {
   startPreCacheManager,
   stopPreCacheManager,
 } from "./services/attachments/preCacheManager";
+import { startBodyTextBackfill } from "./services/search/bodyTextBackfill";
 import {
   startUpdateChecker,
   stopUpdateChecker,
@@ -139,6 +140,7 @@ export default function App() {
   const [moveToFolderState, setMoveToFolderState] = useState<{ open: boolean; threadIds: string[] }>({ open: false, threadIds: [] });
   const deepLinkCleanupRef = useRef<(() => void) | undefined>(undefined);
   const workerChangeCleanupRef = useRef<(() => void) | undefined>(undefined);
+  const bodyTextCleanupRef = useRef<(() => void) | null>(null);
 
   // Sync bridge: router state → Zustand stores (temporary)
   useRouterSyncBridge();
@@ -484,6 +486,7 @@ export default function App() {
         startBundleChecker();
         startQueueProcessor();
         startPreCacheManager();
+        bodyTextCleanupRef.current = startBodyTextBackfill();
 
         // Initialize notifications. Not awaited: on a bundled macOS build the
         // first run shows the system permission prompt, and the rest of
@@ -531,6 +534,7 @@ export default function App() {
       stopBundleChecker();
       stopQueueProcessor();
       stopPreCacheManager();
+      bodyTextCleanupRef.current?.();
       stopUpdateChecker();
       unregisterComposeShortcut();
       deepLinkCleanupRef.current?.();

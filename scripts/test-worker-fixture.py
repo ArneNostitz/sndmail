@@ -42,8 +42,23 @@ MESSAGE = {
 NEW_MESSAGE = json.loads(json.dumps(MESSAGE))
 NEW_MESSAGE["id"] = "m-fixture-2"
 NEW_MESSAGE["snippet"] = "Your verification code is 764321"
-NEW_MESSAGE["payload"]["headers"][2]["value"] = "Your verification code is 764321"
-NEW_MESSAGE["payload"]["body"]["data"] = base64.urlsafe_b64encode(b"Your verification code is 764321").decode().rstrip("=")
+# An HTML-only mail, whose colours look like codes, with a picture in its body.
+NEW_HTML = b'<p style="color:#202124">Your verification code</p><b>764321</b><img src="cid:logo">'
+NEW_MESSAGE["payload"] = {
+    "mimeType": "multipart/related",
+    "headers": [
+        *MESSAGE["payload"]["headers"][:2],
+        {"name": "Subject", "value": "Finish signing in"},
+        {"name": "Message-ID", "value": "<fixture-2@example.test>"},
+        {"name": "Authentication-Results", "value": "mx.example.test; spf=pass; dkim=pass; dmarc=pass (p=REJECT)"},
+    ],
+    "parts": [
+        {"mimeType": "text/html", "body": {"data": base64.urlsafe_b64encode(NEW_HTML).decode().rstrip("=")}},
+        {"mimeType": "image/png", "filename": "", "headers": [
+            {"name": "Content-ID", "value": "<logo>"}, {"name": "Content-Disposition", "value": "inline"},
+        ], "body": {"attachmentId": "picture-1", "size": 12}},
+    ],
+}
 TRASH_MESSAGE = json.loads(json.dumps(MESSAGE))
 TRASH_MESSAGE.update(id="m-trash", threadId="t-trash", labelIds=["TRASH"], snippet="Old trash", internalDate=str(NOW_MS - 60_000))
 TRASH_MESSAGE["payload"]["headers"][2]["value"] = "Old trash"
@@ -161,7 +176,7 @@ def database(path):
             body_html TEXT, body_text TEXT, body_cached INTEGER, raw_size INTEGER, internal_date INTEGER,
             list_unsubscribe TEXT, list_unsubscribe_post TEXT, message_id_header TEXT,
             references_header TEXT, in_reply_to_header TEXT, disposition_notification_to TEXT,
-            is_read_receipt INTEGER DEFAULT 0,
+            auth_results TEXT, is_read_receipt INTEGER DEFAULT 0,
             PRIMARY KEY(account_id,id));
         CREATE VIRTUAL TABLE messages_fts USING fts5(subject,from_name,from_address,body_text,snippet,
             content='messages',content_rowid='rowid',tokenize='trigram');
@@ -366,6 +381,11 @@ def main():
                 time.sleep(0.1)
             else:
                 raise AssertionError("Gmail IDLE push did not trigger History delta")
+            with sqlite3.connect(data / "sndmail.db") as db:
+                auth_results = db.execute("SELECT auth_results FROM messages WHERE id='m-fixture-2'").fetchone()[0]
+                assert json.loads(auth_results)["aggregate"] == "pass"
+                assert db.execute("SELECT content_id, is_inline FROM attachments WHERE message_id='m-fixture-2'").fetchall() == [("logo", 1)]
+                assert db.execute("SELECT COUNT(*) FROM worker_mail_notifications").fetchone()[0] == 0, "a code mail was also announced as new mail"
             assert Handler.rate_limit_responses == 1, "transient Gmail 403 was not retried"
             if HOLD_SECONDS:
                 with sqlite3.connect(data / "sndmail.db") as db:

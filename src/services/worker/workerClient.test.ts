@@ -6,10 +6,14 @@ const state = vi.hoisted(() => ({
   pendingSyncs: 0,
   accountPhase: "syncing" as string,
   accountError: null as string | null,
+  helperReady: true,
+  permission: "authorized",
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string) => {
+    if (command === "worker_ensure_installed") return true;
+    if (command === "worker_is_ready") return state.helperReady;
     if (command === "worker_wake") {
       state.status = { phase: "syncing", error: null, account_id: "account-1", updated_at: 2 };
     }
@@ -23,6 +27,7 @@ vi.mock("@/services/db/connection", () => ({
       if (query.includes("worker_resync_requests")) return [{ count: state.pendingResyncs }];
       if (query.includes("worker_sync_requests")) return [{ count: state.pendingSyncs }];
       if (query.includes("worker_mail_account_status")) return [{ account_id: "account-1", phase: state.accountPhase, error: state.accountError }];
+      if (query.includes("worker_notification_status")) return [{ permission: state.permission }];
       return [];
     }),
     execute: vi.fn(async (query: string) => {
@@ -37,7 +42,8 @@ vi.mock("@/stores/toastStore", () => ({ notify: vi.fn(), reportError: vi.fn() })
 vi.mock("@/stores/uiStore", () => ({ useUIStore: { getState: vi.fn(() => ({ setSyncState: vi.fn() })) } }));
 vi.mock("./postprocess", () => ({ drainWorkerPostprocessQueue: vi.fn() }));
 
-import { requestWorkerResync, wakeBackgroundWorkerAndWait } from "./workerClient";
+import { notify } from "@/stores/toastStore";
+import { attachBackgroundWorker, requestWorkerResync, wakeBackgroundWorkerAndWait } from "./workerClient";
 
 describe("background worker sync waiting", () => {
   beforeEach(() => {
@@ -98,5 +104,50 @@ describe("background worker sync waiting", () => {
     state.pendingSyncs = 0;
     await vi.advanceTimersByTimeAsync(500);
     await rejection;
+  });
+});
+
+describe("starting the background helper", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(notify).mockClear();
+    state.helperReady = true;
+    state.permission = "authorized";
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it("does not hold up the app or warn while a helper needs a few seconds", async () => {
+    state.helperReady = false;
+    await expect(attachBackgroundWorker()).resolves.toBe(true);
+    await vi.advanceTimersByTimeAsync(12_000);
+    state.helperReady = true;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("warns once about a helper that never starts", async () => {
+    state.helperReady = false;
+    await attachBackgroundWorker();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(notify).mock.calls[0]?.[1]).toBe("Background mail did not start");
+  });
+
+  it("says when macOS blocks the helper's notifications", async () => {
+    state.permission = "denied";
+    await attachBackgroundWorker();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(notify).mock.calls[0]?.[4]?.[0]?.label).toBe("Open System Settings");
+  });
+
+  it("stays quiet when the refusal on record is out of date", async () => {
+    state.permission = "denied";
+    await attachBackgroundWorker();
+    await vi.advanceTimersByTimeAsync(3_000);
+    state.permission = "authorized";
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(notify).not.toHaveBeenCalled();
   });
 });

@@ -111,7 +111,7 @@ export function LabelDialog() {
     }
     const { labeled, failed } = await labelSender(accountId, address, label);
     const count = `${labeled} existing conversation${labeled === 1 ? "" : "s"} labeled. New emails get the label too.`;
-    if (failed > 0) reportError(`Could not label everything from ${address}`, `${failed} conversations failed. ${count}`);
+    if (failed > 0) reportError(`Could not label everything from ${address}`, `${failed} conversation${failed === 1 ? "" : "s"} failed. ${count}`);
     else notify("success", `“${label.name}” is on emails from ${address}`, count);
   };
 

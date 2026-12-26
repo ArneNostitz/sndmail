@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const uiState = {
   inboxViewMode: "unified",
   settingsOpen: false,
+  readingPanePosition: "right",
   toggleSidebar: vi.fn(),
   toggleSettings: vi.fn(() => {
     uiState.settingsOpen = !uiState.settingsOpen;
@@ -14,8 +15,12 @@ const uiState = {
 vi.mock("@/stores/uiStore", () => ({
   useUIStore: { getState: () => uiState },
 }));
+const row = (id: string) => ({ id, accountId: `acc-${id}`, isStarred: false });
 const threadState = {
-  threads: [],
+  threads: [] as ReturnType<typeof row>[],
+  visibleThreadIds: [] as string[],
+  threadMap: new Map<string, ReturnType<typeof row>>(),
+  cachedThreads: new Map<string, ReturnType<typeof row>>(),
   selectedThreadIds: new Set(),
   removeThread: vi.fn(),
   removeThreads: vi.fn(),
@@ -27,6 +32,7 @@ const threadState = {
 vi.mock("@/stores/threadStore", () => ({
   useThreadStore: { getState: () => threadState },
 }));
+const routeState = { selectedId: null as string | null };
 const composerState = {
   isOpen: false,
   openComposer: vi.fn(),
@@ -42,6 +48,7 @@ const defaultKeyMap = {
   "action.archive": "e",
   "action.summarizeThread": "z",
   "nav.escape": "Escape",
+  "action.star": "s",
 };
 let shortcutKeyMap = { ...defaultKeyMap };
 vi.mock("@/stores/composerStore", () => ({
@@ -65,7 +72,7 @@ vi.mock("@/router/navigate", () => ({
   navigateToThread: vi.fn(),
   navigateBack: vi.fn(),
   getActiveLabel: () => "inbox",
-  getSelectedThreadId: () => null,
+  getSelectedThreadId: () => routeState.selectedId,
 }));
 vi.mock("@/services/emailActions", () => ({
   archiveThread: vi.fn(),
@@ -90,6 +97,8 @@ vi.mock("@/services/gmail/syncManager", () => ({ triggerSync: vi.fn() }));
 
 import { renderHook } from "@testing-library/react";
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
+import { navigateToThread } from "@/router/navigate";
+import { starThread } from "@/services/emailActions";
 
 describe("useKeyboardShortcuts", () => {
   beforeEach(() => {
@@ -305,5 +314,44 @@ describe("useKeyboardShortcuts", () => {
     );
 
     expect(composerState.closeComposer).toHaveBeenCalledTimes(1);
+  });
+
+  describe("in a search or a filtered list", () => {
+    beforeEach(() => {
+      // The mailbox page behind the search shares one mail with the results
+      threadState.threads = ["inbox-1", "hit-2", "inbox-3"].map(row);
+      threadState.threadMap = new Map(threadState.threads.map((t) => [t.id, t]));
+      threadState.cachedThreads = new Map(["hit-1", "hit-2", "hit-3"].map((id) => [id, row(id)]));
+      threadState.visibleThreadIds = ["hit-1", "hit-2", "hit-3"];
+    });
+    afterEach(() => {
+      threadState.threads = [];
+      threadState.threadMap = new Map();
+      threadState.cachedThreads = new Map();
+      threadState.visibleThreadIds = [];
+      routeState.selectedId = null;
+    });
+
+    const press = (key: string) => {
+      renderHook(() => useKeyboardShortcuts());
+      window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    };
+
+    it.each([
+      ["ArrowDown", "hit-2", "hit-3"],
+      ["ArrowUp", "hit-2", "hit-1"],
+      ["ArrowDown", "hit-3", "hit-3"],
+      ["ArrowDown", "inbox-1", "hit-1"],
+    ])("%s from %s opens %s", (key, from, to) => {
+      routeState.selectedId = from;
+      press(key);
+      expect(navigateToThread).toHaveBeenCalledWith(to);
+    });
+
+    it("acts on a hit through the mailbox it belongs to", () => {
+      routeState.selectedId = "hit-3";
+      press("s");
+      expect(starThread).toHaveBeenCalledWith("acc-hit-3", "hit-3", [], true);
+    });
   });
 });

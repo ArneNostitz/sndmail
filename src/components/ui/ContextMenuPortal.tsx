@@ -3,6 +3,7 @@ import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { menuSurface, menuRow, menuHover, menuFont } from "./menuStyles";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { useThreadStore } from "@/stores/threadStore";
+import { findThread } from "@/stores/threadLookup";
 import { useTaskStore } from "@/stores/taskStore";
 import { listedAccountIds, useAccountStore } from "@/stores/accountStore";
 import { getActiveLabel, navigateToLabel } from "@/router/navigate";
@@ -255,7 +256,10 @@ function ThreadMenu({
   onSnooze: (target: { threads: { id: string; accountId: string }[] }) => void;
 }) {
   const threadId = data["threadId"] as string;
-  const threads = useThreadStore((s) => s.threads);
+  // Subscribed to both, so a search hit outside the loaded page is found too
+  const threadMap = useThreadStore((s) => s.threadMap);
+  const cachedThreads = useThreadStore((s) => s.cachedThreads);
+  const threadById = (id: string) => findThread({ threadMap, cachedThreads }, id);
   const selectedThreadIds = useThreadStore((s) => s.selectedThreadIds);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const activeLabel = getActiveLabel();
@@ -277,7 +281,7 @@ function ThreadMenu({
     : [threadId];
   const isMulti = targetIds.length > 1;
 
-  const thread = threads.find((t) => t.id === threadId);
+  const thread = threadById(threadId);
   const threadAccountId = thread?.accountId ?? activeAccountId;
   if (!thread || !threadAccountId) {
     return <ContextMenu items={[]} position={position} onClose={onClose} />;
@@ -287,7 +291,7 @@ function ThreadMenu({
   // whichever mailbox the sidebar happens to have selected. A multi-selection
   // can span accounts too.
   const accountFor = (id: string): string =>
-    threads.find((t) => t.id === id)?.accountId || threadAccountId;
+    threadById(id)?.accountId || threadAccountId;
 
   const isTrashView = activeLabel === "trash";
   const isDraftsView = activeLabel === "drafts";
@@ -405,7 +409,7 @@ function ThreadMenu({
 
   const handleToggleRead = async () => {
     for (const id of targetIds) {
-      const t = threads.find((th) => th.id === id);
+      const t = threadById(id);
       if (!t) continue;
       await markThreadRead(accountFor(id), id, [], !t.isRead);
     }
@@ -413,7 +417,7 @@ function ThreadMenu({
 
   const handleToggleStar = async () => {
     for (const id of targetIds) {
-      const t = threads.find((th) => th.id === id);
+      const t = threadById(id);
       if (!t) continue;
       await starThread(accountFor(id), id, [], !t.isStarred);
     }
@@ -421,7 +425,7 @@ function ThreadMenu({
 
   const handleTogglePin = async () => {
     for (const id of targetIds) {
-      const t = threads.find((th) => th.id === id);
+      const t = threadById(id);
       if (!t) continue;
       const newPinned = !t.isPinned;
       useThreadStore.getState().updateThread(id, { isPinned: newPinned });
@@ -447,7 +451,7 @@ function ThreadMenu({
 
   const handleToggleMute = async () => {
     for (const id of targetIds) {
-      const t = threads.find((th) => th.id === id);
+      const t = threadById(id);
       if (!t) continue;
       const newMuted = !t.isMuted;
       if (newMuted) {
@@ -488,7 +492,7 @@ function ThreadMenu({
 
   const handleToggleLabel = async (labelId: string) => {
     for (const id of targetIds) {
-      const t = useThreadStore.getState().threads.find((th) => th.id === id);
+      const t = findThread(useThreadStore.getState(), id);
       if (!t) continue;
       const hasLabel = t.labelIds.includes(labelId);
       if (hasLabel) {

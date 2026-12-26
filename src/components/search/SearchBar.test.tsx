@@ -42,21 +42,44 @@ describe("SearchBar", () => {
     expect(screen.getByRole("button", { name: "Has attachments" })).toBeInTheDocument();
   });
 
-  it("shows the anchored search options on hover and while the field is focused", async () => {
+  const filters = () => screen.queryByRole("group", { name: "Search filters" });
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  // The delay, then the fade, which only starts once React has rendered
+  const fadeOut = async () => { await wait(1200); await wait(200); };
+
+  it("shows the options on hover and lets them go soon after", async () => {
     render(<SearchBar />);
-    const input = screen.getByRole("textbox");
-    const searchArea = input.parentElement!.parentElement!;
+    const searchArea = screen.getByRole("textbox").parentElement!.parentElement!;
 
     fireEvent.mouseEnter(searchArea);
-    expect(screen.getByRole("group", { name: "Search filters" })).toBeInTheDocument();
+    await wait(10_000);
+    expect(filters()).toBeInTheDocument();
     fireEvent.mouseLeave(searchArea);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2000);
-    });
-    expect(screen.queryByRole("group", { name: "Search filters" })).toBeNull();
+    await fadeOut();
+    expect(filters()).toBeNull();
+  });
 
+  it("fades the options after the last keystroke, until typing or hover brings them back", async () => {
+    vi.mocked(searchMessages).mockResolvedValue([]);
+    render(<SearchBar />);
+    const input = screen.getByRole("textbox");
     fireEvent.focus(input);
-    expect(screen.getByRole("group", { name: "Search filters" })).toBeInTheDocument();
+    expect(filters()).toBeNull();
+
+    fireEvent.change(input, { target: { value: "inv" } });
+    await wait(1000);
+    fireEvent.change(input, { target: { value: "invoice" } });
+    await wait(1000);
+    expect(filters()).toBeInTheDocument();
+    await fadeOut();
+    expect(filters()).toBeNull();
+
+    fireEvent.change(input, { target: { value: "invoices" } });
+    expect(filters()).toBeInTheDocument();
+    await fadeOut();
+    expect(filters()).toBeNull();
+    fireEvent.mouseEnter(input.parentElement!.parentElement!);
+    expect(filters()).toBeInTheDocument();
   });
 
   it("adds and removes preset operators without discarding the typed search", () => {

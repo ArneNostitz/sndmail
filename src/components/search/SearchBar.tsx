@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from "react";
+import { CSSTransition } from "react-transition-group";
 import { searchMessages } from "@/services/db/search";
 import { useAccountStore, listedAccountIds } from "@/stores/accountStore";
 import { useThreadStore, type SearchMatch } from "@/stores/threadStore";
@@ -38,6 +39,9 @@ const searchPresets = [
   { label: "Unread", token: "is:unread", needsValue: false },
 ] as const;
 
+/** How long the options stay after the last keystroke or the pointer leaving. */
+const OPTIONS_LINGER_MS = 1200;
+
 function hasIncompleteOperator(query: string): boolean {
   return /(?:^|\s)(?:from|to|subject|before|after|label):\s*$/i.test(query);
 }
@@ -66,23 +70,29 @@ export function SearchBar() {
   const [error, setError] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [revision, setRevision] = useState(0);
-  const [focused, setFocused] = useState(false);
   const [hovered, setHovered] = useState(false);
-  const [showSearchOptions, setShowSearchOptions] = useState(false);
-  const hideOptionsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Tabbing into the options, or an open sort menu, keeps them on screen
+  const [panelFocused, setPanelFocused] = useState(false);
+  const [typing, setTyping] = useState(false);
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const optionsRef = useRef<HTMLDivElement | null>(null);
+  // Hover and typing bring the options up; focus alone does not, or they
+  // would cover the results for as long as the cursor sits in the field.
+  // A failed search says so only here, so it keeps them open.
+  const showSearchOptions = hovered || typing || panelFocused || error !== null;
 
-  useEffect(() => {
-    if (focused || hovered) {
-      if (hideOptionsTimerRef.current) clearTimeout(hideOptionsTimerRef.current);
-      hideOptionsTimerRef.current = null;
-      setShowSearchOptions(true);
-    } else {
-      hideOptionsTimerRef.current = setTimeout(() => setShowSearchOptions(false), 2000);
-    }
-    return () => {
-      if (hideOptionsTimerRef.current) clearTimeout(hideOptionsTimerRef.current);
-    };
-  }, [focused, hovered]);
+  const lingerOptions = useCallback(() => {
+    setTyping(true);
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = setTimeout(() => setTyping(false), OPTIONS_LINGER_MS);
+  }, []);
+  const hideOptions = useCallback(() => {
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    setTyping(false);
+  }, []);
+  useEffect(() => () => {
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+  }, []);
 
   const currentName =
     smartFolder?.name ??
@@ -221,6 +231,7 @@ export function SearchBar() {
   }, []);
 
   const handleChange = (value: string) => {
+    lingerOptions();
     useThreadStore.getState().setSearch(value, value.trim() ? new Set() : null);
   };
 
@@ -251,6 +262,7 @@ export function SearchBar() {
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
       useThreadStore.getState().clearSearch();
+      hideOptions();
       inputRef.current?.blur();
     }
   };
@@ -259,7 +271,10 @@ export function SearchBar() {
     <div
       className="relative pb-2"
       onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseLeave={() => {
+        setHovered(false);
+        lingerOptions();
+      }}
     >
       <div className="relative">
         <Search
@@ -273,16 +288,6 @@ export function SearchBar() {
           value={searchQuery}
           onChange={(e) => handleChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          onFocus={() => setFocused(true)}
-          onBlur={(event) => {
-            const relatedTarget = event.relatedTarget;
-            if (
-              !(relatedTarget instanceof Node) ||
-              !event.currentTarget.parentElement?.parentElement?.contains(relatedTarget)
-            ) {
-              setFocused(false);
-            }
-          }}
           placeholder="Search... (from: to: has:attachment)"
           className="w-full bg-bg-secondary/80 text-text-primary text-sm pl-9 pr-14 py-2.5 rounded-full shadow-[inset_0_1px_1px_rgba(80,66,50,0.06)] focus:bg-white focus:ring-2 focus:ring-accent/15 focus:outline-none placeholder:text-text-tertiary"
         />
@@ -307,15 +312,29 @@ export function SearchBar() {
           </div>
         )}
       </div>
-      {showSearchOptions && (
-        <div className="absolute right-0 top-full z-50 w-[min(26rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] rounded-xl border border-border-primary bg-bg-primary p-3 shadow-xl">
+      <CSSTransition nodeRef={optionsRef} in={showSearchOptions} timeout={200} classNames="fade" unmountOnExit>
+        <div
+          ref={optionsRef}
+          onFocus={(event) => {
+            if (event.target instanceof HTMLSelectElement || event.target.matches(":focus-visible")) {
+              setPanelFocused(true);
+            }
+          }}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setPanelFocused(false);
+          }}
+          className="absolute right-0 top-full z-50 w-[min(26rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] rounded-xl border border-border-primary bg-bg-primary p-3 shadow-xl"
+        >
           <div className="space-y-2">
             <label className="flex items-center gap-2 text-xs text-text-secondary">
               Sort
               <select
                 aria-label="Sort search results"
                 value={sort}
-                onChange={(event) => setSort(event.target.value as typeof sort)}
+                onChange={(event) => {
+                  setSort(event.target.value as typeof sort);
+                  event.target.blur();
+                }}
                 className="rounded border border-border-primary bg-bg-primary px-2 py-1 text-text-primary"
               >
                 <option value="newest">Newest first</option>
@@ -405,7 +424,7 @@ export function SearchBar() {
             )}
           </div>
         </div>
-      )}
+      </CSSTransition>
       <InputDialog
         isOpen={showSaveModal}
         onClose={() => setShowSaveModal(false)}

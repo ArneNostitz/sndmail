@@ -475,6 +475,12 @@ body {
 .modal-exit-active { opacity: 0; transition: opacity var(--anim-fast) ease-in; }
 .modal-exit-active .modal-panel { transform: scale(0.95); transition: transform var(--anim-fast) ease-in; }
 
+/* CSSTransition: fade (search options) */
+.fade-enter { opacity: 0; }
+.fade-enter-active { opacity: 1; transition: opacity var(--anim-fast) ease-out; }
+.fade-exit { opacity: 1; }
+.fade-exit-active { opacity: 0; transition: opacity 200ms ease-in; }
+
 /* CSSTransition: slide-up (backdrop fades in independently, panel slides up) */
 .slide-up-enter .slide-up-panel { opacity: 0; transform: translateY(16px); }
 .slide-up-enter-active .slide-up-panel { opacity: 1; transform: translateY(0); transition: opacity var(--anim-normal) ease-out, transform var(--anim-normal) ease-out; }

@@ -18,6 +18,36 @@ type LabelTarget =
   | { kind: "threads"; threads: TargetThread[] }
   | { kind: "sender"; accountId: string; address: string; labelIds: string[] };
 
+const WIDTH = 224;
+const FULL_HEIGHT = 340;
+const MIN_HEIGHT = 200;
+
+/**
+ * Where the list opens: under the row being labeled, or above it near the
+ * bottom, so neither that row nor the open email is covered. With several rows,
+ * or none in view, it goes over the sidebar.
+ */
+function placeBeside(threadId: string | null): React.CSSProperties {
+  const row = threadId && document.querySelector(`[data-thread-id="${CSS.escape(threadId)}"]`);
+  if (row) {
+    const { left, top, bottom, width } = row.getBoundingClientRect();
+    let list = { top: 0, bottom: window.innerHeight };
+    for (let el = row.parentElement; el; el = el.parentElement) {
+      if (/auto|scroll/.test(getComputedStyle(el).overflowY)) { list = el.getBoundingClientRect(); break; }
+    }
+    const below = Math.min(list.bottom, window.innerHeight) - bottom - 8;
+    const above = top - Math.max(list.top, 0) - 8;
+    const room = Math.max(below, above);
+    if (bottom > list.top && top < list.bottom && room >= MIN_HEIGHT) {
+      const size = { left: left + 6, width: Math.min(width - 12, 384), maxHeight: Math.min(room, FULL_HEIGHT) };
+      return below >= FULL_HEIGHT || below >= above
+        ? { ...size, top: bottom + 4 }
+        : { ...size, bottom: window.innerHeight - top + 4 };
+    }
+  }
+  return { left: 8, top: 96, width: WIDTH, maxHeight: FULL_HEIGHT };
+}
+
 type Checked = "all" | "some" | "none";
 
 /**
@@ -28,6 +58,7 @@ type Checked = "all" | "some" | "none";
 export function LabelDialog() {
   const [target, setTarget] = useState<LabelTarget | null>(null);
   const [open, setOpen] = useState(false);
+  const [place, setPlace] = useState<React.CSSProperties>({});
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -37,7 +68,8 @@ export function LabelDialog() {
   const accounts = useAccountStore((s) => s.accounts);
 
   useEffect(() => {
-    const show = (next: LabelTarget) => {
+    const show = (next: LabelTarget, threadId: string | null) => {
+      setPlace(placeBeside(threadId));
       setQuery("");
       setIndex(0);
       setTarget(next);
@@ -50,12 +82,13 @@ export function LabelDialog() {
         const thread = findThread(store, id);
         return thread ? [{ accountId: thread.accountId, threadId: id, labelIds: thread.labelIds }] : [];
       });
-      if (threads.length > 0) show({ kind: "threads", threads });
+      if (threads.length > 0) show({ kind: "threads", threads }, threads.length === 1 ? threads[0]!.threadId : null);
     };
     const onSender = async (e: Event) => {
-      const { accountId, address } = (e as CustomEvent<{ accountId: string; address: string }>).detail;
+      const { accountId, address, threadId } = (e as CustomEvent<{ accountId: string; address: string; threadId?: string }>).detail;
       try {
-        show({ kind: "sender", accountId, address, labelIds: await getSenderLabelIds(accountId, address) });
+        const labelIds = await getSenderLabelIds(accountId, address);
+        show({ kind: "sender", accountId, address, labelIds }, threadId ?? null);
       } catch (err) {
         reportError("Could not read the mail rules", err);
       }
@@ -67,6 +100,25 @@ export function LabelDialog() {
       window.removeEventListener("sndmail-label-sender", onSender);
     };
   }, []);
+
+  // Nothing covers the rest of the window, so the email can still be scrolled;
+  // a click outside closes the list. A click in the email body lands in its
+  // iframe and only shows here as lost focus.
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!overlayRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onBlur = () => {
+      if (document.activeElement?.tagName === "IFRAME") setOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [open]);
 
   const accountIds = useMemo(
     () => !target ? [] : target.kind === "sender" ? [target.accountId] : [...new Set(target.threads.map((t) => t.accountId))],
@@ -169,21 +221,15 @@ export function LabelDialog() {
       nodeRef={overlayRef}
       onEnter={() => inputRef.current?.focus()}
     >
-      <div
-        ref={overlayRef}
-        className="fixed inset-0 z-50 flex items-start justify-center pt-[20vh]"
-        onClick={(e) => { if (e.target === e.currentTarget) setOpen(false); }}
-        onKeyDown={handleKeyDown}
-      >
-        <div className="glass-backdrop pointer-events-none absolute inset-0" />
+      <div ref={overlayRef} className="fixed z-50" style={place} onKeyDown={handleKeyDown}>
         <div
           role="dialog"
-          aria-modal="true"
           aria-label={title}
-          className="glass-modal relative w-full max-w-md overflow-hidden rounded-lg border border-border-primary bg-bg-primary"
+          style={{ maxHeight: place.maxHeight }}
+          className="glass-modal flex flex-col overflow-hidden rounded-lg border border-border-primary bg-bg-primary"
         >
-          <div className="truncate px-3 pt-2.5 text-xs text-text-tertiary">{title}</div>
-          <div className="flex items-center gap-2 border-b border-border-secondary px-3 py-2">
+          <div className="shrink-0 truncate px-3 pt-2.5 text-xs text-text-tertiary">{title}</div>
+          <div className="flex shrink-0 items-center gap-2 border-b border-border-secondary px-3 py-2">
             <Search size={16} className="shrink-0 text-text-tertiary" />
             <input
               ref={inputRef}
@@ -193,7 +239,7 @@ export function LabelDialog() {
               placeholder="Find or create a label"
               aria-label="Find or create a label"
               readOnly={usesFolders}
-              className="flex-1 bg-transparent text-sm text-text-primary outline-none placeholder:text-text-tertiary"
+              className="min-w-0 flex-1 bg-transparent text-sm text-text-primary outline-none placeholder:text-text-tertiary"
             />
           </div>
           {usesFolders ? (
@@ -202,7 +248,7 @@ export function LabelDialog() {
               email can only be in one. Use Move to Folder instead.
             </p>
           ) : (
-            <div ref={listRef} role="listbox" aria-label="Labels" className="max-h-64 overflow-y-auto py-1">
+            <div ref={listRef} role="listbox" aria-label="Labels" className="min-h-0 flex-1 overflow-y-auto py-1">
               {matches.map((label, i) => {
                 const checked = checkedState(label);
                 return (

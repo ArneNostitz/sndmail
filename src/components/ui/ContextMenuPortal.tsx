@@ -244,7 +244,7 @@ function SidebarNavMenu({
 }
 
 /** "Label This Sender", for anyone but the user. */
-function labelSenderItems(accountId: string | null, address: string | null | undefined): ContextMenuItem[] {
+function labelSenderItems(accountId: string | null, address: string | null | undefined, threadId: string): ContextMenuItem[] {
   const sender = address?.trim().toLowerCase();
   const { accounts } = useAccountStore.getState();
   if (!accountId || !sender || accounts.some((a) => a.email.toLowerCase() === sender)) return [];
@@ -253,7 +253,7 @@ function labelSenderItems(accountId: string | null, address: string | null | und
     label: "Label This Sender",
     icon: Tags,
     action: () => {
-      window.dispatchEvent(new CustomEvent("sndmail-label-sender", { detail: { accountId, address: sender } }));
+      window.dispatchEvent(new CustomEvent("sndmail-label-sender", { detail: { accountId, address: sender, threadId } }));
     },
   }];
 }
@@ -598,7 +598,7 @@ function ThreadMenu({
         window.dispatchEvent(new CustomEvent("sndmail-label-threads", { detail: { threadIds: [...targetIds] } }));
       },
     },
-    ...(isMulti ? [] : labelSenderItems(threadAccountId, thread.fromAddress)),
+    ...(isMulti ? [] : labelSenderItems(threadAccountId, thread.fromAddress, threadId)),
     {
       id: "move-to-folder",
       label: "Move to Folder",
@@ -801,7 +801,7 @@ function MessageMenu({
       action: handleForward,
     },
     { id: "sep-1", label: "", separator: true },
-    ...labelSenderItems(accountId, fromAddress),
+    ...labelSenderItems(accountId, fromAddress, threadId),
     {
       id: "copy-text",
       label: "Copy Message Text",

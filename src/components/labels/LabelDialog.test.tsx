@@ -105,4 +105,23 @@ describe("LabelDialog", () => {
     fireEvent.click(screen.getByText("Work"));
     await waitFor(() => expect(stopLabelingSender).toHaveBeenCalledWith("a", "bob@x.com", "Label_1"));
   });
+
+  it("leaves the email readable: beside its row, nothing over the window, a click outside closes it", async () => {
+    const row = document.createElement("div");
+    row.dataset.threadId = "t2";
+    document.body.append(row);
+    const at = (top: number) => {
+      row.getBoundingClientRect = () => ({ left: 200, top, bottom: top + 60, width: 340 }) as DOMRect;
+      open("sndmail-label-threads", { threadIds: ["t2"] });
+      const box = screen.getByRole("dialog").parentElement!;
+      return { top: box.style.top, bottom: box.style.bottom };
+    };
+    expect(document.querySelector(".glass-backdrop")).toBeNull();
+    expect(at(100)).toEqual({ top: "164px", bottom: "" });
+    expect(document.querySelector(".glass-backdrop")).toBeNull();
+    expect(at(window.innerHeight - 80)).toEqual({ top: "", bottom: "84px" });
+    fireEvent.pointerDown(row);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    row.remove();
+  });
 });

@@ -752,11 +752,13 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Multi-select & batch actions",
         summary: "Select multiple threads for bulk operations.",
         description:
-          "Click threads to toggle their selection. Shift+click to select a range from the last selected thread to the clicked one. Once you have multiple threads selected, any action you take (archive, trash, star, label, etc.) applies to all of them at once. Keyboard shortcuts also work on your selection — press e to archive all selected threads, # to trash them, etc.",
+          "Cmd+click a thread (Ctrl+click on Windows and Linux) to select or unselect just that one. The open thread counts as selected. Shift+click selects a range from the last selected thread to the clicked one, and Shift+Up or Shift+Down grows or shrinks the selection row by row. A plain click clears the selection and opens that thread. Once you have multiple threads selected, any action you take (archive, trash, star, label, etc.) applies to all of them at once. Keyboard shortcuts also work on your selection — press e to archive all selected threads, # to trash them, etc.",
         tips: [
           { text: "Select all threads", shortcutId: "action.selectAll" },
           { text: "Select range from current position", shortcutId: "action.selectFromHere" },
-          { text: "Click to toggle individual thread selection." },
+          { text: "Extend selection down", shortcutId: "action.selectNext" },
+          { text: "Extend selection up", shortcutId: "action.selectPrev" },
+          { text: "Cmd+click to select or unselect a single thread." },
           { text: "Shift+click to select a range of threads." },
           { text: "All keyboard actions (archive, trash, star) work on the selection." },
           { text: "Press Escape to clear the selection." },

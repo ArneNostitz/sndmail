@@ -474,6 +474,13 @@ async function executeAction(actionId: string): Promise<void> {
       }
       break;
     }
+    case "action.selectNext":
+    case "action.selectPrev": {
+      // With the reading pane off, an open thread covers the list
+      if (selectedId && useUIStore.getState().readingPanePosition === "hidden") break;
+      useThreadStore.getState().extendSelection(actionId === "action.selectNext" ? 1 : -1);
+      break;
+    }
     case "action.selectAll": {
       useThreadStore.getState().selectAll();
       break;

@@ -174,6 +174,67 @@ describe("threadStore", () => {
     });
   });
 
+  describe("picking rows with the keyboard and Cmd+click", () => {
+    const store = () => useThreadStore.getState();
+    const picked = () => [...store().selectedThreadIds].sort();
+    beforeEach(() => {
+      store().setVisibleThreadIds(["a", "b", "c", "d", "e"]);
+      store().selectThread("b");
+    });
+
+    it("extends from the open mail, and shrinks again on the way back", () => {
+      store().extendSelection(1);
+      store().extendSelection(1);
+      expect(picked()).toEqual(["b", "c", "d"]);
+      store().extendSelection(-1);
+      expect(picked()).toEqual(["b", "c"]);
+      store().extendSelection(-1);
+      store().extendSelection(-1);
+      expect(picked()).toEqual(["a", "b"]);
+      expect(store().selectedThreadId).toBe("b");
+    });
+
+    it("stops at the ends of the list", () => {
+      for (let i = 0; i < 9; i++) store().extendSelection(1);
+      expect(picked()).toEqual(["b", "c", "d", "e"]);
+    });
+
+    it("starts at the first row when no mail is open, or the open one is not listed", () => {
+      store().selectThread(null);
+      store().extendSelection(1);
+      expect(picked()).toEqual(["a"]);
+      store().selectThread("elsewhere");
+      store().extendSelection(1);
+      expect(picked()).toEqual(["a"]);
+      store().extendSelection(1);
+      expect(picked()).toEqual(["a", "b"]);
+    });
+
+    it("passes over a row that is fading out", () => {
+      useThreadStore.setState({ removingThreadIds: new Set(["c"]) });
+      store().extendSelection(1);
+      expect(picked()).toEqual(["b", "d"]);
+      useThreadStore.setState({ removingThreadIds: new Set() });
+    });
+
+    it("Cmd+click adds and removes one row, counting the open mail as selected", () => {
+      store().toggleThreadSelection("d");
+      expect(picked()).toEqual(["b", "d"]);
+      store().toggleThreadSelection("d");
+      expect(picked()).toEqual(["b"]);
+      store().toggleThreadSelection("d");
+      store().toggleThreadSelection("b");
+      expect(picked()).toEqual(["d"]);
+    });
+
+    it("keeps Cmd+clicked rows outside the range that Shift+arrow moves", () => {
+      store().toggleThreadSelection("d");
+      store().extendSelection(1);
+      store().extendSelection(-1);
+      expect(picked()).toEqual(["b", "d"]);
+    });
+  });
+
   describe("threadMap", () => {
     it("should build threadMap when setting threads", () => {
       useThreadStore.getState().setThreads([mockThread, mockThread2]);

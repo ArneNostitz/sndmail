@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { ThreadCard } from "./ThreadCard";
 import type { Thread } from "@/stores/threadStore";
 
@@ -12,16 +12,22 @@ vi.mock("@dnd-kit/core", () => ({
   }),
 }));
 
+let selected = new Set<string>();
+const { toggleThreadSelection, clearMultiSelect } = vi.hoisted(() => ({
+  toggleThreadSelection: vi.fn(),
+  clearMultiSelect: vi.fn(),
+}));
+
 vi.mock("@/stores/threadStore", () => ({
   useThreadStore: Object.assign(
     (selector: (s: Record<string, unknown>) => unknown) =>
       selector({
-        selectedThreadIds: new Set(),
+        selectedThreadIds: selected,
         removingThreadIds: new Set(),
-        toggleThreadSelection: vi.fn(),
+        toggleThreadSelection,
         selectThreadRange: vi.fn(),
       }),
-    { getState: () => ({ selectedThreadIds: new Set() }) },
+    { getState: () => ({ selectedThreadIds: selected, clearMultiSelect }) },
   ),
 }));
 
@@ -215,5 +221,21 @@ describe("ThreadCard - who spoke last", () => {
       );
       expect(screen.queryByTestId("thread-folder")).not.toBeInTheDocument();
     });
+  });
+
+  it("drops the selection and opens the mail on a plain click", () => {
+    selected = new Set(["t1", "t2"]);
+    const onClick = vi.fn();
+    render(<ThreadCard thread={makeThread()} isSelected={false} onClick={onClick} />);
+
+    fireEvent.click(screen.getByRole("button"), { metaKey: true });
+    expect(toggleThreadSelection).toHaveBeenCalledWith("t1");
+    expect(onClick).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button"));
+    expect(clearMultiSelect).toHaveBeenCalledTimes(1);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(toggleThreadSelection).toHaveBeenCalledTimes(1);
+    selected = new Set();
   });
 });

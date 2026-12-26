@@ -720,14 +720,17 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadIdKey, activeLabel, activeCategory, activeAccountId, accountScopeKey]);
 
-  // Auto-scroll selected thread into view (triggered by keyboard navigation)
-  useEffect(() => {
-    if (!selectedThreadId || !scrollContainerRef.current) return;
-    const el = scrollContainerRef.current.querySelector(`[data-thread-id="${CSS.escape(selectedThreadId)}"]`);
-    if (el) {
-      el.scrollIntoView({ block: "nearest" });
-    }
-  }, [selectedThreadId]);
+  // Auto-scroll into view the thread that was opened, or the row Shift+arrow
+  // has reached (triggered by keyboard navigation)
+  const selectionHeadId = useThreadStore((s) => s.selectionHeadId);
+  const scrollToThread = useCallback((id: string | null) => {
+    if (!id) return;
+    scrollContainerRef.current
+      ?.querySelector(`[data-thread-id="${CSS.escape(id)}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, []);
+  useEffect(() => scrollToThread(selectedThreadId), [selectedThreadId, scrollToThread]);
+  useEffect(() => scrollToThread(selectionHeadId), [selectionHeadId, scrollToThread]);
 
   // Listen for sync completion to reload (debounced to avoid waterfall from multiple emitters)
   useEffect(() => {

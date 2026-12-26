@@ -159,6 +159,7 @@ Custom window events: `sndmail-sync-done`, `sndmail-sync-progress`, `sndmail-tog
 | `Ctrl+,` | Open/close settings |
 | `Ctrl+Shift+E` | Toggle sidebar |
 | `Ctrl+Enter` | Send email (in composer) |
+| `Shift+↓` / `Shift+↑` | Extend or shrink the selection |
 | `Ctrl+A` | Select all threads |
 | `Ctrl+Shift+A` | Select all threads from current position |
 | `g` then `i` | Go to Inbox |
@@ -173,7 +174,7 @@ Custom window events: `sndmail-sync-done`, `sndmail-sync-progress`, `sndmail-tog
 | `g` then `k` | Go to Tasks |
 | `g` then `a` | Go to Attachments |
 
-Multi-select: click to toggle, Shift+click for range. All keyboard actions work on multi-selected threads.
+Multi-select: `Cmd`+click toggles one row (the open mail counts as selected, so the first Cmd+click keeps it), Shift+click for a range, `Shift+↓`/`Shift+↑` move the end of the range (`threadStore.extendSelection`, measured from `selectionAnchorId`). A plain click always drops the selection and opens that one mail. All keyboard actions work on multi-selected threads.
 
 ## Styling
 

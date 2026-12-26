@@ -26,19 +26,23 @@ export async function confirmDelete(
 }
 
 /**
- * Deleting everything one sender wrote is always asked about: the mail is
- * mostly not on screen, so the count is the only thing that shows its size.
+ * Deleting everything one sender wrote in a folder is always asked about: the
+ * mail is mostly not on screen, so the count is what shows its size.
  */
 export function confirmDeleteFromSender(
   sender: string,
   count: number,
+  folder: string,
+  permanent: boolean,
   isOwnAddress: boolean,
 ): Promise<boolean> {
   const emails = count === 1 ? "the 1 email" : `all ${count} emails`;
   return ask(
-    `Move ${emails} from ${sender} to Trash? Emails sent to this address and replies from others stay.`
+    (permanent
+      ? `Permanently delete ${emails} from ${sender} in ${folder}? This cannot be undone.`
+      : `Move ${emails} from ${sender} in ${folder} to Trash? Other folders, emails sent to this address and replies from others are not touched.`)
       + (isOwnAddress ? "\n\nThis is one of your own addresses, so emails you sent from it are included." : ""),
-    false,
+    permanent,
     "Delete all from sender",
   );
 }

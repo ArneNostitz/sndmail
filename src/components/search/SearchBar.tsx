@@ -9,7 +9,7 @@ import { Search, X, FolderPlus, Brain } from "lucide-react";
 import { useActiveLabel } from "@/hooks/useRouteNavigation";
 import { useLabelStore } from "@/stores/labelStore";
 import { parseSearchQuery } from "@/services/search/searchParser";
-import { resolveQueryTokens } from "@/services/search/smartFolderQuery";
+import { folderName, folderScope } from "@/services/search/folderScope";
 import {
   isSemanticSearchReady,
   semanticSearch,
@@ -17,19 +17,6 @@ import {
 import { mergeSemanticHits } from "@/services/search/semanticSearchMerge";
 
 import { Tooltip } from "@/components/ui/Tooltip";
-const folderIds: Record<string, string[]> = {
-  inbox: ["INBOX"],
-  conversations: ["INBOX", "SENT"],
-  sent: ["SENT"],
-  drafts: ["DRAFT"],
-  spam: ["SPAM"],
-  trash: ["TRASH"],
-  starred: ["STARRED"],
-  snoozed: ["SNOOZED"],
-  all: [],
-  everywhere: [],
-};
-
 const searchPresets = [
   { label: "From", token: "from:", needsValue: true },
   { label: "To", token: "to:", needsValue: true },
@@ -60,7 +47,8 @@ export function SearchBar() {
     s.folders.find((f) => `smart-folder:${f.id}` === activeLabel),
   );
   const accountKey = useAccountStore((s) => listedAccountIds(s).join(","));
-  const [scope, setScope] = useState("current");
+  const scope = useThreadStore((s) => s.searchScope);
+  const setScope = useThreadStore((s) => s.setSearchScope);
   const [sort, setSort] = useState<"newest" | "oldest" | "relevance">("newest");
   const [semanticEnabled, setSemanticEnabled] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -84,15 +72,10 @@ export function SearchBar() {
     };
   }, [focused, hovered]);
 
-  const currentName =
-    smartFolder?.name ??
-    labels.find((l) => l.id === activeLabel)?.name ??
-    (activeLabel === "all"
-      ? "All mail"
-      : activeLabel.charAt(0).toUpperCase() + activeLabel.slice(1));
+  const currentName = folderName(activeLabel, labels, smartFolder);
   useEffect(() => {
     setScope("current");
-  }, [activeLabel, accountKey]);
+  }, [activeLabel, accountKey, setScope]);
   useEffect(() => {
     const refresh = () => setRevision((v) => v + 1);
     window.addEventListener("sndmail-sync-done", refresh);
@@ -114,28 +97,15 @@ export function SearchBar() {
       try {
         const folder = scope === "current" ? activeLabel : scope;
         const parsedQuery = parseSearchQuery(searchQuery);
-        const labelIds =
-          folderIds[folder] ??
-          (folder.startsWith("smart-folder:") ? [] : [folder]);
+        const folderFilter = folderScope(folder, scope === "current" ? smartFolder : null);
         const hits = await searchMessages(
           searchQuery,
           unifiedInbox ? undefined : (activeAccountId ?? undefined),
           500,
           {
             accountIds: accountKey ? accountKey.split(",") : [],
-          labelIds,
-          sort,
-            excludeSpamTrash:
-              folder !== "everywhere" &&
-              folder !== "spam" &&
-              folder !== "trash",
-            ...(scope === "current" && smartFolder
-              ? {
-                  savedQuery: parseSearchQuery(
-                    resolveQueryTokens(smartFolder.query),
-                  ),
-                }
-              : {}),
+            sort,
+            ...folderFilter,
           },
         );
         const matches = new Map<string, SearchMatch>();
@@ -171,11 +141,8 @@ export function SearchBar() {
             );
             mergeSemanticHits(response.hits ?? [], matches, {
               accountIds: accountKey ? accountKey.split(",") : [],
-              labelIds,
-              excludeSpamTrash:
-                folder !== "everywhere" &&
-                folder !== "spam" &&
-                folder !== "trash",
+              labelIds: folderFilter.labelIds,
+              excludeSpamTrash: folderFilter.excludeSpamTrash,
               labels,
             });
           } catch {

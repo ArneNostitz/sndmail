@@ -93,12 +93,36 @@ beforeEach(() => {
 
 describe("deleting everything from a sender", () => {
   it("takes exactly that sender's mail and leaves mail to them, replies and lookalikes", async () => {
+    label = "all";
     await deleteAllFromSender(HELLO, ["a"]);
 
     expect(confirmDialog.mock.calls[0]![0]).toContain("all 2 emails");
     expect(moved()).toEqual(["old", "theirs"]);
     expect(await shown("talk")).toEqual(["mine", "colleague"]);
     expect(await shown("lookalike")).toEqual(["say", "named"]);
+  });
+
+  it("takes only what is in the folder on screen", async () => {
+    thread("binned", ["TRASH"], [["gone", HELLO]]);
+    await deleteAllFromSender(HELLO, ["a"]);
+    expect(confirmDialog.mock.calls[0]![0]).toContain("in Inbox to Trash");
+    expect(moved()).toEqual(["theirs"]);
+
+    label = "sent";
+    await deleteAllFromSender(HELLO, ["a"]);
+    expect(moved()).toEqual(["old", "theirs"]);
+
+    await deleteAllFromSender(HELLO, ["a"]);
+    expect(confirmDialog).toHaveBeenCalledTimes(2);
+  });
+
+  it("deletes for good what the sender has in Trash, and nothing else", async () => {
+    thread("binned", ["TRASH"], [["gone", HELLO], ["reply", ME]]);
+    label = "trash";
+    await deleteAllFromSender(HELLO, ["a"]);
+    expect(confirmDialog.mock.calls[0]![0]).toContain("Permanently delete the 1 email");
+    expect(provider.permanentDelete.mock.calls).toEqual([["binned", ["gone"]]]);
+    expect(provider.trash).not.toHaveBeenCalled();
   });
 
   it("deletes nothing when the question is declined", async () => {

@@ -144,12 +144,14 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
       return;
     }
     const query = `from:${sender}`;
-    const { searchQuery, setSearch, clearSearch } = useThreadStore.getState();
+    const { searchQuery, setSearch, setSearchScope, clearSearch } = useThreadStore.getState();
     // Clicking again reverses the search and returns to the mailbox view
     if (searchQuery === query) {
       clearSearch();
       return;
     }
+    // Always the folder on screen, whatever an earlier search was set to
+    setSearchScope("current");
     setSearch(query, new Set());
   }, [selectedThread, accountIds]);
 
@@ -808,7 +810,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
                 ? "Select a thread to search by its sender"
                 : `${searchQuery === `from:${selectedThread.fromAddress}`
                     ? "Clear this search and go back to the mailbox"
-                    : `Show all messages from ${selectedThread.fromAddress}`}. ⌥-click moves all of them to Trash.`}><button
+                    : `Show all messages from ${selectedThread.fromAddress} in this folder`}. ⌥-click ${activeLabel === "trash" ? "deletes them for good" : "moves them all to Trash"}.`}><button
             onClick={handleShowAllFromSender}
             aria-label="Show all messages from this sender"
             disabled={!selectedThread?.fromAddress}

@@ -730,7 +730,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Whole conversation: hold ⌥ while you press Delete or click the bin, or right-click and choose Delete Whole Conversation." },
           { text: "The first delete asks what Delete should take. Tick Remember my selection to keep the answer, and change it later in Settings > Composing > Behavior." },
           { text: "One email only: hover it in the conversation and click the bin, right-click it and choose Delete This Email, or select it and press Delete." },
-          { text: "Everything from one sender: select one of their emails and ⌥-click the person icon next to the search box. It asks first and shows the count. Emails sent to them and replies from others stay." },
+          { text: "Everything from one sender in the folder you are in: select one of their emails and ⌥-click the person icon next to the search box. It asks first and shows the count. Other folders, emails sent to them and replies from others stay." },
           { text: "Deleting in Trash is permanent and always asks. It takes only what is in Trash, even if the rest of the conversation is elsewhere." },
           { text: "Archived threads return to inbox when new replies arrive." },
         ],

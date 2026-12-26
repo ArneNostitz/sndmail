@@ -43,6 +43,8 @@ interface ThreadState {
   isLoading: boolean;
   searchQuery: string;
   searchThreadIds: Set<string> | null; // null = no active search
+  /** Folder the search covers; "current" is the one on screen. */
+  searchScope: string;
   searchMatches: Map<string, SearchMatch>;
   /**
    * Ids of the rows the list is actually showing, in display order.
@@ -86,6 +88,7 @@ interface ThreadState {
     matches?: Map<string, SearchMatch>,
   ) => void;
   clearSearch: () => void;
+  setSearchScope: (scope: string) => void;
   /**
    * When a search is cleared with a thread selected, this id tells the list
    * to load the page that contains it so the row stays in context.
@@ -102,6 +105,7 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
   isLoading: false,
   searchQuery: "",
   searchThreadIds: null,
+  searchScope: "current",
   searchMatches: new Map(),
   visibleThreadIds: [],
   removingThreadIds: new Set<string>(),
@@ -249,5 +253,6 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
     set({ searchQuery: query, searchThreadIds: threadIds, searchMatches }),
   clearSearch: () =>
     set({ searchQuery: "", searchThreadIds: null, searchMatches: new Map() }),
+  setSearchScope: (searchScope) => set({ searchScope }),
   setFocusThreadIdOnSearchClear: (id) => set({ focusThreadIdOnSearchClear: id }),
 }));

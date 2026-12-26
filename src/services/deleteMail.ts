@@ -1,5 +1,6 @@
 import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
 import { getSetting, setSetting } from "@/services/db/settings";
+import { searchMessages } from "@/services/db/search";
 import { getSmartFolderById } from "@/services/db/smartFolders";
 import {
   getMessageIdsByTrash,
@@ -17,10 +18,12 @@ import {
 } from "@/services/emailActions";
 import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
 import { getGmailClient } from "@/services/gmail/tokenManager";
+import { folderName, folderScope } from "@/services/search/folderScope";
 import { parseSearchQuery } from "@/services/search/searchParser";
 import { getActiveLabel } from "@/router/navigate";
 import { useAccountStore } from "@/stores/accountStore";
 import { DELETE_SCOPE_SETTING, useDeleteScopeStore, type DeleteScope } from "@/stores/deleteScopeStore";
+import { useLabelStore } from "@/stores/labelStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { notify, reportError } from "@/stores/toastStore";
 import { confirmDelete, confirmDeleteFromSender } from "@/utils/confirmDelete";
@@ -37,15 +40,19 @@ import { confirmDelete, confirmDeleteFromSender } from "@/utils/confirmDelete";
  * 4. Inside Trash a delete is permanent and takes only what is in Trash.
  */
 
-const key = (accountId: string, threadId: string) => `${accountId}\n${threadId}`;
+const key = (accountId: string, id: string) => `${accountId}\n${id}`;
+
+/** The smart folder a sidebar label stands for, if it is one. */
+async function openSmartFolder(label: string) {
+  if (!label.startsWith("smart-folder:")) return null;
+  return getSmartFolderById(label.slice("smart-folder:".length));
+}
 
 /** The sender the list on screen is filtered by, if any. */
 async function listedSender(): Promise<string | undefined> {
   const { searchThreadIds, searchQuery } = useThreadStore.getState();
   if (searchThreadIds !== null) return parseSearchQuery(searchQuery).from;
-  const label = getActiveLabel();
-  if (!label.startsWith("smart-folder:")) return undefined;
-  const folder = await getSmartFolderById(label.slice("smart-folder:".length));
+  const folder = await openSmartFolder(getActiveLabel());
   return folder ? parseSearchQuery(folder.query).from : undefined;
 }
 
@@ -206,21 +213,31 @@ export async function deleteOneMessage(
 }
 
 /**
- * Move everything one address wrote to Trash, across the given mailboxes and
- * all folders. Works on messages, never on conversations: mail to the address
- * and other people's replies are not touched.
+ * Move everything one address wrote in the folder on screen to Trash; in Trash
+ * itself, delete it for good. Takes exactly what the sender search shows there.
+ * Works on messages, never on conversations: mail to the address and other
+ * people's replies are not touched.
  */
 export async function deleteAllFromSender(sender: string, accountIds: string[]): Promise<void> {
   try {
-    const messages = await getMessagesFromSender(accountIds, sender);
+    const label = getActiveLabel();
+    const permanent = label === "trash";
+    const smartFolder = await openSmartFolder(label);
+    const folder = folderName(label, useLabelStore.getState().labels, smartFolder);
+    const inFolder = new Set(
+      (await searchMessages(`from:${sender}`, undefined, -1, { accountIds, ...folderScope(label, smartFolder) }))
+        .map((hit) => key(hit.account_id, hit.message_id)),
+    );
+    const messages = (await getMessagesFromSender(accountIds, sender, { inTrash: permanent }))
+      .filter((m) => inFolder.has(key(m.account_id, m.id)));
     if (messages.length === 0) {
-      notify("info", `No emails from ${sender}`);
+      notify("info", `No emails from ${sender} in ${folder}`);
       return;
     }
     const own = await collectOwnAddresses(useAccountStore.getState().accounts, accountIds);
     const isOwn = own.some((address) => address.toLowerCase() === sender.trim().toLowerCase());
-    if (!(await confirmDeleteFromSender(sender, messages.length, isOwn))) return;
-    await sweep([...groupByThread(messages).values()], false);
+    if (!(await confirmDeleteFromSender(sender, messages.length, folder, permanent, isOwn))) return;
+    await sweep([...groupByThread(messages).values()], permanent);
   } catch (err) {
     reportError(`Could not delete the emails from ${sender}`, err);
   }

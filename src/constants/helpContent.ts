@@ -722,11 +722,13 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Archive & Trash",
         summary: "Remove from inbox or delete permanently.",
         description:
-          "Archive removes a thread from your inbox but keeps it in All Mail — it's still searchable and accessible. Deleting moves mail to Trash, and deleting inside Trash removes it for good. How much a delete takes depends on what you picked: one email inside a conversation takes only that email, a row in a list filtered by sender takes only that sender's emails, and a row in an ordinary list takes the whole conversation. Archived threads come back to your inbox if someone replies to them.",
+          "Archive removes a thread from your inbox but keeps it in All Mail — it's still searchable and accessible. Deleting moves mail to Trash, and deleting inside Trash removes it for good. How much a delete takes depends on what you picked: one email inside a conversation takes only that email, a row in a list filtered by sender takes only that sender's emails, and a row in an ordinary list takes the newest email, the one the row shows. Archived threads come back to your inbox if someone replies to them.",
         tips: [
           { text: "Archive", shortcutId: "action.archive" },
           { text: "Trash", shortcutId: "action.delete" },
           { text: "Also works with Delete or Backspace keys." },
+          { text: "Whole conversation: hold ⌥ while you press Delete or click the bin, or right-click and choose Delete Whole Conversation." },
+          { text: "The first delete asks what Delete should take. Tick Remember my selection to keep the answer, and change it later in Settings > Composing > Behavior." },
           { text: "One email only: hover it in the conversation and click the bin, right-click it and choose Delete This Email, or select it and press Delete." },
           { text: "Everything from one sender: select one of their emails and ⌥-click the person icon next to the search box. It asks first and shows the count. Emails sent to them and replies from others stay." },
           { text: "Deleting in Trash is permanent and always asks. It takes only what is in Trash, even if the rest of the conversation is elsewhere." },

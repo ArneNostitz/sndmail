@@ -33,7 +33,8 @@ sndmail is designed to be used entirely from the keyboard. All shortcuts are cus
 | `s` | Star / unstar |
 | `p` | Pin / unpin |
 | `m` | Mute / unmute thread |
-| `#` | Trash (permanent delete if already in trash) |
+| `#` | Trash the newest email (permanent delete if already in trash) |
+| `⌥ Delete` | Trash the whole conversation |
 | `!` | Spam / not spam |
 | `u` | Unsubscribe |
 | `t` | Create task from email (AI) |

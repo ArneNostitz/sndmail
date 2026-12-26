@@ -382,6 +382,7 @@ function ThreadMenu({
   };
 
   const handleDelete = () => deleteConversations(targets());
+  const handleDeleteWhole = () => deleteConversations(targets(), { whole: true });
 
   const handleToggleRead = async () => {
     for (const id of targetIds) {
@@ -544,6 +545,12 @@ function ThreadMenu({
       danger: isTrashView,
       action: handleDelete,
     },
+    ...(isTrashView ? [] : [{
+      id: "delete-conversation",
+      label: isMulti ? "Delete Whole Conversations" : "Delete Whole Conversation",
+      icon: Trash2,
+      action: handleDeleteWhole,
+    } as ContextMenuItem]),
     {
       id: "toggle-read",
       label: isRead ? "Mark as Unread" : "Mark as Read",

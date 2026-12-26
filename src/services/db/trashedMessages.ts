@@ -38,6 +38,29 @@ export async function getMessageIdsByTrash(
   };
 }
 
+/**
+ * The newest email of a conversation that is not in Trash. With `ownAddresses`
+ * it is the newest one from somebody else, which is the email an inbox row
+ * shows; a conversation the user only wrote in falls back to their own.
+ */
+export async function getNewestMessage(
+  accountId: string,
+  threadId: string,
+  ownAddresses: string[] = [],
+): Promise<(SenderMessage & { sender: string | null; emails: number }) | null> {
+  const db = await getDb();
+  const own = ownAddresses.map((_, i) => `$${i + 3}`).join(", ");
+  const rows = await db.select<(SenderMessage & { sender: string | null; emails: number })[]>(
+    `SELECT m.account_id, m.thread_id, m.id, COALESCE(NULLIF(m.from_name, ''), m.from_address) AS sender,
+            COUNT(*) OVER () AS emails
+     FROM messages m
+     WHERE m.account_id = $1 AND m.thread_id = $2 AND m.is_read_receipt = 0 AND NOT ${inTrashSql("m")}
+     ORDER BY ${own ? `LOWER(COALESCE(m.from_address, '')) IN (${own}), ` : ""}m.date DESC, m.id DESC LIMIT 1`,
+    [accountId, threadId, ...ownAddresses],
+  );
+  return rows[0] ?? null;
+}
+
 /** The conversation's row describes what is left of it. */
 async function refreshThreadSummary(accountId: string, threadId: string): Promise<void> {
   const db = await getDb();

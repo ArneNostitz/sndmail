@@ -473,9 +473,9 @@ export interface BulkTarget {
  * @param removes whether the action takes the thread out of the list, so the
  *   rows can fade together up front
  */
-export async function runBulkAction(
-  targets: BulkTarget[],
-  run: (target: BulkTarget) => Promise<unknown>,
+export async function runBulkAction<T extends BulkTarget>(
+  targets: T[],
+  run: (target: T) => Promise<unknown>,
   { removes = false, concurrency = BULK_CONCURRENCY } = {},
 ): Promise<{ failed: number }> {
   if (targets.length === 0) return { failed: 0 };

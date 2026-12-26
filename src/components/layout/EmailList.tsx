@@ -277,7 +277,8 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     return targets;
   }, [accountForThread]);
 
-  const handleBulkDelete = () => deleteConversations(selectedTargets());
+  const handleBulkDelete = (e: React.MouseEvent) =>
+    deleteConversations(selectedTargets(), { whole: e.altKey });
 
   const handleBulkArchive = async () => {
     if (multiSelectCount === 0) return;
@@ -916,7 +917,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
             >
               <Archive size={14} />
             </button></Tooltip>
-            <Tooltip content="Delete selected"><button
+            <Tooltip content="Delete selected. ⌥-click deletes whole conversations"><button
               onClick={handleBulkDelete}
 
               className="p-1.5 text-text-secondary hover:text-error hover:bg-bg-hover rounded transition-colors"

@@ -1,8 +1,10 @@
 import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
+import { getSetting, setSetting } from "@/services/db/settings";
 import { getSmartFolderById } from "@/services/db/smartFolders";
 import {
   getMessageIdsByTrash,
   getMessagesFromSender,
+  getNewestMessage,
   type SenderMessage,
 } from "@/services/db/trashedMessages";
 import {
@@ -18,6 +20,7 @@ import { getGmailClient } from "@/services/gmail/tokenManager";
 import { parseSearchQuery } from "@/services/search/searchParser";
 import { getActiveLabel } from "@/router/navigate";
 import { useAccountStore } from "@/stores/accountStore";
+import { DELETE_SCOPE_SETTING, useDeleteScopeStore, type DeleteScope } from "@/stores/deleteScopeStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { notify, reportError } from "@/stores/toastStore";
 import { confirmDelete, confirmDeleteFromSender } from "@/utils/confirmDelete";
@@ -28,7 +31,9 @@ import { confirmDelete, confirmDeleteFromSender } from "@/utils/confirmDelete";
  *
  * 1. One email deleted takes that email only.
  * 2. In a list filtered by sender, a delete takes that sender's emails only.
- * 3. A conversation deleted from an ordinary list goes whole.
+ * 3. In an ordinary list a delete takes the newest email, the one the row
+ *    shows. With ⌥ held it takes the whole conversation. The user is asked
+ *    which one a normal delete means until they have it remembered.
  * 4. Inside Trash a delete is permanent and takes only what is in Trash.
  */
 
@@ -75,23 +80,44 @@ function reportFailures(failed: number) {
 
 /** Trash the named messages of each group, or delete them for good. */
 async function sweep(groups: (BulkTarget & { ids: string[] })[], permanent: boolean) {
-  const idsOf = new Map(groups.map((g) => [key(g.accountId, g.threadId), g.ids]));
   // One row deleted by hand moves on to the next; a sweep fades out together
   if (groups.length === 1) leaveList(groups[0]!.threadId);
   const { failed } = await runBulkAction(
     groups,
-    ({ accountId, threadId }) => {
-      const ids = idsOf.get(key(accountId, threadId))!;
-      return orThrow((permanent ? permanentDeleteThread : trashThread)(accountId, threadId, ids));
-    },
+    ({ accountId, threadId, ids }) =>
+      orThrow((permanent ? permanentDeleteThread : trashThread)(accountId, threadId, ids)),
     { removes: groups.length > 1 },
   );
   reportFailures(failed);
   announce();
 }
 
-/** Delete the rows the user picked in the list on screen. */
-export async function deleteConversations(targets: BulkTarget[]): Promise<void> {
+/** What a normal delete takes here; null when the user backs out. */
+async function normalScope(
+  newest: { sender: string | null; emails: number }[],
+): Promise<{ scope: DeleteScope; asked: boolean } | null> {
+  // With one email each, both answers are the same
+  if (newest.every((m) => m.emails <= 1)) return { scope: "conversation", asked: false };
+  const saved = await getSetting(DELETE_SCOPE_SETTING);
+  if (saved === "newest" || saved === "conversation") return { scope: saved, asked: false };
+  const answer = await useDeleteScopeStore.getState().ask({
+    conversations: newest.length,
+    emails: newest.reduce((sum, m) => sum + m.emails, 0),
+    sender: newest.length === 1 ? newest[0]!.sender : null,
+  });
+  if (!answer) return null;
+  if (answer.remember) await setSetting(DELETE_SCOPE_SETTING, answer.scope);
+  return { scope: answer.scope, asked: true };
+}
+
+/**
+ * Delete the rows the user picked in the list on screen. `whole` is a delete
+ * with ⌥ held: the entire conversation, whatever the remembered choice.
+ */
+export async function deleteConversations(
+  targets: BulkTarget[],
+  { whole = false } = {},
+): Promise<void> {
   if (targets.length === 0) return;
   const label = getActiveLabel();
   const permanent = label === "trash";
@@ -115,7 +141,31 @@ export async function deleteConversations(targets: BulkTarget[]): Promise<void> 
     return;
   }
 
-  if (!(await confirmDelete(targets.length, permanent))) return;
+  let confirmed = false;
+  if (!whole && !permanent && label !== "drafts") {
+    const accountIds = [...new Set(targets.map((t) => t.accountId))];
+    const own = label === "inbox"
+      ? await collectOwnAddresses(useAccountStore.getState().accounts, accountIds)
+      : [];
+    const newest = (await Promise.all(targets.map(async (t) => {
+      const message = await getNewestMessage(t.accountId, t.threadId, own);
+      return message && { ...t, ...message };
+    }))).filter((m) => m !== null);
+    const choice = await normalScope(newest);
+    if (!choice) return;
+    confirmed = choice.asked;
+    if (choice.scope === "newest") {
+      if (!confirmed && !(await confirmDelete(newest.length, false, "email"))) return;
+      useThreadStore.getState().clearMultiSelect();
+      const { failed } = await runBulkAction(newest, (m) =>
+        orThrow(trashThread(m.accountId, m.threadId, [m.id])));
+      reportFailures(failed);
+      announce();
+      return;
+    }
+  }
+
+  if (!confirmed && !(await confirmDelete(targets.length, permanent))) return;
   useThreadStore.getState().clearMultiSelect();
   const { failed } = await runBulkAction(
     targets,

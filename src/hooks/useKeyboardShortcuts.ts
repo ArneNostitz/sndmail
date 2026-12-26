@@ -230,7 +230,7 @@ export function useKeyboardShortcuts() {
       }
       if (actionId) {
         e.preventDefault();
-        await executeAction(actionId);
+        await executeAction(actionId, e.altKey);
       }
     };
 
@@ -250,7 +250,7 @@ function selectedMessage(): { accountId: string; threadId: string; messageId: st
   return messageId && threadId && accountId ? { accountId, threadId, messageId } : null;
 }
 
-async function executeAction(actionId: string): Promise<void> {
+async function executeAction(actionId: string, altKey = false): Promise<void> {
   const threads = useThreadStore.getState().threads;
   const selectedId = getSelectedThreadId();
   const currentIdx = threads.findIndex((t) => t.id === selectedId);
@@ -399,13 +399,13 @@ async function executeAction(actionId: string): Promise<void> {
     }
     case "action.delete": {
       const multiDeleteIds = useThreadStore.getState().selectedThreadIds;
-      const message = multiDeleteIds.size === 0 ? selectedMessage() : null;
+      const message = multiDeleteIds.size === 0 && !altKey ? selectedMessage() : null;
       if (message) {
         await deleteOneMessage(message.accountId, message.threadId, message.messageId);
       } else if (multiDeleteIds.size > 0 && activeAccountId) {
-        await deleteConversations(targetsFor(multiDeleteIds));
+        await deleteConversations(targetsFor(multiDeleteIds), { whole: altKey });
       } else if (selectedId && activeAccountId) {
-        await deleteConversations(targetsFor([selectedId]));
+        await deleteConversations(targetsFor([selectedId]), { whole: altKey });
       }
       break;
     }

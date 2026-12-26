@@ -39,6 +39,7 @@ import { getMessagesForThread, getMessagesForThreads } from "./db/messages";
 import { getThreadsForAccounts } from "./db/threads";
 import { applyFiltersToMessages } from "./filters/filterEngine";
 import { useAccountStore } from "@/stores/accountStore";
+import { useDeleteScopeStore, type DeleteScopeAnswer } from "@/stores/deleteScopeStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { deleteAllFromSender, deleteConversations, deleteOneMessage } from "./deleteMail";
 
@@ -56,6 +57,13 @@ function thread(id: string, labels: string[], messages: [id: string, from: strin
   messages.forEach(([messageId, from, name], i) =>
     db.prepare("INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, snippet, date) VALUES (?, 'a', ?, ?, ?, ?, ?, ?)")
       .run(messageId, id, from, name ?? null, from === HELLO ? ME : HELLO, `text ${messageId}`, i + 1));
+}
+
+/** Stands in for the dialog, and keeps what it was asked. */
+function answerWith(answer: DeleteScopeAnswer | null) {
+  const ask = vi.fn().mockResolvedValue(answer);
+  useDeleteScopeStore.setState({ ask });
+  return ask;
 }
 
 const moved = () => provider.trash.mock.calls.flatMap((call) => call[1] as string[]).sort();
@@ -119,8 +127,52 @@ describe("deleting rows", () => {
     expect(await shown("talk")).toEqual(["mine", "colleague"]);
   });
 
-  it("takes the whole conversation from an ordinary list", async () => {
-    await deleteConversations([{ accountId: "a", threadId: "talk" }]);
+  const talk = [{ accountId: "a", threadId: "talk" }];
+
+  it("asks on the first delete and takes only the newest email", async () => {
+    const ask = answerWith({ scope: "newest", remember: false });
+    await deleteConversations(talk);
+    expect(ask).toHaveBeenCalledWith({ conversations: 1, emails: 3, sender: "sam@other.test" });
+    expect(moved()).toEqual(["colleague"]);
+    expect(await shown("talk")).toEqual(["theirs", "mine"]);
+
+    // In the inbox the row now shows their mail, not the user's later reply
+    await deleteConversations(talk);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(moved()).toEqual(["colleague", "theirs"]);
+  });
+
+  it("does not ask again once the choice is remembered", async () => {
+    const ask = answerWith({ scope: "newest", remember: true });
+    await deleteConversations(talk);
+    await deleteConversations(talk);
+    expect(ask).toHaveBeenCalledOnce();
+    expect(moved()).toEqual(["colleague", "theirs"]);
+  });
+
+  it("takes everything when the remembered choice is the conversation", async () => {
+    answerWith({ scope: "conversation", remember: true });
+    await deleteConversations(talk);
+    expect(moved()).toEqual(["colleague", "mine", "theirs"]);
+  });
+
+  it("deletes nothing when the question is closed", async () => {
+    answerWith(null);
+    await deleteConversations(talk);
+    expect(provider.trash).not.toHaveBeenCalled();
+  });
+
+  it("does not ask about a conversation of one email", async () => {
+    const ask = answerWith(null);
+    await deleteConversations([{ accountId: "a", threadId: "archived" }]);
+    expect(ask).not.toHaveBeenCalled();
+    expect(moved()).toEqual(["old"]);
+  });
+
+  it("takes the whole conversation with ⌥ held, without asking", async () => {
+    const ask = answerWith(null);
+    await deleteConversations(talk, { whole: true });
+    expect(ask).not.toHaveBeenCalled();
     expect(moved()).toEqual(["colleague", "mine", "theirs"]);
     expect((await getThreadsForAccounts(["a"], "INBOX", 50, 0, [ME])).map((t) => t.id)).toEqual(["lookalike"]);
   });

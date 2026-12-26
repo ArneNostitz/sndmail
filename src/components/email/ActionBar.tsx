@@ -119,9 +119,9 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
     await archiveThread(threadAccountId, thread.id, []);
   };
 
-  const handleDelete = async () => {
+  const handleDelete = async (e: React.MouseEvent) => {
     if (!threadAccountId) return;
-    await deleteConversations([{ accountId: threadAccountId, threadId: thread.id }]);
+    await deleteConversations([{ accountId: threadAccountId, threadId: thread.id }], { whole: e.altKey });
   };
 
   const handleSnooze = async (until: number) => {
@@ -274,7 +274,7 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
 
         {/* Keep the most common thread actions in the toolbar. */}
         <Tooltip content="Archive (e)"><Button variant="secondary" iconOnly icon={<Archive size={15} />} onClick={handleArchive}  /></Tooltip>
-        <Tooltip content="Delete (#)"><Button variant="secondary" iconOnly icon={<Trash2 size={15} />} onClick={handleDelete}  /></Tooltip>
+        <Tooltip content="Delete (#). ⌥-click deletes the whole conversation"><Button variant="secondary" iconOnly icon={<Trash2 size={15} />} onClick={handleDelete}  /></Tooltip>
         <Tooltip content={thread.isStarred ? "Unstar (s)" : "Star (s)"}><Button
           variant="secondary"
           iconOnly

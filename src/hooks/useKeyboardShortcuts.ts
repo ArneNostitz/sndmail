@@ -279,12 +279,12 @@ async function executeAction(actionId: string, altKey = false): Promise<void> {
 
   switch (actionId) {
     case "nav.next": {
-      const next = threads.slice(currentIdx + 1).find(stays);
+      const next = threads.slice(currentIdx + 1).find(stays) ?? threads[currentIdx];
       if (next) navigateToThread(next.id);
       break;
     }
     case "nav.prev": {
-      const prev = currentIdx < 0 ? threads.find(stays) : threads.slice(0, currentIdx).reverse().find(stays);
+      const prev = currentIdx < 0 ? threads.find(stays) : threads.slice(0, currentIdx).reverse().find(stays) ?? threads[currentIdx];
       if (prev) navigateToThread(prev.id);
       break;
     }

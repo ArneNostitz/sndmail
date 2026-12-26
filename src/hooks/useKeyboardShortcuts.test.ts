@@ -32,16 +32,17 @@ const composerState = {
   openComposer: vi.fn(),
   closeComposer: vi.fn(),
 };
-const defaultKeyMap = {
-  "app.askInbox": "i",
-  "app.commandPalette": "/",
-  "app.toggleSidebar": "Ctrl+Shift+E",
-  "app.settings": "Ctrl+,",
-  "app.help": "?",
-  "action.selectAll": "Ctrl+A",
-  "action.archive": "e",
-  "action.summarizeThread": "z",
-  "nav.escape": "Escape",
+const defaultKeyMap: Record<string, string[]> = {
+  "app.askInbox": ["i"],
+  "app.commandPalette": ["Ctrl+Shift+P"],
+  "app.search": ["Ctrl+K"],
+  "app.toggleSidebar": ["Ctrl+Shift+E"],
+  "app.settings": ["Ctrl+,"],
+  "app.help": ["?"],
+  "action.selectAll": ["Ctrl+A"],
+  "action.archive": ["e"],
+  "action.summarizeThread": ["z"],
+  "nav.escape": ["Escape"],
 };
 let shortcutKeyMap = { ...defaultKeyMap };
 vi.mock("@/stores/composerStore", () => ({
@@ -115,7 +116,7 @@ describe("useKeyboardShortcuts", () => {
   });
 
   it("dispatches an action rebound to Cmd+Shift+letter", () => {
-    shortcutKeyMap = { ...defaultKeyMap, "app.askInbox": "Cmd+Shift+I" };
+    shortcutKeyMap = { ...defaultKeyMap, "app.askInbox": ["Cmd+Shift+I"] };
     renderHook(() => useKeyboardShortcuts());
 
     const listener = vi.fn();
@@ -132,8 +133,51 @@ describe("useKeyboardShortcuts", () => {
     window.removeEventListener("sndmail-toggle-ask-inbox", listener);
   });
 
+  it("opens the command palette on Cmd+Shift+P", () => {
+    renderHook(() => useKeyboardShortcuts());
+    const listener = vi.fn();
+    window.addEventListener("sndmail-toggle-command-palette", listener);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", metaKey: true, shiftKey: true, bubbles: true }));
+    expect(listener).toHaveBeenCalledTimes(1);
+    window.removeEventListener("sndmail-toggle-command-palette", listener);
+  });
+
+  describe("search shortcut", () => {
+    let input: HTMLInputElement;
+    beforeEach(() => {
+      input = document.createElement("input");
+      input.setAttribute("aria-label", "Search mail");
+      document.body.append(input);
+    });
+    afterEach(() => input.remove());
+    const pressCmdK = () =>
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
+
+    it("focuses the search field on Cmd+K", () => {
+      renderHook(() => useKeyboardShortcuts());
+      pressCmdK();
+      expect(document.activeElement).toBe(input);
+    });
+
+    it("follows a rebinding", () => {
+      shortcutKeyMap = { ...defaultKeyMap, "app.search": ["Cmd+J"] };
+      renderHook(() => useKeyboardShortcuts());
+      pressCmdK();
+      expect(document.activeElement).not.toBe(input);
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", metaKey: true, bubbles: true }));
+      expect(document.activeElement).toBe(input);
+    });
+
+    it("leaves the keyboard with an open composer", () => {
+      composerState.isOpen = true;
+      renderHook(() => useKeyboardShortcuts());
+      pressCmdK();
+      expect(document.activeElement).not.toBe(input);
+    });
+  });
+
   it("dispatches an action rebound to an Alt combination", () => {
-    shortcutKeyMap = { ...defaultKeyMap, "app.askInbox": "Alt+I" };
+    shortcutKeyMap = { ...defaultKeyMap, "app.askInbox": ["Alt+I"] };
     renderHook(() => useKeyboardShortcuts());
 
     const listener = vi.fn();
@@ -147,21 +191,6 @@ describe("useKeyboardShortcuts", () => {
 
     expect(listener).toHaveBeenCalledTimes(1);
     window.removeEventListener("sndmail-toggle-ask-inbox", listener);
-  });
-
-  it("dispatches sndmail-toggle-command-palette when '/' is pressed", () => {
-    renderHook(() => useKeyboardShortcuts());
-
-    const listener = vi.fn();
-    window.addEventListener("sndmail-toggle-command-palette", listener);
-
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "/", bubbles: true }),
-    );
-
-    expect(listener).toHaveBeenCalledTimes(1);
-
-    window.removeEventListener("sndmail-toggle-command-palette", listener);
   });
 
   it("dispatches sndmail-toggle-shortcuts-help when '?' is pressed", () => {
@@ -305,5 +334,58 @@ describe("useKeyboardShortcuts", () => {
     );
 
     expect(composerState.closeComposer).toHaveBeenCalledTimes(1);
+  });
+
+  describe("several keys and presets", () => {
+    const press = (key: string, init: KeyboardEventInit = {}, target: EventTarget = window) =>
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+
+    it("runs an action from each of its keys", () => {
+      shortcutKeyMap = { "action.compose": ["c", "Ctrl+N"] };
+      renderHook(() => useKeyboardShortcuts());
+      press("c");
+      press("n", { metaKey: true });
+      expect(composerState.openComposer).toHaveBeenCalledTimes(2);
+    });
+
+    it("runs a two-key shortcut with any first key", () => {
+      shortcutKeyMap = { "action.selectAll": ["* then a"] };
+      renderHook(() => useKeyboardShortcuts());
+      press("a");
+      expect(threadState.selectAll).not.toHaveBeenCalled();
+      press("*", { shiftKey: true });
+      press("a");
+      expect(threadState.selectAll).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not close the composer on a letter that also means back", () => {
+      shortcutKeyMap = { "nav.escape": ["Escape", "u"] };
+      composerState.isOpen = true;
+      renderHook(() => useKeyboardShortcuts());
+      press("u");
+      expect(composerState.closeComposer).not.toHaveBeenCalled();
+      press("Escape");
+      expect(composerState.closeComposer).toHaveBeenCalledTimes(1);
+    });
+
+    it("lets a capital letter be typed when it is an app shortcut", () => {
+      shortcutKeyMap = { "app.toggleSidebar": ["Shift+S"] };
+      renderHook(() => useKeyboardShortcuts());
+      const input = document.body.appendChild(document.createElement("input"));
+      press("S", { shiftKey: true }, input);
+      expect(uiState.toggleSidebar).not.toHaveBeenCalled();
+      press("S", { shiftKey: true });
+      expect(uiState.toggleSidebar).toHaveBeenCalledTimes(1);
+      input.remove();
+    });
+
+    it("leaves Enter to a focused button", () => {
+      shortcutKeyMap = { "action.compose": ["Enter"] };
+      renderHook(() => useKeyboardShortcuts());
+      const button = document.body.appendChild(document.createElement("button"));
+      press("Enter", {}, button);
+      expect(composerState.openComposer).not.toHaveBeenCalled();
+      button.remove();
+    });
   });
 });

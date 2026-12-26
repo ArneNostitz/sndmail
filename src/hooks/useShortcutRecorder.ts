@@ -1,32 +1,21 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { bindingFromEvent } from "@/utils/shortcutKeys";
 
-type CommandModifierLabel = "pressed" | "CmdOrCtrl";
-
-function isModifierKey(key: string): boolean {
-  return key === "Control" || key === "Meta" || key === "Shift" || key === "Alt";
-}
+type CommandModifierLabel = "Ctrl" | "CmdOrCtrl";
 
 export function shortcutFromKeyboardEvent(
-  event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
-  commandModifierLabel: CommandModifierLabel = "pressed",
+  event: Parameters<typeof bindingFromEvent>[0],
+  commandModifierLabel: CommandModifierLabel = "Ctrl",
 ): string | null {
-  if (isModifierKey(event.key)) return null;
+  return bindingFromEvent(event)?.replace(/\bCtrl\+/, `${commandModifierLabel}+`) ?? null;
+}
 
-  const parts: string[] = [];
-  if (event.ctrlKey || event.metaKey) {
-    parts.push(
-      commandModifierLabel === "CmdOrCtrl"
-        ? "CmdOrCtrl"
-        : event.metaKey
-          ? "Cmd"
-          : "Ctrl",
-    );
-  }
-  if (event.altKey) parts.push("Alt");
-  if (event.shiftKey) parts.push("Shift");
-
-  parts.push(parts.length > 0 && event.key.length === 1 ? event.key.toUpperCase() : event.key);
-  return parts.join("+");
+interface ShortcutRecorderOptions {
+  commandModifierLabel?: CommandModifierLabel;
+  /** Keys that wait for a second one, recorded as "g then i". */
+  prefixes?: readonly string[];
+  /** A prefix was pressed, and the second key is awaited. */
+  onPrefix?: (prefix: string) => void;
 }
 
 /**
@@ -36,20 +25,34 @@ export function shortcutFromKeyboardEvent(
 export function useShortcutRecorder(
   active: boolean,
   onRecord: (shortcut: string) => void,
-  commandModifierLabel: CommandModifierLabel = "pressed",
+  { commandModifierLabel = "Ctrl", prefixes, onPrefix }: ShortcutRecorderOptions = {},
 ): void {
+  const latest = useRef({ onRecord, onPrefix, prefixes });
+  useEffect(() => {
+    latest.current = { onRecord, onPrefix, prefixes };
+  });
+
   useEffect(() => {
     if (!active) return;
+    let prefix: string | null = null;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
 
       const shortcut = shortcutFromKeyboardEvent(event, commandModifierLabel);
-      if (shortcut) onRecord(shortcut);
+      if (!shortcut) return;
+      if (!prefix && latest.current.prefixes?.includes(shortcut)) {
+        prefix = shortcut;
+        latest.current.onPrefix?.(shortcut);
+        return;
+      }
+      const recorded = prefix ? `${prefix} then ${shortcut}` : shortcut;
+      prefix = null;
+      latest.current.onRecord(recorded);
     };
 
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [active, commandModifierLabel, onRecord]);
+  }, [active, commandModifierLabel]);
 }

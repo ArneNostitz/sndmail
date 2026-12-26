@@ -597,7 +597,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Keyboard shortcuts",
         summary: "Navigate and act on email without the mouse.",
         description:
-          "Almost every action has a keyboard shortcut, inspired by Superhuman's keyboard-first design. Shortcuts are disabled when you're typing in an input field, text area, or rich text editor to avoid conflicts. The app supports two-key sequences (press g then another key within 1 second) for navigation commands. All shortcuts are fully customizable — rebind any key in Settings.",
+          "Almost every action has a keyboard shortcut, inspired by Superhuman's keyboard-first design. Shortcuts are disabled when you're typing in an input field, text area, or rich text editor to avoid conflicts. The app supports two-key sequences (press g then another key within 1 second) for navigation commands. In Settings you can start from the Gmail or Apple Mail preset, give an action several shortcuts, and change any key. A shortcut can only belong to one action.",
         tips: [
           { text: "View all shortcuts", shortcutId: "app.help" },
           { text: "Navigation: j/k (up/down), o (open), Escape (back)" },
@@ -605,9 +605,11 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Actions: e (archive), s (star), # (trash), r (reply)" },
           { text: "Two-key: g then i (Inbox), g then s (Starred), g then t (Sent)" },
           { text: "Ask Inbox (AI)", shortcutId: "app.askInbox" },
+          { text: "Search mail", shortcutId: "app.search" },
           { text: "Open settings", shortcutId: "app.settings" },
           { text: "Sync current folder", shortcutId: "app.syncFolder" },
-          { text: "Customize all shortcuts in Settings > Shortcuts." },
+          { text: "Switch to Gmail or Apple Mail keys in Settings > Shortcuts." },
+          { text: "Press + next to an action to add another shortcut for it." },
           { text: "Shortcuts are disabled in text inputs to prevent conflicts." },
         ],
         relatedSettingsTab: "shortcuts",
@@ -1191,7 +1193,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           "When viewing an email thread, press t to have AI analyze the conversation and extract an actionable task. You can also highlight a specific instruction in an email and choose Make AI task; the selected text becomes the AI's focus and is retained on the linked task. The AI identifies the task title, description, suggested due date, and priority from the email content.",
         tips: [
           { text: "Extract task from email", shortcutId: "action.createTaskFromEmail" },
-          { text: "Also available in the command palette (Ctrl+K → 'Create Task from Email')." },
+          { text: "Also available in the command palette (⌘⇧P → 'Create Task from Email')." },
           { text: "Highlight an instruction in an email, then choose Make AI task to turn that exact request into a linked task." },
           { text: "Edit the extracted fields before creating the task." },
           { text: "The task links back to the original email thread." },

@@ -4,6 +4,7 @@ import { Composer } from "./components/composer/Composer";
 import { UndoSendToast } from "./components/composer/UndoSendToast";
 import { useAccountStore } from "./stores/accountStore";
 import { useUIStore } from "./stores/uiStore";
+import { useShortcutStore } from "./stores/shortcutStore";
 import { runMigrations } from "./services/db/migrations";
 import { getAllAccounts } from "./services/db/accounts";
 import { getSetting } from "./services/db/settings";
@@ -34,6 +35,8 @@ export default function ThreadWindow() {
     async function init() {
       try {
         await runMigrations();
+
+        await useShortcutStore.getState().loadKeyMap();
 
         // Restore theme
         const savedTheme = await getSetting("theme");

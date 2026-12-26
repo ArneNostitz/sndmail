@@ -8,6 +8,8 @@ import { Search, X, FolderPlus, Brain } from "lucide-react";
 
 import { useActiveLabel } from "@/hooks/useRouteNavigation";
 import { useLabelStore } from "@/stores/labelStore";
+import { useShortcutStore } from "@/stores/shortcutStore";
+import { shortcutHint } from "@/utils/formatShortcut";
 import { parseSearchQuery } from "@/services/search/searchParser";
 import { resolveQueryTokens } from "@/services/search/smartFolderQuery";
 import {
@@ -51,6 +53,7 @@ function presetIsActive(query: string, token: string): boolean {
 
 export function SearchBar() {
   const searchQuery = useThreadStore((s) => s.searchQuery);
+  const searchKey = useShortcutStore((s) => shortcutHint(s.keyMap["app.search"]));
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const unifiedInbox = useAccountStore((s) => s.unifiedInbox);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -257,7 +260,7 @@ export function SearchBar() {
 
   return (
     <div
-      className="relative pb-2"
+      className="relative"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
@@ -284,8 +287,16 @@ export function SearchBar() {
             }
           }}
           placeholder="Search... (from: to: has:attachment)"
-          className="w-full bg-bg-secondary/80 text-text-primary text-sm pl-9 pr-14 py-2.5 rounded-full shadow-[inset_0_1px_1px_rgba(80,66,50,0.06)] focus:bg-white focus:ring-2 focus:ring-accent/15 focus:outline-none placeholder:text-text-tertiary"
+          className="w-full bg-bg-secondary/80 text-text-primary text-sm pl-9 pr-16 py-2.5 rounded-full shadow-[inset_0_1px_1px_rgba(80,66,50,0.06)] focus:bg-white focus:ring-2 focus:ring-accent/15 focus:outline-none placeholder:text-text-tertiary"
         />
+        {!searchQuery && searchKey && (
+          <kbd
+            aria-hidden="true"
+            className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 rounded border border-border-primary bg-bg-primary px-1.5 py-0.5 font-sans text-[0.6875rem] leading-none text-text-tertiary"
+          >
+            {searchKey}
+          </kbd>
+        )}
         {searchQuery && (
           <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
             {searchQuery.trim().length >= 2 && (
@@ -308,7 +319,7 @@ export function SearchBar() {
         )}
       </div>
       {showSearchOptions && (
-        <div className="absolute right-0 top-full z-50 w-[min(26rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] rounded-xl border border-border-primary bg-bg-primary p-3 shadow-xl">
+        <div className="absolute right-0 top-full z-50 mt-2 w-[min(26rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)] rounded-xl border border-border-primary bg-bg-primary p-3 shadow-xl">
           <div className="space-y-2">
             <label className="flex items-center gap-2 text-xs text-text-secondary">
               Sort

@@ -5,6 +5,8 @@ import { ActionBar } from "./ActionBar";
 import { getMessagesForThreads, type DbMessage } from "@/services/db/messages";
 import { useAccountStore } from "@/stores/accountStore";
 import { useUIStore } from "@/stores/uiStore";
+import { useShortcutStore } from "@/stores/shortcutStore";
+import { matchesKey } from "@/utils/shortcutKeys";
 import { useThreadStore, type Thread } from "@/stores/threadStore";
 import { getMergedThreadIds, unmergeThread } from "@/services/db/threads";
 import { useComposerStore } from "@/stores/composerStore";
@@ -403,14 +405,15 @@ export function ThreadView({ thread }: ThreadViewProps) {
         target.tagName === "TEXTAREA" ||
         target.isContentEditable;
       if (isInputFocused) return;
+      const { keyMap } = useShortcutStore.getState();
 
-      if (e.key === "ArrowDown") {
+      if (matchesKey(keyMap["nav.msgNext"], e)) {
         e.preventDefault();
         setFocusedMsgIdx((prev) => {
           const next = prev + 1;
           return next < messages.length ? next : prev;
         });
-      } else if (e.key === "ArrowUp") {
+      } else if (matchesKey(keyMap["nav.msgPrev"], e)) {
         e.preventDefault();
         setFocusedMsgIdx((prev) => {
           const next = prev - 1;

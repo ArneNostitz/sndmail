@@ -3,6 +3,7 @@ import { X, Settings, PenLine, Bell, Filter, Users, UserCircle, Puzzle, Keyboard
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useUIStore, type SettingsTab } from "@/stores/uiStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
+import { shortcutHint } from "@/utils/formatShortcut";
 import { SemanticSearchSettings } from "./SemanticSearchSettings";
 import { GeneralTab } from "./tabs/GeneralTab";
 import { NotificationsTab } from "./tabs/NotificationsTab";
@@ -62,10 +63,12 @@ export function SettingsPage() {
       {/* Header */}
       <div className="flex items-center gap-3 px-5 py-3 border-b border-border-primary shrink-0 bg-bg-primary/60 backdrop-blur-sm">
         <h1 className="text-base font-semibold text-text-primary">Settings</h1>
-        <kbd className="text-[0.625rem] text-text-tertiary bg-bg-tertiary px-1.5 py-0.5 rounded font-mono">
-          {keyMap["app.settings"] ?? "Ctrl+,"}
-        </kbd>
-        <Tooltip content={`Close settings (${keyMap["nav.escape"] ?? "Escape"})`}><button
+        {shortcutHint(keyMap["app.settings"]) && (
+          <kbd className="text-[0.625rem] text-text-tertiary bg-bg-tertiary px-1.5 py-0.5 rounded font-mono">
+            {shortcutHint(keyMap["app.settings"])}
+          </kbd>
+        )}
+        <Tooltip content={"Close settings (Esc)"}><button
           onClick={closeSettings}
           className="ml-auto p-1.5 -mr-1 rounded-md text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors"
           aria-label="Close settings"

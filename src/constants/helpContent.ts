@@ -727,6 +727,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Archive", shortcutId: "action.archive" },
           { text: "Trash", shortcutId: "action.delete" },
           { text: "Also works with Delete or Backspace keys." },
+          { text: "Undo: for 8 seconds after an archive, move, delete or spam report, click Undo at the bottom of the window or press the shortcut. It brings back a whole selection at once, and also works for deletes inside Trash.", shortcutId: "action.undo" },
           { text: "Whole conversation: hold ⌥ while you press Delete or click the bin, or right-click and choose Delete Whole Conversation." },
           { text: "The first delete asks what Delete should take. Tick Remember my selection to keep the answer, and change it later in Settings > Composing > Behavior." },
           { text: "One email only: hover it in the conversation and click the bin, right-click it and choose Delete This Email, or select it and press Delete." },

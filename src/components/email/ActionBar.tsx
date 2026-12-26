@@ -1,4 +1,5 @@
-import { SNOOZE_NOTE } from "@/utils/rowNote";
+import { ARCHIVE_NOTE, SNOOZE_NOTE, SPAM_NOTE, moveNote } from "@/utils/rowNote";
+import { undoable } from "@/services/undo";
 import { useState, useEffect, useRef, useCallback } from "react";
 import type { Thread } from "@/stores/threadStore";
 import { useThreadStore } from "@/stores/threadStore";
@@ -116,7 +117,7 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
 
   const handleArchive = async () => {
     if (!threadAccountId) return;
-    await archiveThread(threadAccountId, thread.id, []);
+    await archiveThread(threadAccountId, thread.id, [], undoable(ARCHIVE_NOTE));
   };
 
   const handleDelete = async (e: React.MouseEvent) => {
@@ -137,7 +138,7 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
 
   const handleSpam = async () => {
     if (!threadAccountId) return;
-    await spamThread(threadAccountId, thread.id, [], !isSpam);
+    await spamThread(threadAccountId, thread.id, [], !isSpam, undoable(isSpam ? moveNote("INBOX") : SPAM_NOTE));
   };
 
   // Find the first message with an unsubscribe header

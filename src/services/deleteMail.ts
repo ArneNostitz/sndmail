@@ -28,6 +28,8 @@ import { useThreadStore } from "@/stores/threadStore";
 import { notify, reportError } from "@/stores/toastStore";
 import { confirmDelete, confirmDeleteFromSender } from "@/utils/confirmDelete";
 import { DELETE_NOTE, DISCARD_NOTE, TRASH_NOTE } from "@/utils/rowNote";
+import { undoable } from "@/services/undo";
+import { useUndoStore } from "@/stores/undoStore";
 
 /*
  * The one place that decides what a delete takes. Every list, menu, button and
@@ -126,11 +128,12 @@ function leaveEmptiedSearch() {
 async function sweep(groups: (BulkTarget & { ids: string[] })[], permanent: boolean) {
   // One row deleted by hand moves on to the next; a sweep fades out together
   const note = permanent ? DELETE_NOTE : TRASH_NOTE;
+  const undo = undoable(note, groups.reduce((sum, g) => sum + g.ids.length, 0), "email");
   if (groups.length === 1) leaveList(groups[0]!.threadId, note);
   const { failed } = await runBulkAction(
     groups,
     ({ accountId, threadId, ids }) =>
-      orThrow((permanent ? permanentDeleteThread : trashThread)(accountId, threadId, ids)),
+      orThrow((permanent ? permanentDeleteThread : trashThread)(accountId, threadId, ids, undo)),
     { removes: groups.length > 1 ? note : undefined },
   );
   reportFailures(failed);
@@ -206,8 +209,9 @@ export async function deleteConversations(
     if (choice.scope === "newest") {
       if (!confirmed && !(await confirmDelete(newest.length, false, "email"))) return;
       useThreadStore.getState().clearMultiSelect();
+      const undo = undoable(TRASH_NOTE, newest.length, "email");
       const { failed } = await runBulkAction(newest, (m) =>
-        orThrow(trashThread(m.accountId, m.threadId, [m.id])));
+        orThrow(trashThread(m.accountId, m.threadId, [m.id], undo)));
       reportFailures(failed);
       announce();
       return;
@@ -217,18 +221,34 @@ export async function deleteConversations(
   if (!confirmed && !(await confirmDelete(targets.length, permanent))) return;
   const note = label === "drafts" ? DISCARD_NOTE : permanent ? DELETE_NOTE : TRASH_NOTE;
   useThreadStore.getState().clearMultiSelect();
+  const undo = undoable(note, targets.length, label === "drafts" ? "draft" : undefined);
   const { failed } = await runBulkAction(
     targets,
     async ({ accountId, threadId }) => {
       if (label === "drafts") {
         leaveList(threadId, DISCARD_NOTE);
-        await deleteDraftsForThread(await getGmailClient(accountId), accountId, threadId);
+        useUndoStore.getState().hide({ threadId });
+        const show = async () => useUndoStore.getState().unhide({ threadId });
+        await undo.add({
+          accountId,
+          threadId,
+          restore: show,
+          commit: async () => {
+            try {
+              await deleteDraftsForThread(await getGmailClient(accountId), accountId, threadId);
+            } catch (err) {
+              reportError("Could not delete the draft", err);
+            }
+            await show();
+            announce();
+          },
+        });
         return;
       }
       // A search opened from Trash can list mail that is not in it. That mail
       // goes to Trash first, like anywhere else.
       const forGood = permanent && (await getMessageIdsByTrash(accountId, threadId)).trashed.length > 0;
-      await orThrow((forGood ? permanentDeleteThread : trashThread)(accountId, threadId, []));
+      await orThrow((forGood ? permanentDeleteThread : trashThread)(accountId, threadId, [], undo));
     },
     { removes: targets.length > 1 ? note : undefined },
   );
@@ -245,7 +265,8 @@ export async function deleteOneMessage(
     const { trashed } = await getMessageIdsByTrash(accountId, threadId);
     const permanent = trashed.includes(messageId);
     if (permanent && !(await confirmDelete(1, true, "email"))) return;
-    await orThrow((permanent ? permanentDeleteThread : trashThread)(accountId, threadId, [messageId]));
+    const undo = undoable(permanent ? DELETE_NOTE : TRASH_NOTE, 1, "email");
+    await orThrow((permanent ? permanentDeleteThread : trashThread)(accountId, threadId, [messageId], undo));
   } catch (err) {
     reportError("Could not delete the email", err);
   }

@@ -37,6 +37,7 @@ export const SHORTCUTS: ShortcutCategory[] = [
     { id: "action.forward", keys: "f", desc: "Forward" },
     { id: "action.archive", keys: "e", desc: "Archive" },
     { id: "action.delete", keys: "#", desc: "Delete" },
+    { id: "action.undo", keys: "Ctrl+Z", desc: "Undo archive, move or delete" },
     { id: "action.spam", keys: "!", desc: "Report Spam / Not Spam" },
     { id: "action.star", keys: "s", desc: "Star / Unstar" },
     { id: "action.pin", keys: "p", desc: "Pin / Unpin" },

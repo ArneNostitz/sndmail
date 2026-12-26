@@ -35,6 +35,7 @@ sndmail is designed to be used entirely from the keyboard. All shortcuts are cus
 | `m` | Mute / unmute thread |
 | `#` | Trash the newest email (permanent delete if already in trash) |
 | `⌥ Delete` | Trash the whole conversation |
+| `Ctrl+Z` | Undo the last archive, move, delete or spam report (for 8 seconds) |
 | `!` | Spam / not spam |
 | `u` | Unsubscribe |
 | `t` | Create task from email (AI) |

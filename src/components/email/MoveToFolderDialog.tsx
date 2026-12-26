@@ -13,6 +13,7 @@ import {
   moveThread,
 } from "@/services/emailActions";
 import { ARCHIVE_NOTE, moveNote } from "@/utils/rowNote";
+import { undoable } from "@/services/undo";
 import {
   Inbox,
   Archive,
@@ -99,14 +100,13 @@ export function MoveToFolderDialog({
       // Fade the rows out straight away rather than waiting for the round trip:
       // the add/remove-label pair below has no optimistic step of its own, which
       // is what made a Gmail move feel like it hung.
+      const note = dest.id === "__archive__" ? ARCHIVE_NOTE : moveNote(dest.id, labels);
       const staysInView = dest.id === activeLabelId;
       if (!staysInView) {
-        store.beginThreadRemoval(
-          threadIds,
-          dest.id === "__archive__" ? ARCHIVE_NOTE : moveNote(dest.id, labels),
-        );
+        store.beginThreadRemoval(threadIds, note);
       }
 
+      const undo = undoable(note, threadIds.length);
       for (const threadId of threadIds) {
         // The unified list can hold threads from several mailboxes
         const thread = store.threads.find((t) => t.id === threadId);
@@ -115,28 +115,28 @@ export function MoveToFolderDialog({
         const threadIsImap = accountsById.get(threadAccountId)?.provider === "imap";
 
         if (dest.id === "__archive__") {
-          await archiveThread(threadAccountId, threadId, []);
+          await archiveThread(threadAccountId, threadId, [], undo);
         } else if (dest.id === "TRASH") {
-          await trashThread(threadAccountId, threadId, []);
+          await trashThread(threadAccountId, threadId, [], undo);
         } else if (dest.id === "SPAM") {
-          await spamThread(threadAccountId, threadId, [], true);
+          await spamThread(threadAccountId, threadId, [], true, undo);
         } else if (dest.id === "INBOX") {
           if (threadIsImap) {
-            await moveThread(threadAccountId, threadId, [], "INBOX");
+            await moveThread(threadAccountId, threadId, [], "INBOX", undo);
           } else {
             // Gmail: add INBOX label (un-archive)
-            await addThreadLabel(threadAccountId, threadId, "INBOX");
+            await addThreadLabel(threadAccountId, threadId, "INBOX", undo);
           }
         } else if (dest.type === "label") {
           if (threadIsImap) {
             // IMAP: move to folder. The label's id is the folder path for IMAP accounts.
-            await moveThread(threadAccountId, threadId, [], dest.id);
+            await moveThread(threadAccountId, threadId, [], dest.id, undo);
           } else {
             // Gmail: add destination label + remove from current location (archive)
-            await addThreadLabel(threadAccountId, threadId, dest.id);
+            await addThreadLabel(threadAccountId, threadId, dest.id, undo);
             // Remove INBOX to complete the "move" semantics
             if (thread?.labelIds.includes("INBOX")) {
-              await removeThreadLabel(threadAccountId, threadId, "INBOX");
+              await removeThreadLabel(threadAccountId, threadId, "INBOX", undo);
             }
           }
         }

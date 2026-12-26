@@ -14,7 +14,8 @@ import { parseUnsubscribeUrl } from "@/components/email/MessageItem";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { refreshMail } from "@/services/refreshMail";
 import { SUMMARIZE_THREAD_EVENT } from "@/hooks/useThreadSummary";
-import { ARCHIVE_NOTE } from "@/utils/rowNote";
+import { ARCHIVE_NOTE, SPAM_NOTE, moveNote } from "@/utils/rowNote";
+import { undoLast, undoable } from "@/services/undo";
 
 /**
  * Parse a key binding string and check if it matches a keyboard event.
@@ -387,16 +388,20 @@ async function executeAction(actionId: string, altKey = false): Promise<void> {
       if (multiIds.size > 0 && activeAccountId) {
         const targets = targetsFor(multiIds);
         useThreadStore.getState().clearMultiSelect();
+        const undo = undoable(ARCHIVE_NOTE, targets.length);
         await runBulkAction(
           targets,
-          ({ accountId, threadId }) => archiveThread(accountId, threadId, []),
+          ({ accountId, threadId }) => archiveThread(accountId, threadId, [], undo),
           { removes: ARCHIVE_NOTE },
         );
       } else if (selectedId && activeAccountId) {
-        await archiveThread(activeAccountId, selectedId, []);
+        await archiveThread(activeAccountId, selectedId, [], undoable(ARCHIVE_NOTE));
       }
       break;
     }
+    case "action.undo":
+      await undoLast();
+      break;
     case "action.delete": {
       const multiDeleteIds = useThreadStore.getState().selectedThreadIds;
       const message = multiDeleteIds.size === 0 && !altKey ? selectedMessage() : null;
@@ -421,14 +426,15 @@ async function executeAction(actionId: string, altKey = false): Promise<void> {
     case "action.spam": {
       const isSpamView = getActiveLabel() === "spam";
       const multiSpamIds = useThreadStore.getState().selectedThreadIds;
+      const undo = undoable(isSpamView ? moveNote("INBOX") : SPAM_NOTE, multiSpamIds.size || 1);
       if (multiSpamIds.size > 0 && activeAccountId) {
         const ids = [...multiSpamIds];
         for (const id of ids) {
           const acc = accountFor(id);
-          if (acc) await spamThread(acc, id, [], !isSpamView);
+          if (acc) await spamThread(acc, id, [], !isSpamView, undo);
         }
       } else if (selectedId && activeAccountId) {
-        await spamThread(activeAccountId, selectedId, [], !isSpamView);
+        await spamThread(activeAccountId, selectedId, [], !isSpamView, undo);
       }
       break;
     }

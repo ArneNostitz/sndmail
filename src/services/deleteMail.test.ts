@@ -34,6 +34,8 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   confirm: (...args: unknown[]) => confirmDialog(...args),
 }));
 
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(undefined) }));
+
 import { MIGRATIONS } from "./db/migrations";
 import { getMessagesForThread, getMessagesForThreads } from "./db/messages";
 import { getThreadsForAccounts } from "./db/threads";
@@ -41,7 +43,20 @@ import { applyFiltersToMessages } from "./filters/filterEngine";
 import { useAccountStore } from "@/stores/accountStore";
 import { useDeleteScopeStore, type DeleteScopeAnswer } from "@/stores/deleteScopeStore";
 import { useThreadStore } from "@/stores/threadStore";
-import { EMPTIED_SEARCH_MS, deleteAllFromSender, deleteConversations, deleteOneMessage } from "./deleteMail";
+import * as mail from "./deleteMail";
+import { commitAll } from "./undo";
+
+const { EMPTIED_SEARCH_MS } = mail;
+
+/** Each delete, with the time to undo it already over. */
+const settled = <A extends unknown[]>(run: (...args: A) => Promise<void>) =>
+  async (...args: A) => {
+    await run(...args);
+    await commitAll();
+  };
+const deleteAllFromSender = settled(mail.deleteAllFromSender);
+const deleteConversations = settled(mail.deleteConversations);
+const deleteOneMessage = settled(mail.deleteOneMessage);
 
 vi.stubGlobal("window", Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
 

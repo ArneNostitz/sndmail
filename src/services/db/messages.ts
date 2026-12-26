@@ -1,3 +1,4 @@
+import { useUndoStore } from "@/stores/undoStore";
 import { getDb } from "./connection";
 import { inTrashSql, notBinnedSql } from "./trashedMessages";
 
@@ -75,7 +76,9 @@ export async function getMessagesForThreads(
      ORDER BY date ASC`,
     [accountId, ...threadIds],
   );
-  return trash && rows.length === 0 ? getMessagesForThreads(accountId, threadIds) : rows;
+  if (trash && rows.length === 0) return getMessagesForThreads(accountId, threadIds);
+  const { hiddenMessageIds } = useUndoStore.getState();
+  return hiddenMessageIds.size === 0 ? rows : rows.filter((m) => !hiddenMessageIds.has(m.id));
 }
 
 export async function upsertMessage(msg: {

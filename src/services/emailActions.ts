@@ -1,13 +1,18 @@
 import { useUIStore } from "@/stores/uiStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { getEmailProvider } from "@/services/email/providerFactory";
-import { enqueuePendingOperation } from "@/services/db/pendingOperations";
+import { enqueuePendingOperation, takeOperation } from "@/services/db/pendingOperations";
 import {
   binMessages,
   clearBinnedMessages,
   deleteMessagesFromDb,
   getMessageIdsByTrash,
 } from "@/services/db/trashedMessages";
+import { rememberPlace } from "@/services/db/threadPlace";
+import { UNDO_MS, commitWaiting, type UndoGroup } from "@/services/undo";
+import { useUndoStore } from "@/stores/undoStore";
+import { reportError } from "@/stores/toastStore";
+import { inPool } from "@/utils/pool";
 import { classifyError } from "@/utils/networkErrors";
 import { getDb } from "@/services/db/connection";
 import { upsertMessage } from "@/services/db/messages";
@@ -405,7 +410,10 @@ async function leavesMessages(accountId: string, action: EmailAction): Promise<b
 export async function executeEmailAction(
   accountId: string,
   rawAction: EmailAction,
+  /** Set when the user can take this back: the server is told a little later */
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
+  if (!undo && changesPlace(rawAction)) await commitWaiting(accountId, rawAction.threadId);
   const action = await withMessageIds(accountId, rawAction);
   // Asked for whole, a conversation goes whole; only named messages can leave
   // something behind
@@ -428,6 +436,8 @@ export async function executeEmailAction(
     useThreadStore.getState().showRowNote(action.threadId, trashSomeNote(action.messageIds.length));
   }
 
+  if (undo && changesPlace(action)) return holdForUndo(accountId, action, partial, undo);
+
   // 2. Local DB update
   try {
     await applyLocalDbUpdate(accountId, action, partial);
@@ -435,6 +445,81 @@ export async function executeEmailAction(
     console.warn("Local DB update failed:", err);
   }
 
+  return sendToServer(accountId, action);
+}
+
+type PlaceAction = Extract<EmailAction, {
+  type: "archive" | "trash" | "permanentDelete" | "spam" | "moveToFolder" | "addLabel" | "removeLabel";
+}>;
+
+function changesPlace(action: EmailAction): action is PlaceAction {
+  switch (action.type) {
+    case "archive":
+    case "trash":
+    case "permanentDelete":
+    case "spam":
+    case "moveToFolder":
+    case "addLabel":
+    case "removeLabel":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** Change it here, and tell the server only once undo is no longer possible. */
+async function holdForUndo(
+  accountId: string,
+  action: PlaceAction,
+  partial: boolean,
+  undo: UndoGroup,
+): Promise<ActionResult> {
+  const { threadId } = action;
+  const forGood = action.type === "permanentDelete";
+  let restore: () => Promise<void>;
+  if (forGood) {
+    // The rows stay, or there would be nothing to bring back
+    const { trashed } = await getMessageIdsByTrash(accountId, threadId);
+    const hidden = {
+      messageIds: action.messageIds,
+      threadId: trashed.every((id) => action.messageIds.includes(id)) ? threadId : undefined,
+    };
+    useUndoStore.getState().hide(hidden);
+    restore = async () => useUndoStore.getState().unhide(hidden);
+  } else {
+    restore = await rememberPlace(accountId, threadId);
+    await applyLocalDbUpdate(accountId, action, partial);
+  }
+
+  // Well past the undo time, so the queue only steps in when sndMail was quit
+  const queueAfter = Math.ceil((Date.now() + UNDO_MS) / 1000) + 60;
+  const operationId = await enqueuePendingOperation(
+    accountId, action.type, threadId, actionToParams(action), queueAfter,
+  );
+
+  await undo.add({
+    accountId,
+    threadId,
+    restore: async () => {
+      if (await takeOperation(operationId)) await restore();
+    },
+    commit: async () => {
+      if (!(await takeOperation(operationId))) return;
+      const result = await sendToServer(accountId, action);
+      if (!result.success) {
+        await restore();
+        reportError(`${noteFor(action)?.text ?? "Changing a label"} failed`, result.error);
+        window.dispatchEvent(new Event("sndmail-sync-done"));
+      } else if (forGood) {
+        await applyLocalDbUpdate(accountId, action);
+        await restore();
+      }
+    },
+  });
+  return { success: true, queued: true };
+}
+
+async function sendToServer(accountId: string, action: EmailAction): Promise<ActionResult> {
   // 3. If offline, queue
   if (!useUIStore.getState().isOnline) {
     await enqueuePendingOperation(
@@ -509,21 +594,10 @@ export async function runBulkAction<T extends BulkTarget>(
   }
 
   let failed = 0;
-  let next = 0;
-  const worker = async () => {
-    while (next < targets.length) {
-      const target = targets[next++]!;
-      try {
-        await run(target);
-      } catch (err) {
-        failed++;
-        console.error("Bulk action failed for thread", target.threadId, err);
-      }
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, targets.length) }, worker),
-  );
+  await inPool(targets, concurrency, run, (target, err) => {
+    failed++;
+    console.error("Bulk action failed for thread", target.threadId, err);
+  });
   return { failed };
 }
 
@@ -549,36 +623,39 @@ export function archiveThread(
   accountId: string,
   threadId: string,
   messageIds: string[],
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "archive",
     threadId,
     messageIds,
-  });
+  }, undo);
 }
 
 export function trashThread(
   accountId: string,
   threadId: string,
   messageIds: string[],
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "trash",
     threadId,
     messageIds,
-  });
+  }, undo);
 }
 
 export function permanentDeleteThread(
   accountId: string,
   threadId: string,
   messageIds: string[],
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "permanentDelete",
     threadId,
     messageIds,
-  });
+  }, undo);
 }
 
 export function markThreadRead(
@@ -614,13 +691,14 @@ export function spamThread(
   threadId: string,
   messageIds: string[],
   isSpam: boolean,
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "spam",
     threadId,
     messageIds,
     isSpam,
-  });
+  }, undo);
 }
 
 export function moveThread(
@@ -628,37 +706,40 @@ export function moveThread(
   threadId: string,
   messageIds: string[],
   folderPath: string,
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "moveToFolder",
     threadId,
     messageIds,
     folderPath,
-  });
+  }, undo);
 }
 
 export function addThreadLabel(
   accountId: string,
   threadId: string,
   labelId: string,
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "addLabel",
     threadId,
     labelId,
-  });
+  }, undo);
 }
 
 export function removeThreadLabel(
   accountId: string,
   threadId: string,
   labelId: string,
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "removeLabel",
     threadId,
     labelId,
-  });
+  }, undo);
 }
 
 export async function sendEmail(

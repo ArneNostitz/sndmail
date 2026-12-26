@@ -54,7 +54,8 @@ import { notify, reportError } from "@/stores/toastStore";
 import { getIncompleteTaskCount, getTasksForThread, insertTask } from "@/services/db/tasks";
 import { extractTask } from "@/services/ai/taskExtraction";
 import { createListMessageLink } from "@/services/links/listMessageLink";
-import { ARCHIVE_NOTE, SNOOZE_NOTE } from "@/utils/rowNote";
+import { ARCHIVE_NOTE, SNOOZE_NOTE, SPAM_NOTE, moveNote } from "@/utils/rowNote";
+import { undoable } from "@/services/undo";
 
 function buildQuote(msg: { from_name: string | null; from_address: string | null; date: string | number; body_html: string | null; body_text: string | null }): string {
   const date = formatDateTime(msg.date);
@@ -375,9 +376,10 @@ function ThreadMenu({
     targetIds.map((threadId) => ({ accountId: accountFor(threadId), threadId }));
 
   const handleArchive = async () => {
+    const undo = undoable(ARCHIVE_NOTE, targetIds.length);
     await runBulkAction(
       targets(),
-      ({ accountId, threadId }) => archiveThread(accountId, threadId, []),
+      ({ accountId, threadId }) => archiveThread(accountId, threadId, [], undo),
       { removes: ARCHIVE_NOTE },
     );
   };
@@ -416,8 +418,9 @@ function ThreadMenu({
   };
 
   const handleSpam = async () => {
+    const undo = undoable(isSpamView ? moveNote("INBOX") : SPAM_NOTE, targetIds.length);
     for (const id of targetIds) {
-      await spamThread(accountFor(id), id, [], !isSpamView);
+      await spamThread(accountFor(id), id, [], !isSpamView, undo);
     }
   };
 

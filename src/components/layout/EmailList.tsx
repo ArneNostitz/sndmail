@@ -36,6 +36,8 @@ import { getListSearchTerms } from "@/utils/searchHighlight";
 
 import { Tooltip } from "@/components/ui/Tooltip";
 import { ARCHIVE_NOTE, SPAM_NOTE, moveNote } from "@/utils/rowNote";
+import { undoable } from "@/services/undo";
+import { useUndoStore } from "@/stores/undoStore";
 const PAGE_SIZE = 50;
 
 // Map sidebar labels to Gmail label IDs. An array is one list drawn from
@@ -287,9 +289,10 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     if (multiSelectCount === 0) return;
     const targets = selectedTargets();
     clearMultiSelect();
+    const undo = undoable(ARCHIVE_NOTE, targets.length);
     await runBulkAction(
       targets,
-      ({ accountId, threadId }) => archiveThread(accountId, threadId, []),
+      ({ accountId, threadId }) => archiveThread(accountId, threadId, [], undo),
       { removes: ARCHIVE_NOTE },
     );
   };
@@ -330,10 +333,12 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     const targets = selectedTargets();
     const isSpamView = activeLabel === "spam";
     clearMultiSelect();
+    const note = isSpamView ? moveNote("INBOX") : SPAM_NOTE;
+    const undo = undoable(note, targets.length);
     await runBulkAction(
       targets,
-      ({ accountId, threadId }) => spamThread(accountId, threadId, [], !isSpamView),
-      { removes: isSpamView ? moveNote("INBOX") : SPAM_NOTE },
+      ({ accountId, threadId }) => spamThread(accountId, threadId, [], !isSpamView, undo),
+      { removes: note },
     );
   };
 
@@ -418,6 +423,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchThreadIds, accountScopeKey, ownAddressKey, mapDbThreads]);
 
+  const hiddenThreadIds = useUndoStore((s) => s.hiddenThreadIds);
   const filteredThreads = useMemo(() => {
     // Never display results belonging to an older query while loading.
     let filtered = searchThreadIds !== null
@@ -431,9 +437,14 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     if (searchThreadIds === null && activeLabel === "inbox" && inboxFocus === "important") {
       filtered = filtered.filter((t) => t.isPinned || t.isStarred);
     }
+    // Deleted for good but still open to undo: gone here, not yet from the database
+    if (hiddenThreadIds.size > 0 && (activeLabel === "trash" || activeLabel === "drafts")) {
+      const { removingThreadIds } = useThreadStore.getState();
+      filtered = filtered.filter((t) => !hiddenThreadIds.has(t.id) || removingThreadIds.has(t.id));
+    }
     // Category filtering is now server-side (Phase 4) — no client-side filter needed
     return filtered;
-  }, [threads, readFilter, searchThreadIds, searchResults, activeLabel, inboxFocus]);
+  }, [hiddenThreadIds, threads, readFilter, searchThreadIds, searchResults, activeLabel, inboxFocus]);
 
   // Pre-compute bundled category Set for O(1) lookups in filter
   const bundledCategorySet = useMemo(
@@ -740,11 +751,15 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     return () => window.removeEventListener("sndmail-message-sent", handler);
   }, [loadThreads]);
 
-  // A merge removes a row from every list it appeared in
+  // A merge removes a row from every list it appeared in, undo brings one back
   useEffect(() => {
     const handler = () => { loadThreads(); };
     window.addEventListener("sndmail-threads-merged", handler);
-    return () => window.removeEventListener("sndmail-threads-merged", handler);
+    window.addEventListener("sndmail-undone", handler);
+    return () => {
+      window.removeEventListener("sndmail-threads-merged", handler);
+      window.removeEventListener("sndmail-undone", handler);
+    };
   }, [loadThreads]);
 
   // A long initial sync stores threads as it goes; surface them while it runs

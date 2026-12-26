@@ -19,13 +19,15 @@ export async function enqueuePendingOperation(
   operationType: string,
   resourceId: string,
   params: Record<string, unknown>,
+  /** Unix seconds; the queue leaves it alone until then */
+  notBefore: number | null = null,
 ): Promise<string> {
   const db = await getDb();
   const id = crypto.randomUUID();
   await db.execute(
-    `INSERT INTO pending_operations (id, account_id, operation_type, resource_id, params)
-     VALUES ($1, $2, $3, $4, $5)`,
-    [id, accountId, operationType, resourceId, JSON.stringify(params)],
+    `INSERT INTO pending_operations (id, account_id, operation_type, resource_id, params, next_retry_at)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [id, accountId, operationType, resourceId, JSON.stringify(params), notBefore],
   );
   return id;
 }
@@ -64,6 +66,16 @@ export async function updateOperationStatus(
     `UPDATE pending_operations SET status = $1, error_message = $2 WHERE id = $3`,
     [status, errorMessage ?? null, id],
   );
+}
+
+/** Take a waiting operation out of the queue. False when it is no longer there. */
+export async function takeOperation(id: string): Promise<boolean> {
+  const db = await getDb();
+  const result = await db.execute(
+    "DELETE FROM pending_operations WHERE id = $1 AND status = 'pending'",
+    [id],
+  );
+  return result.rowsAffected === 1;
 }
 
 export async function deleteOperation(id: string): Promise<void> {

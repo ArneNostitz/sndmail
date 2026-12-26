@@ -99,9 +99,10 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
     } else if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       toggleThreadSelection(thread.id);
-    } else if (hasMultiSelect) {
-      toggleThreadSelection(thread.id);
     } else {
+      // Opening another mail drops the selection by itself, but clicking the
+      // one that is already open does not navigate
+      if (hasMultiSelect) useThreadStore.getState().clearMultiSelect();
       onClick(thread);
     }
   };

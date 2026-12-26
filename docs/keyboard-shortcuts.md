@@ -64,7 +64,7 @@ sndmail is designed to be used entirely from the keyboard. All shortcuts are cus
 
 - **Cmd+click** (Ctrl+click on Windows and Linux) selects or unselects one thread; the open thread counts as selected
 - **Shift+↓ / Shift+↑** grows or shrinks the selection from the open or last selected thread
-- Once something is selected, a plain **click** also toggles a thread
+- A plain **click** clears the selection and opens that thread
 - **Shift+click** to select a range
 - All keyboard actions (archive, trash, star, etc.) apply to the entire selection
 

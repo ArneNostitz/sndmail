@@ -174,7 +174,7 @@ Custom window events: `sndmail-sync-done`, `sndmail-sync-progress`, `sndmail-tog
 | `g` then `k` | Go to Tasks |
 | `g` then `a` | Go to Attachments |
 
-Multi-select: `Cmd`+click toggles one row (the open mail counts as selected, so the first Cmd+click keeps it), Shift+click for a range, `Shift+↓`/`Shift+↑` move the end of the range (`threadStore.extendSelection`, measured from `selectionAnchorId`); once rows are ticked a plain click toggles too. All keyboard actions work on multi-selected threads.
+Multi-select: `Cmd`+click toggles one row (the open mail counts as selected, so the first Cmd+click keeps it), Shift+click for a range, `Shift+↓`/`Shift+↑` move the end of the range (`threadStore.extendSelection`, measured from `selectionAnchorId`). A plain click always drops the selection and opens that one mail. All keyboard actions work on multi-selected threads.
 
 ## Styling
 

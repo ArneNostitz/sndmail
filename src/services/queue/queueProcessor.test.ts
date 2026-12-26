@@ -10,7 +10,9 @@ vi.mock("../db/pendingOperations", () => ({
   getPendingOperations: vi.fn(() => Promise.resolve([])),
   updateOperationStatus: vi.fn(() => Promise.resolve()),
   deleteOperation: vi.fn(() => Promise.resolve()),
-  incrementRetry: vi.fn(() => Promise.resolve()),
+  incrementRetry: vi.fn(() => Promise.resolve(true)),
+  claimOperation: vi.fn(() => Promise.resolve(true)),
+  recoverInterruptedOperations: vi.fn(() => Promise.resolve(0)),
   getPendingOpsCount: vi.fn(() => Promise.resolve(0)),
   compactQueue: vi.fn(() => Promise.resolve(0)),
 }));
@@ -41,10 +43,13 @@ import {
   deleteOperation,
   incrementRetry,
   compactQueue,
+  claimOperation,
+  recoverInterruptedOperations,
 } from "../db/pendingOperations";
 import { executeQueuedAction } from "../emailActions";
 import { classifyError } from "@/utils/networkErrors";
 import { startQueueProcessor, stopQueueProcessor, triggerQueueFlush } from "./queueProcessor";
+import { useToastStore } from "@/stores/toastStore";
 import { createMockUIStoreState } from "@/test/mocks";
 
 const mockSetPendingOpsCount = vi.fn();
@@ -91,7 +96,7 @@ describe("queueProcessor", () => {
 
     await triggerQueueFlush();
 
-    expect(updateOperationStatus).toHaveBeenCalledWith("op-1", "executing");
+    expect(claimOperation).toHaveBeenCalledWith("op-1");
     expect(executeQueuedAction).toHaveBeenCalledWith("acct-1", "archive", {
       threadId: "t1",
       messageIds: [],
@@ -124,8 +129,7 @@ describe("queueProcessor", () => {
 
     await triggerQueueFlush();
 
-    expect(updateOperationStatus).toHaveBeenCalledWith("op-1", "pending", "Failed to fetch");
-    expect(incrementRetry).toHaveBeenCalledWith("op-1");
+    expect(incrementRetry).toHaveBeenCalledWith("op-1", "Failed to fetch");
     expect(deleteOperation).not.toHaveBeenCalled();
   });
 
@@ -155,6 +159,71 @@ describe("queueProcessor", () => {
     await triggerQueueFlush();
 
     expect(updateOperationStatus).toHaveBeenCalledWith("op-1", "failed", "Bad request");
+  });
+
+  const queuedSend = {
+    id: "send-1",
+    account_id: "acct-1",
+    operation_type: "sendMessage",
+    resource_id: "r1",
+    params: '{"rawBase64Url":"abc"}',
+    status: "pending",
+    retry_count: 0,
+    max_retries: 10,
+    next_retry_at: null,
+    created_at: 1000,
+    error_message: null,
+  };
+
+  it("sends a queued mail once when two runs overlap", async () => {
+    vi.mocked(getPendingOperations).mockResolvedValueOnce([queuedSend]).mockResolvedValueOnce([queuedSend]);
+    const taken = new Set<string>();
+    vi.mocked(claimOperation).mockImplementation(async (id) => !taken.has(id) && !!taken.add(id));
+
+    await Promise.all([triggerQueueFlush(), triggerQueueFlush()]);
+
+    expect(executeQueuedAction).toHaveBeenCalledTimes(1);
+    vi.mocked(claimOperation).mockResolvedValue(true);
+  });
+
+  it("does not retry a mail that went out but could not be taken off the queue", async () => {
+    vi.mocked(getPendingOperations).mockResolvedValueOnce([queuedSend]);
+    vi.mocked(deleteOperation).mockRejectedValueOnce(new Error("database is locked"));
+
+    await triggerQueueFlush();
+
+    expect(incrementRetry).not.toHaveBeenCalled();
+    expect(updateOperationStatus).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["is refused", false],
+    ["runs out of retries", true],
+  ])("tells the user when a queued mail %s", async (_case, isRetryable) => {
+    useToastStore.getState().clear();
+    vi.mocked(getPendingOperations).mockResolvedValueOnce([queuedSend]);
+    vi.mocked(executeQueuedAction).mockRejectedValueOnce(new Error("no"));
+    vi.mocked(classifyError).mockReturnValueOnce({ type: "network", isRetryable, message: "no" });
+    vi.mocked(incrementRetry).mockResolvedValueOnce(false);
+
+    await triggerQueueFlush();
+
+    expect(useToastStore.getState().toasts[0]?.title).toBe("Email not sent");
+  });
+
+  it("recovers interrupted work before the first run only", async () => {
+    useToastStore.getState().clear();
+    vi.mocked(recoverInterruptedOperations).mockResolvedValueOnce(1);
+
+    startQueueProcessor();
+    await vi.waitFor(() => expect(getPendingOperations).toHaveBeenCalledTimes(1));
+    stopQueueProcessor();
+    startQueueProcessor();
+    await vi.waitFor(() => expect(getPendingOperations).toHaveBeenCalledTimes(2));
+    stopQueueProcessor();
+
+    expect(recoverInterruptedOperations).toHaveBeenCalledTimes(1);
+    expect(useToastStore.getState().toasts[0]?.title).toBe("An email may not have been sent");
   });
 
   it("updates pending count after processing", async () => {

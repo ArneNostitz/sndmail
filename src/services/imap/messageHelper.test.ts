@@ -2,8 +2,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   groupMessagesByFolder,
   securityToConfigType,
+  resolveFolderPath,
   type ImapMessageInfo,
 } from "./messageHelper";
+import { getDb } from "../db/connection";
 
 // Mock the DB module
 vi.mock("../db/connection", () => ({
@@ -13,6 +15,18 @@ vi.mock("../db/connection", () => ({
 describe("messageHelper", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  describe("resolveFolderPath", () => {
+    it("returns the folder path of a label id, else the input", async () => {
+      const select = vi.fn()
+        .mockResolvedValueOnce([{ imap_folder_path: "Projects" }])
+        .mockResolvedValueOnce([]);
+      vi.mocked(getDb).mockResolvedValue({ select } as never);
+
+      expect(await resolveFolderPath("acc-1", "folder-Projects")).toBe("Projects");
+      expect(await resolveFolderPath("acc-1", "INBOX")).toBe("INBOX");
+    });
   });
 
   describe("groupMessagesByFolder", () => {

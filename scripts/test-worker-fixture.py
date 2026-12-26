@@ -42,12 +42,56 @@ MESSAGE = {
 NEW_MESSAGE = json.loads(json.dumps(MESSAGE))
 NEW_MESSAGE["id"] = "m-fixture-2"
 NEW_MESSAGE["snippet"] = "Your verification code is 764321"
-NEW_MESSAGE["payload"]["headers"][2]["value"] = "Your verification code is 764321"
-NEW_MESSAGE["payload"]["body"]["data"] = base64.urlsafe_b64encode(b"Your verification code is 764321").decode().rstrip("=")
+# An HTML-only mail, whose colours look like codes, with a picture in its body.
+NEW_HTML = b'<p style="color:#202124">Your verification code</p><b>764321</b><img src="cid:logo">'
+NEW_MESSAGE["payload"] = {
+    "mimeType": "multipart/related",
+    "headers": [
+        *MESSAGE["payload"]["headers"][:2],
+        {"name": "Subject", "value": "Finish signing in"},
+        {"name": "Message-ID", "value": "<fixture-2@example.test>"},
+        {"name": "Authentication-Results", "value": "mx.example.test; spf=pass; dkim=pass; dmarc=pass (p=REJECT)"},
+    ],
+    "parts": [
+        {"mimeType": "text/html", "body": {"data": base64.urlsafe_b64encode(NEW_HTML).decode().rstrip("=")}},
+        {"mimeType": "image/png", "filename": "", "headers": [
+            {"name": "Content-ID", "value": "<logo>"}, {"name": "Content-Disposition", "value": "inline"},
+        ], "body": {"attachmentId": "picture-1", "size": 12}},
+    ],
+}
 TRASH_MESSAGE = json.loads(json.dumps(MESSAGE))
 TRASH_MESSAGE.update(id="m-trash", threadId="t-trash", labelIds=["TRASH"], snippet="Old trash", internalDate=str(NOW_MS - 60_000))
 TRASH_MESSAGE["payload"]["headers"][2]["value"] = "Old trash"
 TRASH_MESSAGE["payload"]["body"]["data"] = base64.urlsafe_b64encode(b"Old trash").decode().rstrip("=")
+
+
+def mail(id, labels, sender, to):
+    return {"id": id, "threadId": "t-" + id, "labelIds": labels, "snippet": id, "internalDate": str(NOW_MS - 120_000),
+            "payload": {"mimeType": "text/plain", "headers": [
+                {"name": "From", "value": sender}, {"name": "To", "value": to}, {"name": "Subject", "value": id}],
+                "body": {"data": "aGk"}}}
+
+
+# reader@ is the account and reader@alias.test its alias. Every one of these
+# carries the user's From or sits in Sent, and only two were sent by the user.
+SENT_CASES = {m["id"]: m for m in [
+    mail("written", ["SENT"], "reader@alias.test", "customer@x.test"),
+    mail("relayed", ["SENT", "INBOX"], "reader@example.test", "reader@alias.test"),
+    mail("server", ["INBOX"], "reader@alias.test", "customer@x.test"),
+]}
+# Stored before verdicts existed and too old for the thread listing, so only
+# the message listings can place them: id -> labels Gmail has for it.
+OLD_CASES = {"old-written": ["SENT"], "old-relayed": ["SENT", "INBOX"], "old-server": ["INBOX"], "old-draft": ["DRAFT"]}
+
+# One email of this conversation was deleted; the other two stay.
+def mixed_message(id_, labels, age):
+    message = json.loads(json.dumps(TRASH_MESSAGE))
+    message.update(id=id_, threadId="t-mixed", labelIds=labels, snippet=id_, internalDate=str(NOW_MS - age))
+    return message
+
+
+MIXED = [mixed_message("m-kept", ["INBOX"], 90_000), mixed_message("m-reply", ["SENT"], 80_000),
+         mixed_message("m-binned", ["TRASH"], 70_000)]
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -92,11 +136,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.__class__.full_lists += 1
             include_trash = "includeSpamTrash=true" in self.path
             self.__class__.full_includes_trash += int(include_trash)
-            data = {"threads": [{"id": "t-fixture-1"}] + ([{"id": "t-trash"}] if include_trash else [])}
+            data = {"threads": [{"id": "t-fixture-1"}] + ([{"id": "t-trash"}, {"id": "t-mixed"}] if include_trash else [])
+                    + [{"id": m["threadId"]} for m in SENT_CASES.values()]}
+        elif path.removeprefix("/gmail/v1/users/me/threads/t-") in SENT_CASES:
+            case = SENT_CASES[path.removeprefix("/gmail/v1/users/me/threads/t-")]
+            data = {"id": case["threadId"], "messages": [case]}
+        elif path.endswith("/messages"):
+            wanted = set(parse_qs(urlparse(self.path).query)["labelIds"])
+            labelled = {**{m["id"]: m["labelIds"] for m in SENT_CASES.values()}, **OLD_CASES}
+            data = {"messages": [{"id": id} for id, labels in labelled.items() if wanted <= set(labels)]}
         elif path.endswith("/threads/t-fixture-1"):
             data = {"id": "t-fixture-1", "messages": [MESSAGE, NEW_MESSAGE] if self.delta else [MESSAGE]}
         elif path.endswith("/threads/t-trash"):
             data = {"id": "t-trash", "messages": [TRASH_MESSAGE]}
+        elif path.endswith("/threads/t-mixed"):
+            data = {"id": "t-mixed", "messages": MIXED}
         elif path.endswith("/history"):
             if self.delta and "startHistoryId=100" in self.path:
                 data = {"historyId": "101", "history": [{"messagesAdded": [{"message": {
@@ -136,7 +190,7 @@ def database(path):
     db = sqlite3.connect(path)
     db.executescript("""
         CREATE TABLE _migrations(version INTEGER PRIMARY KEY);
-        INSERT INTO _migrations VALUES (32);
+        INSERT INTO _migrations VALUES (36);
         CREATE TABLE accounts (
             id TEXT PRIMARY KEY, email TEXT, display_name TEXT, created_at INTEGER DEFAULT 0,
             provider TEXT, access_token TEXT, refresh_token TEXT,
@@ -145,6 +199,7 @@ def database(path):
             oauth_provider TEXT, oauth_client_id TEXT, oauth_client_secret TEXT,
             accept_invalid_certs INTEGER, is_active INTEGER, last_sync_at INTEGER, updated_at INTEGER
         );
+        CREATE TABLE send_as_aliases(account_id TEXT, email TEXT);
         CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
         CREATE TABLE labels(id TEXT, account_id TEXT, name TEXT, type TEXT, color_bg TEXT,
             color_fg TEXT, imap_folder_path TEXT, imap_special_use TEXT,
@@ -152,6 +207,7 @@ def database(path):
         CREATE TABLE threads(id TEXT, account_id TEXT, subject TEXT, snippet TEXT,
             last_message_at INTEGER, message_count INTEGER, is_read INTEGER, is_starred INTEGER,
             is_important INTEGER, has_attachments INTEGER, is_muted INTEGER DEFAULT 0,
+            is_snoozed INTEGER DEFAULT 0, snooze_until INTEGER,
             PRIMARY KEY(account_id,id));
         CREATE TABLE thread_labels(account_id TEXT, thread_id TEXT, label_id TEXT,
             PRIMARY KEY(account_id,thread_id,label_id));
@@ -161,8 +217,10 @@ def database(path):
             body_html TEXT, body_text TEXT, body_cached INTEGER, raw_size INTEGER, internal_date INTEGER,
             list_unsubscribe TEXT, list_unsubscribe_post TEXT, message_id_header TEXT,
             references_header TEXT, in_reply_to_header TEXT, disposition_notification_to TEXT,
-            is_read_receipt INTEGER DEFAULT 0,
+            auth_results TEXT, is_read_receipt INTEGER DEFAULT 0, in_sent INTEGER, sent_by_me INTEGER,
             PRIMARY KEY(account_id,id));
+        CREATE TABLE trashed_messages(account_id TEXT, message_id TEXT, PRIMARY KEY(account_id,message_id),
+            FOREIGN KEY(account_id,message_id) REFERENCES messages(account_id,id) ON DELETE CASCADE) WITHOUT ROWID;
         CREATE VIRTUAL TABLE messages_fts USING fts5(subject,from_name,from_address,body_text,snippet,
             content='messages',content_rowid='rowid',tokenize='trigram');
         CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
@@ -182,8 +240,33 @@ def database(path):
     db.execute("INSERT INTO threads(id,account_id,subject,last_message_at,message_count,is_read,is_starred) VALUES('t-trash','a-fixture','Old trash',?,1,1,0)", (NOW_MS - 60_000,))
     db.execute("INSERT INTO messages(id,account_id,thread_id,subject,body_text,date,is_read,is_starred) VALUES('m-trash','a-fixture','t-trash','Old trash','Old trash',?,1,0)", (NOW_MS - 60_000,))
     db.execute("INSERT INTO thread_labels VALUES ('a-fixture','t-trash','TRASH')")
+    db.execute("INSERT INTO send_as_aliases VALUES('a-fixture','Reader@alias.test')")
     db.commit()
     db.close()
+
+
+def add_old_mail(path):
+    """Mail from before verdicts, with SENT on every thread as it was then."""
+    with sqlite3.connect(path) as db:
+        for id in OLD_CASES:
+            to = "reader@example.test" if id == "old-relayed" else "customer@x.test"
+            db.execute("INSERT INTO threads(id,account_id,last_message_at) VALUES(?,'a-fixture',1)", ("t-" + id,))
+            db.execute("INSERT INTO messages(id,account_id,thread_id,from_address,to_addresses,date) VALUES(?,'a-fixture',?,'reader@alias.test',?,1)", (id, "t-" + id, to))
+            db.execute("INSERT INTO thread_labels VALUES('a-fixture',?,'SENT')", ("t-" + id,))
+
+
+def assert_sent_verdicts(path):
+    def verdicts():
+        with sqlite3.connect(path) as db:
+            rows = dict(db.execute("SELECT id, sent_by_me FROM messages"))
+            labelled = {row[0] for row in db.execute("SELECT thread_id FROM thread_labels WHERE label_id='SENT'")}
+        return {id: rows.get(id, "missing") for id in [*SENT_CASES, *OLD_CASES]}, labelled
+    expected = {"written": 1, "relayed": 0, "server": 0,
+                "old-written": 1, "old-relayed": 0, "old-server": 0, "old-draft": None}
+    stop = time.monotonic() + 20
+    while verdicts() != (expected, {"t-written", "t-old-written"}):
+        assert time.monotonic() < stop, f"wrong sent verdicts: {verdicts()}"
+        time.sleep(0.1)
 
 
 def await_mail(path, deadline=20):
@@ -191,7 +274,8 @@ def await_mail(path, deadline=20):
     while time.monotonic() < stop:
         with sqlite3.connect(path) as db:
             result = db.execute("SELECT id, thread_id, body_text FROM messages WHERE id='m-fixture-1'").fetchone()
-            if result:
+            # The first sync stores several conversations; wait for the last
+            if result and db.execute("SELECT 1 FROM worker_mail_status WHERE phase='ready'").fetchone():
                 return result
         time.sleep(0.1)
     raise AssertionError("worker did not persist fixture message")
@@ -299,6 +383,7 @@ def main():
         data = Path(tmp)
         data.joinpath("sndmail.key").write_text(base64.b64encode(os.urandom(32)).decode())
         database(data / "sndmail.db")
+        add_old_mail(data / "sndmail.db")
         profile_token = "fixture-profile-token"
         profiles = [{"profile_id": "fixture", "token_sha256": hashlib.sha256(profile_token.encode()).hexdigest(),
                      "account_ids": ["a-fixture"], "scopes": ["metadata"]}]
@@ -329,8 +414,12 @@ def main():
                 assert db.execute("SELECT COUNT(*) FROM worker_change_events").fetchone()[0] == 1
                 assert db.execute("SELECT COUNT(*) FROM worker_otp_notifications").fetchone()[0] == 0
                 assert db.execute("SELECT COUNT(*) FROM messages WHERE id='m-trash'").fetchone()[0] == 1
+                assert db.execute("SELECT message_id FROM trashed_messages").fetchall() == [("m-binned",)]
+                assert db.execute("SELECT message_count, snippet FROM threads WHERE id='t-mixed'").fetchone() == (2, "m-reply")
+                assert db.execute("SELECT COUNT(*) FROM thread_labels WHERE thread_id='t-mixed' AND label_id='TRASH'").fetchone()[0] == 0
                 assert Handler.full_includes_trash == Handler.full_lists
                 assert db.execute("SELECT phase FROM worker_mail_status WHERE id=1").fetchone()[0] == "ready"
+            assert_sent_verdicts(data / "sndmail.db")
             auth = {"profile_id": "fixture", "token": profile_token}
             accounts = request(data, {"op": "list_accounts", **auth})
             assert accounts["ok"] and accounts["data"]["accounts"][0]["id"] == "a-fixture"
@@ -366,6 +455,11 @@ def main():
                 time.sleep(0.1)
             else:
                 raise AssertionError("Gmail IDLE push did not trigger History delta")
+            with sqlite3.connect(data / "sndmail.db") as db:
+                auth_results = db.execute("SELECT auth_results FROM messages WHERE id='m-fixture-2'").fetchone()[0]
+                assert json.loads(auth_results)["aggregate"] == "pass"
+                assert db.execute("SELECT content_id, is_inline FROM attachments WHERE message_id='m-fixture-2'").fetchall() == [("logo", 1)]
+                assert db.execute("SELECT COUNT(*) FROM worker_mail_notifications").fetchone()[0] == 0, "a code mail was also announced as new mail"
             assert Handler.rate_limit_responses == 1, "transient Gmail 403 was not retried"
             if HOLD_SECONDS:
                 with sqlite3.connect(data / "sndmail.db") as db:

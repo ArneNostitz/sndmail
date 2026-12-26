@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isAiAvailable } from "@/services/ai/providerManager";
 import { summarizeThread } from "@/services/ai/aiService";
+import { conversationBasis } from "@/services/ai/threadPrompt";
 import { deleteAiCache, getAiCache } from "@/services/db/aiCache";
 import { reportError } from "@/stores/toastStore";
 import { navigateToSettings } from "@/router/navigate";
@@ -53,17 +54,20 @@ export function useThreadSummary({ threadId, accountId, messages }: UseThreadSum
     return () => { cancelled = true; };
   }, [accountId]);
 
+  const basis = conversationBasis(messages);
+
   // A summary generated earlier is shown at once — no provider call, and
-  // nothing here ever writes one.
+  // nothing here ever writes one. A new message makes it out of date: it goes,
+  // and the button offers a fresh one.
   useEffect(() => {
     if (!accountId) return;
     let cancelled = false;
     setSummary(null);
-    getAiCache(accountId, threadId, "summary")
+    getAiCache(accountId, threadId, "summary", basis)
       .then((cached) => { if (!cancelled && cached) setSummary(cached); })
       .catch((err) => console.error("Could not read the cached summary:", err));
     return () => { cancelled = true; };
-  }, [accountId, threadId]);
+  }, [accountId, threadId, basis]);
 
   const runSummary = useCallback(async () => {
     if (!accountId || loadingRef.current) return;

@@ -40,7 +40,7 @@ Rules:
 - Answer the question based ONLY on the email context provided
 - If the answer is not in the provided emails, say "I couldn't find information about that in your recent emails."
 - Be concise and specific — cite the sender and date when referencing specific emails
-- When referencing a message, include the message ID in brackets like [msg_id] so the user can navigate to it
+- Each email starts with its number in brackets. When referencing an email, include that number, like [2], so the user can find it in the list of sources
 - Do not make up or infer information not present in the emails`;
 
 export const CATEGORIZE_PROMPT = `Categorize each email thread into exactly ONE of these categories:

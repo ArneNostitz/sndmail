@@ -17,21 +17,23 @@ import { getMessagesWithPeople } from "./messages";
 
 beforeEach(() => {
   db.exec(`
-    DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS thread_labels;
+    DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS thread_labels; DROP TABLE IF EXISTS trashed_messages;
     CREATE TABLE messages (
       id TEXT, account_id TEXT, thread_id TEXT, from_address TEXT, to_addresses TEXT,
       cc_addresses TEXT, date INTEGER, is_read_receipt INTEGER DEFAULT 0,
+      sent_by_me INTEGER,
       PRIMARY KEY (account_id, id)
     );
+    CREATE TABLE trashed_messages (account_id TEXT, message_id TEXT);
     CREATE TABLE thread_labels (account_id TEXT, thread_id TEXT, label_id TEXT);
   `);
 });
 afterAll(() => db.close());
 
-function add(id: string, from: string, date: number, extra: { to?: string; account?: string; labels?: string[]; receipt?: number } = {}) {
+function add(id: string, from: string, date: number, extra: { to?: string; account?: string; labels?: string[]; receipt?: number; sentByMe?: number } = {}) {
   const account = extra.account ?? "a";
-  db.prepare("INSERT INTO messages VALUES (?, ?, ?, ?, ?, NULL, ?, ?)")
-    .run(id, account, `t-${id}`, from, extra.to ?? "me@home.org", date, extra.receipt ?? 0);
+  db.prepare("INSERT INTO messages VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)")
+    .run(id, account, `t-${id}`, from, extra.to ?? "me@home.org", date, extra.receipt ?? 0, extra.sentByMe ?? null);
   for (const label of extra.labels ?? ["INBOX"]) {
     db.prepare("INSERT INTO thread_labels VALUES (?, ?, ?)").run(account, `t-${id}`, label);
   }
@@ -59,6 +61,12 @@ it("collects a host with its subdomains, and mixes it with a sender elsewhere", 
   add("4", "kim@beta.io", 4);
   expect(await ids(["a"], ["acme.com"], own, 10)).toEqual(["2", "1"]);
   expect(await ids(["a"], ["acme.com", "kim@beta.io"], own, 10)).toEqual(["4", "2", "1"]);
+});
+
+it("leaves out mail a server sent in the user's name", async () => {
+  add("1", "me@home.org", 1, { to: "sam@acme.com", sentByMe: 0 });
+  add("2", "me@home.org", 2, { to: "sam@acme.com", sentByMe: 1 });
+  expect(await ids(["a"], ["sam@acme.com"], own, 10)).toEqual(["2"]);
 });
 
 it("treats an underscore as itself", async () => {

@@ -4,19 +4,26 @@
 //! until the app has opened it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use async_imap::extensions::idle::IdleResponse;
 use base64::Engine;
 use chrono::{Datelike, Duration as ChronoDuration, Utc};
 use futures::StreamExt;
 use serde_json::Value;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row, SqliteConnection};
+use tokio::sync::Notify;
 
 use super::WorkerContext;
 use crate::credentials::{decrypt, encrypt};
+mod auth_results;
+mod category;
+mod code;
 mod otp;
+mod sent;
+mod push;
+mod trash;
 use crate::imap::{
     client as imap,
     types::{ImapConfig, ImapFolder, ImapMessage},
@@ -25,7 +32,12 @@ use crate::imap::{
 const GMAIL: &str = "https://www.googleapis.com/gmail/v1/users/me";
 const MAX_INITIAL_THREADS: usize = 10_000;
 const BATCH_SIZE: usize = 50;
-const RETRY_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// How long to wait for the app to create or migrate the database.
+const DATABASE_WAIT: Duration = Duration::from_secs(5);
+/// Gmail can ring before its History API lists the message, and with no timer
+/// behind the push a message missed here would wait for the next one. So every
+/// ring is answered at once and then checked again after these pauses.
+const GMAIL_SECOND_LOOKS: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(12)];
 // A threads.get costs 40 Gmail quota units. Four GET starts per two seconds
 // remain below the per-user minute limit even when every call is a thread.
 const GMAIL_GET_SPACING: Duration = Duration::from_millis(500);
@@ -52,53 +64,115 @@ struct Account {
     accept_invalid_certs: bool,
 }
 
+/// One mailbox: a task that syncs whenever its bell rings, and a task that
+/// holds the push connection that rings it. Mailboxes never wait for each
+/// other, so a long first sync or a dead server delays only its own mail.
+struct Mailbox {
+    bell: Arc<Notify>,
+    redial: Arc<Notify>,
+    sync: tokio::task::JoinHandle<()>,
+    push: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Mailbox {
+    fn drop(&mut self) {
+        self.sync.abort();
+        self.push.abort();
+    }
+}
+
+/// The accounts syncing right now; the overall status is "ready" at zero.
+type Syncing = Arc<Mutex<HashSet<String>>>;
+
+struct SyncingGuard(Syncing, String);
+
+impl SyncingGuard {
+    fn new(syncing: &Syncing, id: &str) -> Self {
+        syncing.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_owned());
+        Self(syncing.clone(), id.to_owned())
+    }
+}
+
+impl Drop for SyncingGuard {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+    }
+}
+
+/// What a sync of one account did.
+#[derive(Default)]
+struct Synced {
+    changed: bool,
+    /// A server change was left for later because a local action on the same
+    /// thread has not been sent yet.
+    deferred: bool,
+}
+
+/// Wait before repeating a sync that failed or had to leave something.
+fn retry_delay(failures: u32) -> Duration {
+    Duration::from_secs((5_u64 << failures.min(7)).min(600))
+}
+
+async fn pause(delay: Option<Duration>) {
+    match delay {
+        Some(delay) => tokio::time::sleep(delay).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Mail is never fetched on a schedule. A mailbox syncs when it is added, when
+/// its server announces a change or its push connection (re)opens, and when the
+/// app asks. The only delays are retries after a failure.
 pub(crate) async fn run(context: &WorkerContext) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(45))
         .build()
         .map_err(|e| format!("create mail HTTP client: {e}"))?;
-    let mut ticker = tokio::time::interval(RETRY_INTERVAL);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let shutdown = context.shutdown();
-    let mut idle_watchers: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+    let syncing = Syncing::default();
+    let mut mailboxes: HashMap<String, Mailbox> = HashMap::new();
+    let mut failures = 0;
     loop {
+        let retry = match refresh_mailboxes(context, &client, &syncing, &mut mailboxes).await {
+            Ok(true) => { failures = 0; None }
+            Ok(false) => Some(DATABASE_WAIT),
+            Err(error) => {
+                log::warn!("mail accounts not loaded: {}", error_category(&error));
+                persist_file_status(context, "error", None, Some(error_category(&error)));
+                failures += 1;
+                Some(retry_delay(failures))
+            }
+        };
         tokio::select! {
             _ = shutdown.cancelled() => return Ok(()),
-            _ = ticker.tick() => {},
             _ = context.wait_for_mail_change() => {},
-        }
-        if let Err(error) = sync_cycle(context, &client, &mut idle_watchers).await {
-            log::warn!("background mail cycle failed: {}", error_category(&error));
-            persist_file_status(context, "error", None, Some(error_category(&error)));
+            _ = pause(retry) => {},
         }
     }
 }
 
-async fn sync_cycle(
+/// Start new mailboxes, stop removed ones and ring all the others. Returns
+/// false while the app has yet to create or migrate the database.
+async fn refresh_mailboxes(
     context: &WorkerContext,
     client: &reqwest::Client,
-    idle_watchers: &mut HashMap<String, tokio::task::JoinHandle<()>>,
-) -> Result<(), String> {
-    let Some(path) = database_path(context)? else {
+    syncing: &Syncing,
+    mailboxes: &mut HashMap<String, Mailbox>,
+) -> Result<bool, String> {
+    if database_path(context)?.is_none() {
         context.set_mail_ready(false);
-        return Ok(());
-    };
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        .create_if_missing(false)
-        .busy_timeout(Duration::from_secs(5));
-    let mut db = SqliteConnection::connect_with(&options)
-        .await
-        .map_err(db_error)?;
+        return Ok(false);
+    }
+    let mut db = open_db(context).await?;
     let version: Option<i64> = sqlx::query_scalar("SELECT MAX(version) FROM _migrations")
         .fetch_optional(&mut db)
         .await
         .map_err(db_error)?
         .flatten();
-    if version.unwrap_or_default() < 32 {
+    if version.unwrap_or_default() < 36 {
         // The frontend owns migration sequencing and may be doing it now.
         context.set_mail_ready(false);
-        return Ok(());
+        return Ok(false);
     }
     sqlx::query("CREATE TABLE IF NOT EXISTS worker_change_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, changed_at INTEGER NOT NULL DEFAULT (unixepoch()))")
         .execute(&mut db).await.map_err(db_error)?;
@@ -118,121 +192,149 @@ async fn sync_cycle(
         .execute(&mut db).await.map_err(db_error)?;
     sqlx::query("CREATE TABLE IF NOT EXISTS worker_sync_requests (account_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL DEFAULT (unixepoch()))")
         .execute(&mut db).await.map_err(db_error)?;
-    let requested_syncs: HashSet<String> = sqlx::query_scalar("SELECT account_id FROM worker_sync_requests")
-        .fetch_all(&mut db).await.map_err(db_error)?.into_iter().collect();
+    sqlx::query("CREATE TABLE IF NOT EXISTS worker_push_status (account_id TEXT PRIMARY KEY, state TEXT NOT NULL, error TEXT, updated_at INTEGER NOT NULL DEFAULT (unixepoch()))")
+        .execute(&mut db).await.map_err(db_error)?;
+    if mailboxes.is_empty() {
+        // Left by an earlier process, whose connections died with it.
+        sqlx::query("DELETE FROM worker_push_status").execute(&mut db).await.map_err(db_error)?;
+    }
     let accounts = load_accounts(&mut db).await?;
-    let known_account_ids: HashSet<String> = accounts.iter().map(|account| account.id.clone()).collect();
+    mailboxes.retain(|id, _| accounts.iter().any(|account| &account.id == id));
+    for table in ["worker_sync_requests", "worker_mail_account_status", "worker_push_status"] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE account_id NOT IN (SELECT id FROM accounts WHERE is_active = 1)"))
+            .execute(&mut db).await.map_err(db_error)?;
+    }
     context.set_mail_ready(true);
-    set_status(context, &mut db, "ready", None, None).await?;
-    // "Instant delivery" in Settings → Accounts. Off means the timer only:
-    // no account gets an IDLE socket, and any open one is closed below.
-    let idle_enabled = setting(&mut db, "imap_idle").await?.as_deref() != Some("false");
-    let mut active_idle = HashSet::new();
-    let mut failures = 0_usize;
-    for mut account in accounts {
-        let force_full: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM worker_resync_requests WHERE account_id = ?")
-            .bind(&account.id).fetch_one(&mut db).await.map_err(db_error)?;
-        let force_full = force_full > 0;
-        let rotate_idle = account.provider == "imap" && account.auth_method == "oauth2"
-            && account.token_expires_at <= Utc::now().timestamp() + 300;
-        if idle_enabled && (account.provider == "imap" || account.provider == "gmail_api") {
-            active_idle.insert(account.id.clone());
-        }
-        let result = if account.provider == "imap" {
-            set_status(context, &mut db, "syncing", Some(&account.id), None).await?;
-            sqlx::query("INSERT INTO worker_mail_account_status (account_id, phase, error) VALUES (?, 'syncing', NULL) ON CONFLICT(account_id) DO UPDATE SET phase = 'syncing', error = NULL, updated_at = unixepoch()")
-                .bind(&account.id).execute(&mut db).await.map_err(db_error)?;
-            sync_imap(&mut db, client, &mut account, force_full).await
-        } else if account.provider == "gmail_api" {
-            set_status(context, &mut db, "syncing", Some(&account.id), None).await?;
-            sqlx::query("INSERT INTO worker_mail_account_status (account_id, phase, error) VALUES (?, 'syncing', NULL) ON CONFLICT(account_id) DO UPDATE SET phase = 'syncing', error = NULL, updated_at = unixepoch()")
-                .bind(&account.id).execute(&mut db).await.map_err(db_error)?;
-            sync_gmail(&mut db, client, &mut account, force_full).await
-        } else {
+    if let Err(error) = otp::refresh_permission(&mut db).await {
+        log::warn!("notification permission not checked: {error}");
+    }
+    settle_status(context, &mut db, syncing).await?;
+    for Account { id, provider, .. } in accounts {
+        if let Some(mailbox) = mailboxes.get(&id).filter(|mailbox| !mailbox.sync.is_finished()) {
+            mailbox.bell.notify_one();
+            mailbox.redial.notify_one();
             continue;
-        };
-        match result {
-            Ok(changed) => {
-                set_status(context, &mut db, "ready", Some(&account.id), None).await?;
-                sqlx::query("INSERT INTO worker_mail_account_status (account_id, phase, error, last_success_at) VALUES (?, 'ready', NULL, unixepoch()) ON CONFLICT(account_id) DO UPDATE SET phase = 'ready', error = NULL, last_success_at = unixepoch(), updated_at = unixepoch()")
-                    .bind(&account.id).execute(&mut db).await.map_err(db_error)?;
-                if force_full {
-                    sqlx::query("DELETE FROM worker_resync_requests WHERE account_id = ?")
-                        .bind(&account.id).execute(&mut db).await.map_err(db_error)?;
-                }
-                if requested_syncs.contains(&account.id) {
-                    sqlx::query("DELETE FROM worker_sync_requests WHERE account_id = ?")
-                        .bind(&account.id).execute(&mut db).await.map_err(db_error)?;
-                }
-                if changed {
-                    sqlx::query("INSERT INTO worker_change_events (account_id) VALUES (?)")
-                        .bind(&account.id)
-                        .execute(&mut db)
-                        .await
-                        .map_err(db_error)?;
-                    sqlx::query("DELETE FROM worker_change_events WHERE seq < (SELECT MAX(seq) - 2048 FROM worker_change_events)")
-                        .execute(&mut db).await.map_err(db_error)?;
-                    context.emit_mail_synced(account.id.clone());
-                }
-            }
+        }
+        let bell = Arc::new(Notify::new());
+        let redial = Arc::new(Notify::new());
+        let second_looks: &[Duration] = if provider == "gmail_api" { &GMAIL_SECOND_LOOKS } else { &[] };
+        mailboxes.insert(id.clone(), Mailbox {
+            sync: tokio::spawn(run_mailbox(context.clone(), client.clone(), syncing.clone(), id.clone(), bell.clone(), second_looks)),
+            push: tokio::spawn(push::watch(context.clone(), client.clone(), id, bell.clone(), redial.clone())),
+            bell,
+            redial,
+        });
+    }
+    Ok(true)
+}
+
+/// Sync one account now, and again each time its bell rings.
+async fn run_mailbox(
+    context: WorkerContext,
+    client: reqwest::Client,
+    syncing: Syncing,
+    id: String,
+    bell: Arc<Notify>,
+    second_looks: &'static [Duration],
+) {
+    let mut failures = 0;
+    let mut looks = [].iter();
+    let mut announce = true;
+    loop {
+        let wait = match sync_mailbox(&context, &client, &syncing, &id, announce).await {
+            Ok(Synced { deferred: false, .. }) => { failures = 0; looks.next().copied() }
+            Ok(_) => { failures += 1; Some(retry_delay(failures)) }
             Err(error) => {
-                failures += 1;
                 log::warn!("background sync failed: {}", error_category(&error));
-                set_status(context, &mut db, "error", Some(&account.id), Some(error_category(&error))).await?;
-                sqlx::query("INSERT INTO worker_mail_account_status (account_id, phase, error) VALUES (?, 'error', ?) ON CONFLICT(account_id) DO UPDATE SET phase = 'error', error = excluded.error, updated_at = unixepoch()")
-                    .bind(&account.id).bind(error_category(&error)).execute(&mut db).await.map_err(db_error)?;
-                if requested_syncs.contains(&account.id) {
-                    sqlx::query("DELETE FROM worker_sync_requests WHERE account_id = ?")
-                        .bind(&account.id).execute(&mut db).await.map_err(db_error)?;
-                }
+                failures += 1;
+                Some(retry_delay(failures))
+            }
+        };
+        announce = tokio::select! {
+            _ = bell.notified() => { looks = second_looks.iter(); true }
+            _ = pause(wait) => false,
+        };
+    }
+}
+
+/// One sync of one account, with its status, queued requests and change event.
+/// `announce` shows it as running; retries and second looks stay quiet.
+async fn sync_mailbox(
+    context: &WorkerContext,
+    client: &reqwest::Client,
+    syncing: &Syncing,
+    id: &str,
+    announce: bool,
+) -> Result<Synced, String> {
+    let mut db = open_db(context).await?;
+    let Some(mut account) = load_account(&mut db, id).await? else { return Ok(Synced::default()) };
+    // Read before syncing: a request queued while this runs rings the bell
+    // and is answered by the next run.
+    let requested = is_queued(&mut db, "worker_sync_requests", id).await?;
+    let force_full = is_queued(&mut db, "worker_resync_requests", id).await?;
+    let guard = SyncingGuard::new(syncing, id);
+    if announce {
+        set_status(context, &mut db, "syncing", Some(id), None).await?;
+        set_account_status(&mut db, id, "syncing", None).await?;
+    }
+    let result = if account.provider == "imap" {
+        sync_imap(&mut db, client, &mut account, force_full).await
+    } else {
+        sync_gmail(&mut db, client, &mut account, force_full).await
+    };
+    match &result {
+        Ok(synced) => {
+            set_account_status(&mut db, id, "ready", None).await?;
+            if force_full {
+                sqlx::query("DELETE FROM worker_resync_requests WHERE account_id = ?")
+                    .bind(id).execute(&mut db).await.map_err(db_error)?;
+            }
+            if synced.changed {
+                sqlx::query("INSERT INTO worker_change_events (account_id) VALUES (?)")
+                    .bind(id).execute(&mut db).await.map_err(db_error)?;
+                sqlx::query("DELETE FROM worker_change_events WHERE seq < (SELECT MAX(seq) - 2048 FROM worker_change_events)")
+                    .execute(&mut db).await.map_err(db_error)?;
+                context.emit_mail_synced(id.to_owned());
             }
         }
-        if rotate_idle {
-            if let Some(task) = idle_watchers.remove(&account.id) { task.abort(); }
-        }
-        if active_idle.contains(&account.id)
-            && !idle_watchers.get(&account.id).is_some_and(|task| !task.is_finished())
-        {
-            let source = if account.provider == "imap" {
-                imap_config(&account).ok().map(IdleSource::Imap)
-            } else if account.provider == "gmail_api" {
-                gmail_idle_endpoint().map(|endpoint| IdleSource::Gmail { endpoint, http: client.clone() })
-            } else {
-                None
-            };
-            if let Some(source) = source {
-                let watcher_context = context.clone();
-                let id = account.id.clone();
-                idle_watchers.insert(id.clone(), tokio::spawn(async move {
-                    watch_imap_idle(watcher_context, id, source).await;
-                }));
-            }
-        }
+        Err(error) => set_account_status(&mut db, id, "error", Some(error_category(error))).await?,
     }
-    for account_id in requested_syncs {
-        if !known_account_ids.contains(&account_id) {
-            sqlx::query("DELETE FROM worker_sync_requests WHERE account_id = ?")
-                .bind(account_id).execute(&mut db).await.map_err(db_error)?;
-        }
+    if requested {
+        sqlx::query("DELETE FROM worker_sync_requests WHERE account_id = ?")
+            .bind(id).execute(&mut db).await.map_err(db_error)?;
     }
-    idle_watchers.retain(|id, task| {
-        if active_idle.contains(id) {
-            true
-        } else {
-            task.abort();
-            false
-        }
-    });
+    drop(guard);
+    settle_status(context, &mut db, syncing).await?;
     if let Err(error) = otp::retry_pending(&mut db).await {
         log::warn!("background notification retry unavailable: {}", error_category(&error));
     }
+    result
+}
+
+async fn is_queued(db: &mut SqliteConnection, table: &str, account: &str) -> Result<bool, String> {
+    let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table} WHERE account_id = ?"))
+        .bind(account).fetch_one(db).await.map_err(db_error)?;
+    Ok(count > 0)
+}
+
+async fn set_account_status(db: &mut SqliteConnection, account: &str, phase: &str, error: Option<&str>) -> Result<(), String> {
+    sqlx::query("INSERT INTO worker_mail_account_status (account_id, phase, error, last_success_at) VALUES (?1, ?2, ?3, IIF(?2 = 'ready', unixepoch(), NULL)) ON CONFLICT(account_id) DO UPDATE SET phase = excluded.phase, error = excluded.error, last_success_at = COALESCE(excluded.last_success_at, last_success_at), updated_at = unixepoch()")
+        .bind(account).bind(phase).bind(error).execute(db).await.map_err(db_error)?;
+    Ok(())
+}
+
+/// Publish the overall status once no account is syncing any more.
+async fn settle_status(context: &WorkerContext, db: &mut SqliteConnection, syncing: &Syncing) -> Result<(), String> {
+    if !syncing.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        return Ok(());
+    }
+    let failures: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM worker_mail_account_status WHERE phase = 'error'")
+        .fetch_one(&mut *db).await.map_err(db_error)?;
     if failures > 0 {
         let summary = format!("{failures} mail account(s) need attention");
-        set_status(context, &mut db, "error", None, Some(&summary)).await?;
-    } else {
-        set_status(context, &mut db, "ready", None, None).await?;
+        return set_status(context, db, "error", None, Some(&summary)).await;
     }
-    Ok(())
+    set_status(context, db, "ready", None, None).await
 }
 
 fn database_path(context: &WorkerContext) -> Result<Option<std::path::PathBuf>, String> {
@@ -246,6 +348,22 @@ fn database_path(context: &WorkerContext) -> Result<Option<std::path::PathBuf>, 
         }
     }
     Ok(None)
+}
+
+async fn open_db(context: &WorkerContext) -> Result<SqliteConnection, String> {
+    let path = database_path(context)?.ok_or("mail database unavailable")?;
+    SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(false)
+            .busy_timeout(Duration::from_secs(5)),
+    )
+    .await
+    .map_err(db_error)
+}
+
+async fn load_account(db: &mut SqliteConnection, id: &str) -> Result<Option<Account>, String> {
+    Ok(load_accounts(db).await?.into_iter().find(|account| account.id == id))
 }
 
 async fn load_accounts(db: &mut SqliteConnection) -> Result<Vec<Account>, String> {
@@ -318,6 +436,8 @@ const GMAIL_ACCESS_NOT_GRANTED: &str =
 
 fn error_category(error: &str) -> &'static str {
     let lower = error.to_ascii_lowercase();
+    // The server's words for a refused login, not a problem with the local key
+    if lower.contains("authenticationfailed") || lower.contains("invalid credentials") { return "provider authentication failed"; }
     if lower.contains("credential") || lower.contains("keychain") || lower.contains("encrypt") { return "credential unavailable"; }
     if lower.contains("database") || lower.contains("sqlite") { return "mail database unavailable"; }
     if lower.contains("gmail rate limited") { return "Gmail API rate limited"; }
@@ -474,21 +594,23 @@ async fn mark_sync(
     Ok(())
 }
 
+/// The push connection and the sync use separate SQLite connections. Serialize
+/// their token refreshes; each reloads the durable token under the lock, so a
+/// rotating refresh token cannot be spent twice.
+async fn refresh_guard(account: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    type RefreshLocks = Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
+    static REFRESH_LOCKS: std::sync::OnceLock<RefreshLocks> = std::sync::OnceLock::new();
+    let lock = REFRESH_LOCKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+        .entry(account.to_owned()).or_default().clone();
+    lock.lock_owned().await
+}
+
 async fn gmail_token(
     db: &mut SqliteConnection,
     http: &reqwest::Client,
     account: &mut Account,
 ) -> Result<String, String> {
-    // Registration and mail sync use separate SQLite connections. Serialize
-    // refreshes, then reload the durable token under the lock so a rotating
-    // refresh token cannot be spent twice at startup.
-    type RefreshLocks = tokio::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>;
-    static REFRESH_LOCKS: std::sync::OnceLock<RefreshLocks> = std::sync::OnceLock::new();
-    let account_lock = {
-        let mut locks = REFRESH_LOCKS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new())).lock().await;
-        locks.entry(account.id.clone()).or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(()))).clone()
-    };
-    let _refresh_guard = account_lock.lock().await;
+    let _refresh_guard = refresh_guard(&account.id).await;
     let previous_access = account.access_token.as_deref().map(decrypt).transpose()?;
     let force_refresh = account.token_expires_at == 0;
     let row = sqlx::query("SELECT access_token, refresh_token, token_expires_at FROM accounts WHERE id = ?")
@@ -613,7 +735,7 @@ async fn sync_gmail(
     http: &reqwest::Client,
     account: &mut Account,
     force_full: bool,
-) -> Result<bool, String> {
+) -> Result<Synced, String> {
     match sync_gmail_once(db, http, account, force_full).await {
         Err(error) if error == "GMAIL_UNAUTHORIZED" => {
             account.token_expires_at = 0;
@@ -628,7 +750,7 @@ async fn sync_gmail_once(
     http: &reqwest::Client,
     account: &mut Account,
     force_full: bool,
-) -> Result<bool, String> {
+) -> Result<Synced, String> {
     let token = gmail_token(db, http, account).await?;
     let mut changed = false;
     let mut affected = HashSet::<String>::new();
@@ -636,6 +758,8 @@ async fn sync_gmail_once(
     let mut newest_history = None;
     let mut initial = force_full || account.history_id.is_none();
     let mut deferred = false;
+    let own = sent::own_addresses(db, &account.id, &account.email).await?;
+    let mut truncated = false;
 
     if !force_full { if let Some(history) = account.history_id.as_deref() {
         let mut page: Option<String> = None;
@@ -716,10 +840,13 @@ async fn sync_gmail_once(
                     }
                 }
             }
-            if affected.len() > MAX_INITIAL_THREADS {
-                return Err("Gmail initial sync exceeded safe thread limit".into());
-            }
             page = response["nextPageToken"].as_str().map(str::to_owned);
+            if affected.len() >= MAX_INITIAL_THREADS && page.is_some() {
+                // Gmail lists the newest first: keep those rather than never
+                // finishing the first sync of a large mailbox.
+                truncated = true;
+                break;
+            }
             if page.is_none() {
                 break;
             }
@@ -730,7 +857,7 @@ async fn sync_gmail_once(
     // History can expire before the worker runs again. A complete bounded
     // scan is then the authority for recent cached threads; older mail is
     // outside the configured scan window and must remain untouched.
-    let expired_baseline = ((account.history_id.is_some() || force_full) && initial).then(|| affected.clone());
+    let expired_baseline = ((account.history_id.is_some() || force_full) && initial && !truncated).then(|| affected.clone());
     for id in affected {
         if pending(db, &account.id, &id).await? {
             deferred = true;
@@ -739,7 +866,7 @@ async fn sync_gmail_once(
         let path = format!("/threads/{id}?format=full");
         match gmail_get(http, &token, &path).await? {
             Some(thread) => {
-                store_gmail_thread(db, http, &token, &account.id, &account.email, &id, &thread, &new_inbox).await?;
+                store_gmail_thread(db, http, &token, &account.id, &own, &id, &thread, &new_inbox).await?;
                 changed = true;
             }
             None => {
@@ -765,6 +892,12 @@ async fn sync_gmail_once(
             }
         }
     }
+    // Last, so it sees everything stored above. A failure here leaves the old
+    // labels in place and is retried next cycle; it must not hold up mail.
+    match sent::refresh_gmail(db, http, &token, &account.id, &own).await {
+        Ok(moved) => changed |= moved,
+        Err(error) => log::warn!("sent mail check failed: {}", error_category(&error)),
+    }
     // Keep the old History ID while any affected thread has a queued local
     // action. Otherwise that server change could be lost forever.
     mark_sync(
@@ -777,7 +910,7 @@ async fn sync_gmail_once(
         },
     )
     .await?;
-    Ok(changed)
+    Ok(Synced { changed, deferred })
 }
 
 async fn delete_gmail_thread(db: &mut SqliteConnection, account: &str, thread: &str) -> Result<(), String> {
@@ -825,7 +958,11 @@ async fn sync_gmail_labels(
 }
 
 fn gmail_header<'a>(message: &'a Value, name: &str) -> Option<&'a str> {
-    message["payload"]["headers"].as_array()?.iter().find(|h| {
+    part_header(&message["payload"], name)
+}
+
+fn part_header<'a>(part: &'a Value, name: &str) -> Option<&'a str> {
+    part["headers"].as_array()?.iter().find(|h| {
         h["name"]
             .as_str()
             .is_some_and(|n| n.eq_ignore_ascii_case(name))
@@ -906,7 +1043,7 @@ async fn store_gmail_thread(
     http: &reqwest::Client,
     token: &str,
     account: &str,
-    account_email: &str,
+    own: &HashSet<String>,
     id: &str,
     thread: &Value,
     new_inbox: &HashSet<String>,
@@ -927,11 +1064,13 @@ async fn store_gmail_thread(
         message_bodies.insert(message_id.to_owned(), (html, text));
     }
     let mut labels = HashSet::new();
-    let mut latest = &messages[0];
-    let mut earliest = &messages[0];
+    // Mail binned on its own says nothing about the conversation it left.
+    let (shown, binned) = trash::split(messages);
+    let mut latest = shown[0];
+    let mut earliest = shown[0];
     let mut all_read = true;
     let mut starred = false;
-    for message in messages {
+    for message in shown.iter().copied() {
         let date = message["internalDate"]
             .as_str()
             .and_then(|v| v.parse::<i64>().ok())
@@ -970,7 +1109,7 @@ async fn store_gmail_thread(
         .as_str()
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0);
-    let has_attachments = messages.iter().any(|m| gmail_has_attachment(&m["payload"]));
+    let has_attachments = shown.iter().any(|m| gmail_has_attachment(&m["payload"]));
     let previously_stored: HashSet<String> = sqlx::query_scalar("SELECT id FROM messages WHERE account_id = ? AND thread_id = ?")
         .bind(account).bind(id).fetch_all(&mut *db).await.map_err(db_error)?
         .into_iter().collect();
@@ -983,7 +1122,7 @@ async fn store_gmail_thread(
     let result = async {
         sqlx::query("INSERT INTO threads (id, account_id, subject, snippet, last_message_at, message_count, is_read, is_starred, is_important, has_attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET subject = excluded.subject, snippet = excluded.snippet, last_message_at = excluded.last_message_at, message_count = excluded.message_count, is_read = excluded.is_read, is_starred = excluded.is_starred, is_important = excluded.is_important, has_attachments = excluded.has_attachments")
             .bind(id).bind(account).bind(gmail_header(earliest, "Subject"))
-            .bind(latest["snippet"].as_str()).bind(latest_date).bind(messages.len() as i64)
+            .bind(latest["snippet"].as_str()).bind(latest_date).bind(shown.len() as i64)
             .bind(all_read as i64).bind(starred as i64).bind(labels.contains("IMPORTANT") as i64)
             .bind(has_attachments as i64).execute(&mut *db).await.map_err(db_error)?;
         let live_ids: HashSet<&str> = messages.iter().filter_map(|m| m["id"].as_str()).collect();
@@ -998,8 +1137,14 @@ async fn store_gmail_thread(
         for message in messages {
             let Some(message_id) = message["id"].as_str() else { continue; };
             let (html, text) = message_bodies.get(message_id).cloned().unwrap_or_default();
-            store_gmail_message(db, account, id, message, html, text).await?;
+            store_gmail_message(db, account, id, message, html, text, own).await?;
         }
+        trash::record_gmail(db, account, id, &binned).await?;
+        // Gmail also files relayed mail under Sent; keep the label only where
+        // the user sent something.
+        let user_sent: i64 = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM messages WHERE account_id = ? AND thread_id = ? AND in_sent > 0 AND sent_by_me = 1 AND id NOT IN (SELECT message_id FROM trashed_messages WHERE account_id = messages.account_id))")
+            .bind(account).bind(id).fetch_one(&mut *db).await.map_err(db_error)?;
+        if user_sent == 0 { labels.remove("SENT"); }
         sqlx::query("DELETE FROM thread_labels WHERE account_id = ? AND thread_id = ?")
             .bind(account).bind(id).execute(&mut *db).await.map_err(db_error)?;
         for label in labels {
@@ -1007,6 +1152,7 @@ async fn store_gmail_thread(
             sqlx::query("INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES (?, ?, ?)")
                 .bind(account).bind(id).bind(label).execute(&mut *db).await.map_err(db_error)?;
         }
+        keep_snooze(db, account, id, messages, &previously_stored).await?;
         Ok::<(), String>(())
     }.await;
     match result {
@@ -1020,15 +1166,19 @@ async fn store_gmail_thread(
                 sqlx::query("INSERT OR IGNORE INTO worker_postprocess_queue (account_id, message_id) VALUES (?, ?)")
                     .bind(account).bind(message_id).execute(&mut *db).await.map_err(db_error)?;
                 if message["labelIds"].as_array().is_some_and(|ids| ids.iter().any(|v| matches!(v.as_str(), Some("SPAM" | "TRASH")))) { continue; }
+                // Mail a server sent in the user's name is news to them; only
+                // their own copy of what they wrote to others is not.
                 let from = gmail_header(message, "From");
-                if split_address(from).1.is_some_and(|address| address.eq_ignore_ascii_case(account_email)) { continue; }
+                if sent::is_own_copy(split_address(from).1,
+                    [gmail_header(message, "To"), gmail_header(message, "Cc"), gmail_header(message, "Bcc")], own) { continue; }
                 let date = message["internalDate"].as_str().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
                 let bodies = message_bodies.get(message_id);
-                let body = bodies.and_then(|(html, text)| text.as_ref().or(html.as_ref()));
+                let body_text = bodies.and_then(|(_, text)| text.as_deref());
                 let body_html = bodies.and_then(|(html, _)| html.as_deref());
-                otp::maybe_notify(db, account, id, message_id, gmail_header(message, "Subject"), body.map(String::as_str), body_html, date, gmail_header(message, "From")).await?;
-                otp::maybe_notify_mail(db, account, id, message_id, gmail_header(message, "Subject"), body.map(String::as_str), date,
-                    split_address(gmail_header(message, "From")).1).await?;
+                let subject = gmail_header(message, "Subject");
+                if !otp::maybe_notify(db, account, id, message_id, subject, body_text, body_html, date, from).await? {
+                    otp::maybe_notify_mail(db, account, id, message_id, subject, date, split_address(from).1).await?;
+                }
             }
             Ok(())
         },
@@ -1037,6 +1187,32 @@ async fn store_gmail_thread(
             Err(error)
         }
     }
+}
+
+/// Snoozing is local, so keep it across the label rewrite. Only a new message
+/// in the inbox (or a trip to Trash/Spam) ends it: a stale INBOX must not.
+async fn keep_snooze(db: &mut SqliteConnection, account: &str, thread: &str, messages: &[Value], previously_stored: &HashSet<String>) -> Result<(), String> {
+    let snoozed: i64 = sqlx::query_scalar("SELECT COALESCE(is_snoozed, 0) FROM threads WHERE account_id = ? AND id = ?")
+        .bind(account).bind(thread).fetch_optional(&mut *db).await.map_err(db_error)?.unwrap_or(0);
+    if snoozed == 0 { return Ok(()); }
+    let statements: &[&str] = if ends_snooze(messages, previously_stored) {
+        &["UPDATE threads SET is_snoozed = 0, snooze_until = NULL WHERE account_id = ? AND id = ?"]
+    } else {
+        &["INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES (?, ?, 'SNOOZED')",
+          "DELETE FROM thread_labels WHERE account_id = ? AND thread_id = ? AND label_id = 'INBOX'"]
+    };
+    for statement in statements {
+        sqlx::query(statement).bind(account).bind(thread).execute(&mut *db).await.map_err(db_error)?;
+    }
+    Ok(())
+}
+
+fn ends_snooze(messages: &[Value], previously_stored: &HashSet<String>) -> bool {
+    messages.iter().any(|message| {
+        let has = |label: &str| message["labelIds"].as_array().is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(label)));
+        let new = message["id"].as_str().is_some_and(|id| !previously_stored.contains(id));
+        has("TRASH") || has("SPAM") || (new && has("INBOX") && !has("SENT"))
+    })
 }
 
 fn gmail_has_attachment(part: &Value) -> bool {
@@ -1053,12 +1229,16 @@ async fn store_gmail_message(
     message: &Value,
     html: Option<String>,
     text: Option<String>,
+    own: &HashSet<String>,
 ) -> Result<(), String> {
     let Some(id) = message["id"].as_str() else {
         return Ok(());
     };
     let from = gmail_header(message, "From");
     let (from_name, from_address) = split_address(from);
+    let in_sent = sent::gmail_in_sent(message);
+    let sent_by_me = in_sent.map(|in_sent| sent::gmail_sent_by_me(in_sent, from_address,
+        [gmail_header(message, "To"), gmail_header(message, "Cc"), gmail_header(message, "Bcc")], own) as i64);
     let date = message["internalDate"]
         .as_str()
         .and_then(|v| v.parse::<i64>().ok())
@@ -1069,7 +1249,7 @@ async fn store_gmail_message(
     let starred = message["labelIds"]
         .as_array()
         .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some("STARRED")));
-    sqlx::query("INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, snippet, date, is_read, is_starred, body_html, body_text, body_cached, raw_size, internal_date, list_unsubscribe, list_unsubscribe_post, message_id_header, references_header, in_reply_to_header, disposition_notification_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET from_address = excluded.from_address, from_name = excluded.from_name, to_addresses = excluded.to_addresses, cc_addresses = excluded.cc_addresses, bcc_addresses = excluded.bcc_addresses, reply_to = excluded.reply_to, subject = excluded.subject, snippet = excluded.snippet, date = excluded.date, is_read = excluded.is_read, is_starred = excluded.is_starred, body_html = COALESCE(excluded.body_html, messages.body_html), body_text = COALESCE(excluded.body_text, messages.body_text), body_cached = MAX(messages.body_cached, excluded.body_cached), raw_size = excluded.raw_size, internal_date = excluded.internal_date, list_unsubscribe = excluded.list_unsubscribe, list_unsubscribe_post = excluded.list_unsubscribe_post, message_id_header = COALESCE(excluded.message_id_header, messages.message_id_header), references_header = COALESCE(excluded.references_header, messages.references_header), in_reply_to_header = COALESCE(excluded.in_reply_to_header, messages.in_reply_to_header), disposition_notification_to = COALESCE(excluded.disposition_notification_to, messages.disposition_notification_to)")
+    sqlx::query(&format!("INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, snippet, date, is_read, is_starred, body_html, body_text, body_cached, raw_size, internal_date, list_unsubscribe, list_unsubscribe_post, message_id_header, references_header, in_reply_to_header, disposition_notification_to, in_sent, sent_by_me, auth_results) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET from_address = excluded.from_address, from_name = excluded.from_name, to_addresses = excluded.to_addresses, cc_addresses = excluded.cc_addresses, bcc_addresses = excluded.bcc_addresses, reply_to = excluded.reply_to, subject = excluded.subject, snippet = excluded.snippet, date = excluded.date, is_read = excluded.is_read, is_starred = excluded.is_starred, body_html = COALESCE(excluded.body_html, messages.body_html), body_text = COALESCE(excluded.body_text, messages.body_text), body_cached = MAX(messages.body_cached, excluded.body_cached), raw_size = excluded.raw_size, internal_date = excluded.internal_date, list_unsubscribe = excluded.list_unsubscribe, list_unsubscribe_post = excluded.list_unsubscribe_post, message_id_header = COALESCE(excluded.message_id_header, messages.message_id_header), references_header = COALESCE(excluded.references_header, messages.references_header), in_reply_to_header = COALESCE(excluded.in_reply_to_header, messages.in_reply_to_header), disposition_notification_to = COALESCE(excluded.disposition_notification_to, messages.disposition_notification_to), auth_results = COALESCE(excluded.auth_results, messages.auth_results), {}", sent::GMAIL_CONFLICT))
         .bind(id).bind(account).bind(thread).bind(from_address).bind(from_name)
         .bind(gmail_header(message, "To")).bind(gmail_header(message, "Cc")).bind(gmail_header(message, "Bcc"))
         .bind(gmail_header(message, "Reply-To")).bind(gmail_header(message, "Subject"))
@@ -1079,6 +1259,8 @@ async fn store_gmail_message(
         .bind(gmail_header(message, "List-Unsubscribe")).bind(gmail_header(message, "List-Unsubscribe-Post"))
         .bind(gmail_header(message, "Message-ID")).bind(gmail_header(message, "References"))
         .bind(gmail_header(message, "In-Reply-To")).bind(gmail_header(message, "Disposition-Notification-To"))
+        .bind(in_sent).bind(sent_by_me)
+        .bind(auth_results::parse(|name| gmail_header(message, name)))
         .execute(&mut *db).await.map_err(db_error)?;
     store_gmail_attachments(db, account, id, &message["payload"]).await?;
     Ok(())
@@ -1093,12 +1275,19 @@ async fn store_gmail_attachments(
     let mut stack = vec![payload];
     while let Some(part) = stack.pop() {
         if let Some(attachment_id) = part["body"]["attachmentId"].as_str() {
-            let filename = part["filename"].as_str().unwrap_or("");
-            if !filename.is_empty() {
-                sqlx::query("INSERT INTO attachments (id, message_id, account_id, filename, mime_type, size, gmail_attachment_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET filename = excluded.filename, mime_type = excluded.mime_type, size = excluded.size")
-                    .bind(format!("{id}_{attachment_id}")).bind(id).bind(account).bind(filename)
+            let filename = part["filename"].as_str().filter(|name| !name.is_empty());
+            // A picture shown inside the mail often has no file name, only the
+            // Content-ID its body refers to; without that id it cannot be shown
+            let content_id = part_header(part, "Content-ID")
+                .map(|value| value.replace(['<', '>'], "").trim().to_owned())
+                .filter(|value| !value.is_empty());
+            if let Some(name) = filename.or(content_id.as_deref()) {
+                let inline = filename.is_none() && part_header(part, "Content-Disposition")
+                    .is_some_and(|value| value.trim_start().to_ascii_lowercase().starts_with("inline"));
+                sqlx::query("INSERT INTO attachments (id, message_id, account_id, filename, mime_type, size, gmail_attachment_id, content_id, is_inline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET filename = excluded.filename, mime_type = excluded.mime_type, size = excluded.size, content_id = excluded.content_id, is_inline = excluded.is_inline")
+                    .bind(format!("{id}_{attachment_id}")).bind(id).bind(account).bind(name)
                     .bind(part["mimeType"].as_str()).bind(part["body"]["size"].as_i64())
-                    .bind(attachment_id).execute(&mut *db).await.map_err(db_error)?;
+                    .bind(attachment_id).bind(&content_id).bind(inline as i64).execute(&mut *db).await.map_err(db_error)?;
             }
         }
         if let Some(parts) = part["parts"].as_array() {
@@ -1170,6 +1359,8 @@ fn imap_config(account: &Account) -> Result<ImapConfig, String> {
 
 async fn fresh_imap_token(db: &mut SqliteConnection, http: &reqwest::Client, account: &mut Account) -> Result<(), String> {
     if account.auth_method != "oauth2" { return Ok(()); }
+    let _refresh_guard = refresh_guard(&account.id).await;
+    if let Some(current) = load_account(db, &account.id).await? { *account = current; }
     if account.token_expires_at > Utc::now().timestamp() + 300 { return Ok(()); }
     let provider = account.oauth_provider.as_deref().ok_or("IMAP OAuth provider missing")?;
     let (url, scope) = match provider {
@@ -1205,157 +1396,7 @@ async fn fresh_imap_token(db: &mut SqliteConnection, http: &reqwest::Client, acc
     Ok(())
 }
 
-/// Where an IDLE doorbell connects.
-///
-/// A Gmail account syncs over the Gmail API, but Gmail's own IMAP server is
-/// the cheapest way to learn that something arrived: one idle socket per
-/// account, dialled out, nothing hosted. The push is only a doorbell — the
-/// History API sync that follows decides what changed — so this replaced the
-/// Pub/Sub relay with no loss of speed and no server to run.
-enum IdleSource {
-    /// An IMAP mailbox; its config is rebuilt (and the watcher restarted) by
-    /// `sync_cycle` when an OAuth token nears expiry.
-    Imap(ImapConfig),
-    /// A Gmail API account. The access token is fetched on every connect, so
-    /// a reconnect hours after launch never offers an expired one.
-    Gmail { endpoint: (String, u16, String), http: reqwest::Client },
-}
-
-const GMAIL_IMAP_HOST: &str = "imap.gmail.com";
-const IDLE_RENEW: Duration = Duration::from_secs(25 * 60);
-const IDLE_MIN_BACKOFF: Duration = Duration::from_secs(30);
-const IDLE_MAX_BACKOFF: Duration = Duration::from_secs(10 * 60);
-
-/// Gmail's IMAP endpoint (host, port, security). Fixture runs point it at a
-/// local emulator or leave it unset, which turns the Gmail doorbell off so a
-/// test never dials Google.
-fn gmail_idle_endpoint() -> Option<(String, u16, String)> {
-    if std::env::var("SNDMAIL_WORKER_FIXTURE").as_deref() == Ok("1") {
-        let value = std::env::var("SNDMAIL_WORKER_GMAIL_IMAP").ok()?;
-        let (host, port) = value.rsplit_once(':')?;
-        if !matches!(host, "127.0.0.1" | "localhost") { return None; }
-        return Some((host.to_owned(), port.parse().ok()?, "none".to_owned()));
-    }
-    Some((GMAIL_IMAP_HOST.to_owned(), 993, "tls".to_owned()))
-}
-
-fn gmail_imap_config(endpoint: &(String, u16, String), email: &str, access_token: String) -> ImapConfig {
-    ImapConfig {
-        host: endpoint.0.clone(),
-        port: endpoint.1,
-        // The value `imap::connect` matches on — "tls", never the "ssl" the
-        // account form stores.
-        security: endpoint.2.clone(),
-        username: email.to_owned(),
-        password: access_token,
-        auth_method: "oauth2".into(),
-        accept_invalid_certs: false,
-    }
-}
-
-async fn open_db(context: &WorkerContext) -> Result<SqliteConnection, String> {
-    let path = database_path(context)?.ok_or("mail database unavailable")?;
-    SqliteConnection::connect_with(
-        &SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(false)
-            .busy_timeout(Duration::from_secs(5)),
-    )
-    .await
-    .map_err(db_error)
-}
-
-async fn idle_config(context: &WorkerContext, account_id: &str, source: &IdleSource) -> Result<ImapConfig, String> {
-    match source {
-        IdleSource::Imap(config) => Ok(config.clone()),
-        IdleSource::Gmail { endpoint, http } => {
-            let mut db = open_db(context).await?;
-            let mut account = load_accounts(&mut db)
-                .await?
-                .into_iter()
-                .find(|account| account.id == account_id)
-                .ok_or("Gmail account no longer active")?;
-            // Shares gmail_token's per-account lock with sync, so a rotating
-            // refresh token is never spent twice.
-            let token = gmail_token(&mut db, http, &mut account).await?;
-            Ok(gmail_imap_config(endpoint, &account.email, token))
-        }
-    }
-}
-
-fn idle_backoff(failures: u32) -> Duration {
-    IDLE_MIN_BACKOFF
-        .saturating_mul(1_u32 << failures.min(5))
-        .min(IDLE_MAX_BACKOFF)
-}
-
-async fn watch_imap_idle(context: WorkerContext, account_id: String, source: IdleSource) {
-    let shutdown = context.shutdown();
-    let mut failures: u32 = 0;
-    loop {
-        if shutdown.is_cancelled() {
-            return;
-        }
-        let mut established = false;
-        let outcome = async {
-            let config = idle_config(&context, &account_id, &source).await?;
-            let mut session = imap::connect(&config).await?;
-            session
-                .select("INBOX")
-                .await
-                .map_err(|e| format!("IMAP IDLE select: {e}"))?;
-            loop {
-                let mut handle = session.idle();
-                handle
-                    .init()
-                    .await
-                    .map_err(|e| format!("IMAP IDLE start: {e}"))?;
-                established = true;
-                let (wait, stop) = handle.wait_with_timeout(IDLE_RENEW);
-                let result = tokio::select! {
-                    value = wait => Some(value),
-                    _ = shutdown.cancelled() => { drop(stop); None },
-                };
-                session = handle
-                    .done()
-                    .await
-                    .map_err(|e| format!("IMAP IDLE stop: {e}"))?;
-                match result {
-                    Some(Ok(IdleResponse::NewData(_))) => {
-                        context.notify_mail_changed(account_id.clone())
-                    }
-                    Some(Ok(IdleResponse::Timeout)) => {}
-                    Some(Ok(IdleResponse::ManualInterrupt)) | None => return Ok::<(), String>(()),
-                    Some(Err(error)) => return Err(format!("IMAP IDLE wait: {error}")),
-                }
-            }
-        }
-        .await;
-        if shutdown.is_cancelled() {
-            return;
-        }
-        if let Err(error) = outcome {
-            log::warn!("IMAP IDLE reconnecting: {}", error_category(&error));
-        }
-        if established {
-            // A dropped socket or laptop wake may have hidden an arrival:
-            // catch up once before IDLE is re-established.
-            failures = 0;
-            context.notify_mail_changed(account_id.clone());
-        } else {
-            // Never got as far as IDLE. The five-minute timer still syncs, so
-            // back off rather than hammer a server (or Google) that refuses.
-            failures = failures.saturating_add(1);
-        }
-        let delay = if established { IDLE_MIN_BACKOFF } else { idle_backoff(failures) };
-        tokio::select! {
-            _ = shutdown.cancelled() => return,
-            _ = tokio::time::sleep(delay) => {},
-        }
-    }
-}
-
-async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &mut Account, force_full: bool) -> Result<bool, String> {
+async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &mut Account, force_full: bool) -> Result<Synced, String> {
     fresh_imap_token(db, http, account).await?;
     let config = imap_config(account)?;
     let mut session = imap::connect(&config).await?;
@@ -1366,7 +1407,9 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
         .unwrap_or(365);
     let since = (Utc::now() - ChronoDuration::days(days + 1)).date_naive();
     let since = format!("{:02}-{}-{}", since.day(), since.format("%b"), since.year());
+    let own = sent::own_addresses(db, &account.id, &account.email).await?;
     let mut changed = false;
+    let mut withheld = false;
     for folder in folders {
         if matches!(
             folder.path.to_ascii_lowercase().as_str(),
@@ -1396,6 +1439,7 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
             let blocked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages m JOIN pending_operations p ON p.account_id = m.account_id AND p.resource_id = m.thread_id WHERE m.account_id = ? AND m.imap_folder = ? AND p.status IN ('pending', 'retrying')")
                 .bind(&account.id).bind(&folder.raw_path).fetch_one(&mut *db).await.map_err(db_error)?;
             if blocked > 0 {
+                withheld = true;
                 continue;
             }
         }
@@ -1444,7 +1488,7 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
                     if pending(db, &account.id, &thread).await? {
                         return Err("IMAP UIDVALIDITY replacement has pending local operation".into());
                     }
-                    store_imap_message(db, &account.id, &folder, &thread, message, true).await?;
+                    store_imap_message(db, &account.id, &folder, &thread, message, &own, true).await?;
                     max_uid = max_uid.max(message.uid as i64);
                 }
                 for thread in old_threads { recompute_imap_thread(db, &account.id, &thread).await?; }
@@ -1469,10 +1513,13 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
                 deferred = true;
                 continue;
             }
-            store_imap_message(db, &account.id, &folder, &thread, &message, false).await?;
+            store_imap_message(db, &account.id, &folder, &thread, &message, &own, false).await?;
             let muted: i64 = sqlx::query_scalar("SELECT COALESCE(is_muted, 0) FROM threads WHERE account_id = ? AND id = ?")
                 .bind(&account.id).bind(&thread).fetch_optional(&mut *db).await.map_err(db_error)?.unwrap_or(0);
-            let self_sent = message.from_address.as_deref().is_some_and(|from| from.eq_ignore_ascii_case(&account.email));
+            // Mail a server sent in the user's name is news to them; only
+            // their own copy of what they wrote to others is not.
+            let self_sent = sent::is_own_copy(message.from_address.as_deref(),
+                [message.to_addresses.as_deref(), message.cc_addresses.as_deref(), message.bcc_addresses.as_deref()], &own);
             if !initial && folder_label(&folder).0 == "INBOX" && !message.is_read && muted == 0 && !self_sent {
                 let id = format!("imap-{}-{}-{}", account.id, message.folder, message.uid);
                 sqlx::query("INSERT OR IGNORE INTO worker_postprocess_queue (account_id, message_id) VALUES (?, ?)")
@@ -1480,13 +1527,14 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
             }
             if !initial && folder_label(&folder).0 == "INBOX" && !message.is_read && muted == 0 && !self_sent {
                 let id = format!("imap-{}-{}-{}", account.id, message.folder, message.uid);
-                otp::maybe_notify(db, &account.id, &thread, &id, message.subject.as_deref(),
-                    message.body_text.as_deref().or(message.body_html.as_deref()),
-                    message.body_html.as_deref(),
+                let subject = message.subject.as_deref();
+                let announced = otp::maybe_notify(db, &account.id, &thread, &id, subject,
+                    message.body_text.as_deref(), message.body_html.as_deref(),
                     message.date * 1000, message.from_name.as_deref().or(message.from_address.as_deref())).await?;
-                otp::maybe_notify_mail(db, &account.id, &thread, &id, message.subject.as_deref(),
-                    message.body_text.as_deref().or(message.body_html.as_deref()), message.date * 1000,
-                    message.from_address.as_deref()).await?;
+                if !announced {
+                    otp::maybe_notify_mail(db, &account.id, &thread, &id, subject,
+                        message.date * 1000, message.from_address.as_deref()).await?;
+                }
             }
             max_uid = max_uid.max(message.uid as i64);
             changed = true;
@@ -1503,6 +1551,7 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
             )
             .await?;
         }
+        withheld |= deferred;
         if !deferred {
             sqlx::query("INSERT INTO folder_sync_state (account_id, folder_path, uidvalidity, last_uid, modseq, last_sync_at) VALUES (?, ?, ?, ?, ?, unixepoch()) ON CONFLICT(account_id, folder_path) DO UPDATE SET uidvalidity = excluded.uidvalidity, last_uid = excluded.last_uid, modseq = excluded.modseq, last_sync_at = excluded.last_sync_at")
                 .bind(&account.id).bind(&folder.raw_path).bind(status.uidvalidity as i64).bind(max_uid)
@@ -1510,8 +1559,12 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
                 .execute(&mut *db).await.map_err(db_error)?;
         }
     }
+    match sent::refresh_imap(db, &account.id, &own, changed).await {
+        Ok(moved) => changed |= moved,
+        Err(error) => log::warn!("sent mail check failed: {}", error_category(&error)),
+    }
     mark_sync(db, &account.id, Some("imap")).await?;
-    Ok(changed)
+    Ok(Synced { changed, deferred: withheld })
 }
 
 fn folder_label(folder: &ImapFolder) -> (String, String, &'static str) {
@@ -1712,7 +1765,7 @@ async fn recompute_imap_thread(
                 .bind(account).bind(thread).bind(label).execute(&mut *db).await.map_err(db_error)?;
         }
     }
-    Ok(())
+    trash::settle_imap(db, account, thread).await
 }
 
 fn parse_references(value: Option<&str>) -> Vec<String> {
@@ -1759,6 +1812,13 @@ async fn imap_thread_id(
     let existing: Option<String> = sqlx::query_scalar("SELECT thread_id FROM messages WHERE account_id = ? AND id = ?")
         .bind(account).bind(&stable_id).fetch_optional(&mut *db).await.map_err(db_error)?;
     if let Some(id) = existing { return Ok(id); }
+    // Sent from here a moment ago: the server's copy belongs in the thread the
+    // local one opened, which tasks and reminders may already point at.
+    if let Some(sent_id) = parse_references(message.message_id.as_deref()).first() {
+        let local: Option<String> = sqlx::query_scalar("SELECT thread_id FROM messages WHERE account_id = ? AND id GLOB 'imap-sent-*' AND message_id_header IN (?, ?) LIMIT 1")
+            .bind(account).bind(sent_id).bind(format!("<{sent_id}>")).fetch_optional(&mut *db).await.map_err(db_error)?;
+        if let Some(id) = local { return Ok(id); }
+    }
     let references = references_for(message);
     for reference in references.iter().rev() {
         let existing: Option<String> = sqlx::query_scalar("SELECT thread_id FROM messages WHERE account_id = ? AND trim(trim(message_id_header), '<>') = ? LIMIT 1")
@@ -1795,10 +1855,13 @@ async fn store_imap_message(
     folder: &ImapFolder,
     thread: &str,
     msg: &ImapMessage,
+    own: &HashSet<String>,
     in_transaction: bool,
 ) -> Result<(), String> {
     let message_id = format!("imap-{account}-{}-{}", msg.folder, msg.uid);
     let (label, _, _) = folder_label(folder);
+    let (in_sent, sent_by_me) = sent::imap_verdict(&label, msg.is_draft, msg.from_address.as_deref(),
+        [msg.to_addresses.as_deref(), msg.cc_addresses.as_deref(), msg.bcc_addresses.as_deref()], own);
     if !in_transaction {
         sqlx::query("BEGIN IMMEDIATE")
             .execute(&mut *db)
@@ -1810,7 +1873,7 @@ async fn store_imap_message(
             .bind(thread).bind(account).bind(&msg.subject).bind(&msg.snippet).bind(msg.date * 1000)
             .bind(msg.is_read as i64).bind(msg.is_starred as i64).bind((!msg.attachments.is_empty()) as i64)
             .execute(&mut *db).await.map_err(db_error)?;
-        sqlx::query("INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, snippet, date, is_read, is_starred, body_html, body_text, body_cached, raw_size, internal_date, list_unsubscribe, list_unsubscribe_post, auth_results, message_id_header, references_header, in_reply_to_header, imap_uid, imap_folder, disposition_notification_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET from_address = excluded.from_address, from_name = excluded.from_name, to_addresses = excluded.to_addresses, cc_addresses = excluded.cc_addresses, bcc_addresses = excluded.bcc_addresses, reply_to = excluded.reply_to, subject = excluded.subject, snippet = excluded.snippet, date = excluded.date, is_read = excluded.is_read, is_starred = excluded.is_starred, body_html = COALESCE(excluded.body_html, messages.body_html), body_text = COALESCE(excluded.body_text, messages.body_text), body_cached = MAX(messages.body_cached, excluded.body_cached), raw_size = excluded.raw_size, internal_date = excluded.internal_date, list_unsubscribe = excluded.list_unsubscribe, list_unsubscribe_post = excluded.list_unsubscribe_post, auth_results = excluded.auth_results, message_id_header = COALESCE(excluded.message_id_header, messages.message_id_header), references_header = COALESCE(excluded.references_header, messages.references_header), in_reply_to_header = COALESCE(excluded.in_reply_to_header, messages.in_reply_to_header), imap_uid = excluded.imap_uid, imap_folder = excluded.imap_folder, disposition_notification_to = COALESCE(excluded.disposition_notification_to, messages.disposition_notification_to)")
+        sqlx::query(&format!("INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, snippet, date, is_read, is_starred, body_html, body_text, body_cached, raw_size, internal_date, list_unsubscribe, list_unsubscribe_post, auth_results, message_id_header, references_header, in_reply_to_header, imap_uid, imap_folder, disposition_notification_to, in_sent, sent_by_me) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET from_address = excluded.from_address, from_name = excluded.from_name, to_addresses = excluded.to_addresses, cc_addresses = excluded.cc_addresses, bcc_addresses = excluded.bcc_addresses, reply_to = excluded.reply_to, subject = excluded.subject, snippet = excluded.snippet, date = excluded.date, is_read = excluded.is_read, is_starred = excluded.is_starred, body_html = COALESCE(excluded.body_html, messages.body_html), body_text = COALESCE(excluded.body_text, messages.body_text), body_cached = MAX(messages.body_cached, excluded.body_cached), raw_size = excluded.raw_size, internal_date = excluded.internal_date, list_unsubscribe = excluded.list_unsubscribe, list_unsubscribe_post = excluded.list_unsubscribe_post, auth_results = excluded.auth_results, message_id_header = COALESCE(excluded.message_id_header, messages.message_id_header), references_header = COALESCE(excluded.references_header, messages.references_header), in_reply_to_header = COALESCE(excluded.in_reply_to_header, messages.in_reply_to_header), imap_uid = excluded.imap_uid, imap_folder = excluded.imap_folder, disposition_notification_to = COALESCE(excluded.disposition_notification_to, messages.disposition_notification_to), {}", sent::IMAP_CONFLICT))
             .bind(&message_id).bind(account).bind(thread).bind(&msg.from_address).bind(&msg.from_name)
             .bind(&msg.to_addresses).bind(&msg.cc_addresses).bind(&msg.bcc_addresses).bind(&msg.reply_to)
             .bind(&msg.subject).bind(&msg.snippet).bind(msg.date * 1000).bind(msg.is_read as i64).bind(msg.is_starred as i64)
@@ -1818,6 +1881,7 @@ async fn store_imap_message(
             .bind(msg.raw_size as i64).bind(msg.date * 1000).bind(&msg.list_unsubscribe).bind(&msg.list_unsubscribe_post)
             .bind(&msg.auth_results).bind(&msg.message_id).bind(&msg.references).bind(&msg.in_reply_to)
             .bind(msg.uid as i64).bind(&msg.folder).bind(&msg.disposition_notification_to)
+            .bind(in_sent).bind(sent_by_me)
             .execute(&mut *db).await.map_err(db_error)?;
         sqlx::query("INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES (?, ?, ?)")
             .bind(account).bind(thread).bind(&label).execute(&mut *db).await.map_err(db_error)?;
@@ -1826,7 +1890,7 @@ async fn store_imap_message(
                 .bind(account).bind(thread).bind(extra).execute(&mut *db).await.map_err(db_error)?;
         }
         for att in &msg.attachments {
-            sqlx::query("INSERT INTO attachments (id, message_id, account_id, filename, mime_type, size, imap_part_id, content_id, is_inline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET filename = excluded.filename, mime_type = excluded.mime_type, size = excluded.size")
+            sqlx::query("INSERT INTO attachments (id, message_id, account_id, filename, mime_type, size, imap_part_id, content_id, is_inline) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET filename = excluded.filename, mime_type = excluded.mime_type, size = excluded.size, content_id = excluded.content_id, is_inline = excluded.is_inline")
                 .bind(format!("{message_id}_{}", att.part_id)).bind(&message_id).bind(account)
                 .bind(&att.filename).bind(&att.mime_type).bind(att.size as i64).bind(&att.part_id)
                 .bind(&att.content_id).bind(att.is_inline as i64).execute(&mut *db).await.map_err(db_error)?;
@@ -1834,6 +1898,7 @@ async fn store_imap_message(
         sqlx::query("UPDATE threads SET message_count = (SELECT COUNT(*) FROM messages WHERE account_id = ? AND thread_id = ?), last_message_at = MAX(COALESCE(last_message_at, 0), ?), is_read = NOT EXISTS (SELECT 1 FROM messages WHERE account_id = ? AND thread_id = ? AND is_read = 0), is_starred = EXISTS (SELECT 1 FROM messages WHERE account_id = ? AND thread_id = ? AND is_starred = 1), has_attachments = EXISTS (SELECT 1 FROM attachments a JOIN messages m ON m.account_id = a.account_id AND m.id = a.message_id WHERE m.account_id = ? AND m.thread_id = ?) WHERE account_id = ? AND id = ?")
             .bind(account).bind(thread).bind(msg.date * 1000).bind(account).bind(thread).bind(account).bind(thread)
             .bind(account).bind(thread).bind(account).bind(thread).execute(&mut *db).await.map_err(db_error)?;
+        trash::settle_imap(db, account, thread).await?;
         Ok::<(), String>(())
     }.await;
     match result {
@@ -1852,8 +1917,18 @@ async fn store_imap_message(
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_gmail_body, decrypt, encrypt, error_category, find_gmail_body_part, gmail_error_reason, gmail_imap_config, gmail_retry_delay, idle_backoff, is_gmail_rate_reason, oauth_refresh_error, GMAIL_ACCESS_NOT_GRANTED, GMAIL_API_DISABLED, IDLE_MAX_BACKOFF, IDLE_MIN_BACKOFF};
+    use super::{ends_snooze, decode_gmail_body, decrypt, encrypt, error_category, find_gmail_body_part, gmail_error_reason, gmail_retry_delay, is_gmail_rate_reason, oauth_refresh_error, retry_delay, Duration, GMAIL_ACCESS_NOT_GRANTED, GMAIL_API_DISABLED};
     use base64::Engine;
+
+    #[test]
+    fn snooze_ends_only_on_a_new_inbox_message_or_a_bin() {
+        let stored = std::collections::HashSet::from(["a".to_string()]);
+        let message = |id: &str, labels: &[&str]| serde_json::json!({ "id": id, "labelIds": labels });
+        assert!(!ends_snooze(&[message("a", &["INBOX"])], &stored));
+        assert!(!ends_snooze(&[message("b", &["SENT"])], &stored));
+        assert!(ends_snooze(&[message("a", &[]), message("b", &["INBOX"])], &stored));
+        assert!(ends_snooze(&[message("a", &["TRASH"])], &stored));
+    }
 
     #[test]
     fn oauth_failures_keep_only_allowlisted_codes_and_http_status() {
@@ -1936,19 +2011,15 @@ mod tests {
     }
 
     #[test]
-    fn gmail_idle_uses_xoauth2_over_tls() {
-        let endpoint = ("imap.gmail.com".to_owned(), 993, "tls".to_owned());
-        let config = gmail_imap_config(&endpoint, "me@example.com", "token".into());
-        assert_eq!(config.security, "tls");
-        assert_eq!(config.auth_method, "oauth2");
-        assert_eq!(config.username, "me@example.com");
-        assert_eq!(config.password, "token");
+    fn a_refused_imap_login_is_not_a_local_key_problem() {
+        assert_eq!(error_category("[AUTHENTICATIONFAILED] Invalid credentials (Failure)"), "provider authentication failed");
+        assert_eq!(error_category("credential store locked"), "credential unavailable");
     }
 
     #[test]
-    fn idle_backoff_grows_and_caps() {
-        assert_eq!(idle_backoff(0), IDLE_MIN_BACKOFF);
-        assert!(idle_backoff(2) > idle_backoff(1));
-        assert_eq!(idle_backoff(30), IDLE_MAX_BACKOFF);
+    fn a_failed_sync_is_retried_soon_and_then_less_often() {
+        assert_eq!(retry_delay(0), Duration::from_secs(5));
+        assert!(retry_delay(3) > retry_delay(2));
+        assert_eq!(retry_delay(40), Duration::from_secs(600));
     }
 }

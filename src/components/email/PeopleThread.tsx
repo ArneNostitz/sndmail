@@ -21,7 +21,7 @@ import { Spinner } from "@/components/ui/Spinner";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { EmailSelectionRequest } from "./EmailRenderer";
 import { ChatMessage } from "./ChatMessage";
-import { isOwnMessage } from "./ChatThread";
+import { isSentByMe } from "@/services/accounts/sentByMe";
 import { MessageItem } from "./MessageItem";
 import { RawMessageModal } from "./RawMessageModal";
 
@@ -272,7 +272,7 @@ export function PeopleThread({ people }: PeopleThreadProps) {
 
         {!loadError && messages.map((m, index) => {
           const key = messageKey(m);
-          const mine = isOwnMessage(m, ownAddresses);
+          const mine = isSentByMe(m, ownAddresses);
           const foldedByMode = foldMode === "none" || (foldMode === "sender" && mine);
           const folding = {
             collapsed: foldedByMode !== toggled.has(key),

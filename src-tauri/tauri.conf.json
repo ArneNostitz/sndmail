@@ -61,7 +61,7 @@
       "files": {
         "Helpers/SndmailWorker.app": "binaries/SndmailWorker.app"
       },
-      "bundleVersion": "019"
+      "bundleVersion": "032"
     },
     "resources": {
       "../LICENSE": "LICENSE",
@@ -73,10 +73,6 @@
       "preload": [
         "sqlite:sndmail.db"
       ]
-    },
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVCN0UzOUU1Mzg2NTc5N0UKUldSK2VXVTQ1VGwrVzVQcVQ4Sk5qVGNPeWE3Y2RJODJQZW9xZi9uRk1XWnMrWXl6Z2M5YzNxTVYK",
-      "endpoints": []
     },
     "deep-link": {
       "mobile": [],

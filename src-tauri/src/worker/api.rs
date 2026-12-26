@@ -24,7 +24,7 @@ const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_PAGE_SIZE: i64 = 100;
 const MAX_CONNECTIONS: usize = 32;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
-const MIN_SCHEMA_VERSION: i64 = 32;
+const MIN_SCHEMA_VERSION: i64 = 36;
 const MAX_CONTENT_CHARS: i64 = 8 * 1024;
 const MAX_SEARCH_QUERY_CHARS: usize = 256;
 
@@ -886,7 +886,7 @@ mod tests {
             .execute(&mut db)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO _migrations VALUES(32)")
+        sqlx::query("INSERT INTO _migrations VALUES(36)")
             .execute(&mut db)
             .await
             .unwrap();

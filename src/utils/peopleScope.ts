@@ -1,3 +1,4 @@
+import { isSentByMe, type SentByMeMessage } from "@/services/accounts/sentByMe";
 import { extractEmailAddresses } from "./emailUtils";
 
 /**
@@ -59,12 +60,12 @@ export function matchesPeopleScope(address: string | null | undefined, scope: Pe
  * to them. A third party who merely copied both does not count.
  */
 export function messageInPeopleScope(
-  message: { from_address: string | null; to_addresses: string | null; cc_addresses: string | null },
+  message: SentByMeMessage & { to_addresses: string | null; cc_addresses: string | null },
   scope: PeopleScope,
   ownAddresses: Set<string>,
 ): boolean {
   if (matchesPeopleScope(message.from_address, scope)) return true;
-  if (!message.from_address || !ownAddresses.has(message.from_address.toLowerCase())) return false;
+  if (!isSentByMe(message, ownAddresses)) return false;
   return [
     ...extractEmailAddresses(message.to_addresses),
     ...extractEmailAddresses(message.cc_addresses),

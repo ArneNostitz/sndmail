@@ -24,7 +24,7 @@ impl WorkerContext {
         self.shutdown.clone()
     }
 
-    /// Coalesce bursts of IDLE notifications into one sync wake-up.
+    /// Ask the mail loop to reload the accounts and sync every mailbox.
     pub(crate) fn notify_mail_changed(&self, account_id: String) {
         self.mail_changed.notify_one();
         let _ = self.mail_events.send(account_id);

@@ -1,82 +1,60 @@
 import { useEffect, useRef } from "react";
 import { useUIStore } from "@/stores/uiStore";
 import { useThreadStore } from "@/stores/threadStore";
+import { findThread, visibleThreads } from "@/stores/threadLookup";
 import { useComposerStore } from "@/stores/composerStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
+import type { KeyMap } from "@/constants/shortcuts";
+import { bindingFromEvent, canonicalKey } from "@/utils/shortcutKeys";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { navigateToLabel, navigateToThread, navigateBack, getActiveLabel, getSelectedThreadId, isPeopleOpen } from "@/router/navigate";
-import { archiveThread, trashThread, permanentDeleteThread, starThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
-import { confirmDelete } from "@/utils/confirmDelete";
-import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
-import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
-import { getGmailClient } from "@/services/gmail/tokenManager";
+import { archiveThread, starThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
+import { deleteConversations, deleteOneMessage } from "@/services/deleteMail";
+import { pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
 import { getMessagesForThread } from "@/services/db/messages";
 import { parseUnsubscribeUrl } from "@/components/email/MessageItem";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { refreshMail } from "@/services/refreshMail";
 import { SUMMARIZE_THREAD_EVENT } from "@/hooks/useThreadSummary";
+import { ARCHIVE_NOTE, SPAM_NOTE, moveNote } from "@/utils/rowNote";
+import { undoLast, undoable } from "@/services/undo";
 
-/**
- * Parse a key binding string and check if it matches a keyboard event.
- * Supports formats like: "j", "#", "Ctrl+K", "Ctrl+Shift+E", "Ctrl+Enter"
- */
-export function matchesKey(binding: string, e: KeyboardEvent): boolean {
-  const parts = binding.split("+");
-  const key = parts[parts.length - 1]!;
-  const needsCtrl = parts.some((p) => p === "Ctrl" || p === "Cmd");
-  const needsShift = parts.some((p) => p === "Shift");
-  const needsAlt = parts.some((p) => p === "Alt");
-
-  const ctrlMatch = needsCtrl ? (e.ctrlKey || e.metaKey) : !(e.ctrlKey || e.metaKey);
-  const shiftMatch = needsShift ? e.shiftKey : !e.shiftKey;
-  const altMatch = needsAlt ? e.altKey : !e.altKey;
-
-  // For single character keys, compare case-insensitively
-  const keyMatch = key.length === 1
-    ? e.key === key || e.key === key.toLowerCase() || e.key === key.toUpperCase()
-    : e.key === key;
-
-  return ctrlMatch && shiftMatch && altMatch && keyMatch;
+interface KeyIndex {
+  /** Canonical binding -> action ID */
+  actions: Map<string, string>;
+  /** First keys of the two-key shortcuts */
+  prefixes: Set<string>;
 }
 
-/**
- * Build a reverse map: key binding -> action ID.
- * For "g then X" sequences, stores as "g then X" literally.
- */
-function buildReverseMap(keyMap: Record<string, string>): {
-  singleKey: Map<string, string>;
-  twoKeySequences: Map<string, string>; // second key -> action ID (first key is always "g")
-  modifiedCombos: Map<string, string>;
-} {
-  const singleKey = new Map<string, string>();
-  const twoKeySequences = new Map<string, string>();
-  const modifiedCombos = new Map<string, string>();
-
-  for (const [id, keys] of Object.entries(keyMap)) {
-    if (keys.includes(" then ")) {
-      // Two-key sequence like "g then i"
-      const secondKey = keys.split(" then ")[1]!.trim();
-      twoKeySequences.set(secondKey, id);
-    } else if (/^(?:(?:Ctrl|Cmd|Alt|Shift)\+)+/.test(keys)) {
-      modifiedCombos.set(id, keys);
-    } else {
-      singleKey.set(keys, id);
+function buildKeyIndex(keyMap: KeyMap): KeyIndex {
+  const actions = new Map<string, string>();
+  const prefixes = new Set<string>();
+  for (const [id, bindings] of Object.entries(keyMap)) {
+    for (const binding of bindings) {
+      const key = canonicalKey(binding);
+      actions.set(key, id);
+      const [first, second] = key.split(" then ");
+      if (second) prefixes.add(first!);
     }
   }
-
-  return { singleKey, twoKeySequences, modifiedCombos };
+  return { actions, prefixes };
 }
 
-// Cached reverse map to avoid rebuilding on every keypress
-let cachedKeyMap: Record<string, string> | null = null;
-let cachedReverseMap: ReturnType<typeof buildReverseMap> | null = null;
+// Cached to avoid rebuilding on every keypress
+let cachedKeyMap: KeyMap | null = null;
+let cachedIndex: KeyIndex | null = null;
 
-function getCachedReverseMap(keyMap: Record<string, string>): ReturnType<typeof buildReverseMap> {
-  if (cachedKeyMap === keyMap && cachedReverseMap) return cachedReverseMap;
+function getKeyIndex(keyMap: KeyMap): KeyIndex {
+  if (cachedKeyMap === keyMap && cachedIndex) return cachedIndex;
   cachedKeyMap = keyMap;
-  cachedReverseMap = buildReverseMap(keyMap);
-  return cachedReverseMap;
+  cachedIndex = buildKeyIndex(keyMap);
+  return cachedIndex;
+}
+
+/** Keys that never type anything, so they can work inside a text field. */
+function typesNothing(binding: string): boolean {
+  return /^(?:Control\+)?Ctrl\+|^F\d+$/.test(binding);
 }
 
 /**
@@ -111,14 +89,15 @@ export function useKeyboardShortcuts() {
         target.tagName === "TEXTAREA" ||
         target.isContentEditable;
 
-      const keyMap = useShortcutStore.getState().keyMap;
-      const { singleKey, twoKeySequences, modifiedCombos } = getCachedReverseMap(keyMap);
+      const pressed = bindingFromEvent(e);
+      if (!pressed) return;
+      const { actions, prefixes } = getKeyIndex(useShortcutStore.getState().keyMap);
+      let actionId = actions.get(pressed);
 
       // While the settings dialog is open, only its own toggle binding runs —
       // mail shortcuts (j/k/e/#/...) must not fire behind the overlay.
       if (useUIStore.getState().settingsOpen) {
-        const settingsBinding = keyMap["app.settings"] ?? "Ctrl+,";
-        if (matchesKey(settingsBinding, e)) {
+        if (actionId === "app.settings") {
           e.preventDefault();
           useUIStore.getState().toggleSettings();
         }
@@ -127,113 +106,75 @@ export function useKeyboardShortcuts() {
 
       const composerOpen = useComposerStore.getState().isOpen;
 
-      // Modified shortcuts reach further than the rest, but not past what has
-      // the keyboard: `Ctrl+A` in the composer means "select this message",
-      // and it used to select — and a following Delete then trashed — every
-      // thread in the list behind it. Only the app-level combos (palette,
-      // settings, sidebar, send) run while something is being typed into.
-      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) {
-        for (const [actionId, binding] of modifiedCombos) {
-          if (matchesKey(binding, e)) {
-            if (!isAppLevelAction(actionId) && (isInputFocused || composerOpen)) return;
-            e.preventDefault();
-            executeAction(actionId);
-            return;
-          }
-        }
-      }
-
-      if (e.ctrlKey || e.metaKey) {
-        // Ctrl+K for command palette (also check binding)
-        if (e.key === "k" && !e.shiftKey) {
-          const paletteBinding = keyMap["app.commandPalette"];
-          if (paletteBinding === "Ctrl+K" || paletteBinding === "/" || !paletteBinding) {
-            e.preventDefault();
-            window.dispatchEvent(new Event("sndmail-toggle-command-palette"));
-            return;
-          }
-        }
-        if (e.key === "Enter") {
-          // Send email shortcut handled by composer
-          return;
-        }
-        return;
-      }
-
-      // F5 sync works even when input is focused
-      if (e.key === "F5") {
+      // Whatever is being typed into owns the keyboard: `Ctrl+A` in the
+      // composer means "select this message", and it used to select — and a
+      // following Delete then trashed — every thread in the list behind it.
+      // Only app-level shortcuts that type nothing (palette, settings,
+      // sidebar) still run, plus closing the composer. That one is the Escape
+      // key or a Ctrl combo: a preset may put "u" on it too, and "u" is a letter.
+      if (composerOpen || isInputFocused) {
+        const closesComposer =
+          composerOpen && actionId === "nav.escape" && (e.key === "Escape" || typesNothing(pressed));
+        const runs = closesComposer || (
+          actionId !== undefined && isAppLevelAction(actionId) && typesNothing(pressed) &&
+          // The composer sends its own message, and the search field is behind
+          // it; focusing that would send the rest of the message there.
+          !(composerOpen && (actionId === "app.search" || actionId === "app.send"))
+        );
+        if (!runs) return;
         e.preventDefault();
-        const syncActionId = singleKey.get("F5");
-        if (syncActionId) {
-          await executeAction(syncActionId);
-        }
+        await executeAction(actionId!);
         return;
       }
 
-      // The composer owns the keyboard while it is open. Only Escape gets
-      // through, and only to close it — every other key belongs to the
-      // message being written, not to the mail behind it.
-      if (composerOpen) {
-        if (matchesKey(keyMap["nav.escape"] ?? "Escape", e)) {
-          e.preventDefault();
-          executeAction("nav.escape");
-        }
+      // Second half of a two-key shortcut
+      const prefix = pendingKeyRef.current;
+      pendingKeyRef.current = null;
+      if (pendingTimerRef.current) {
+        clearTimeout(pendingTimerRef.current);
+        pendingTimerRef.current = null;
+      }
+      const sequenceAction = prefix && actions.get(`${prefix} then ${pressed}`);
+      if (sequenceAction) {
+        e.preventDefault();
+        await executeAction(sequenceAction);
         return;
       }
 
-      // Don't process single-key shortcuts when typing in inputs
-      if (isInputFocused) return;
-
-      const key = e.key;
-
-      // Handle two-key sequences (pending "g" key)
-      if (pendingKeyRef.current === "g") {
-        pendingKeyRef.current = null;
-        if (pendingTimerRef.current) {
-          clearTimeout(pendingTimerRef.current);
-          pendingTimerRef.current = null;
-        }
-        const actionId = twoKeySequences.get(key);
-        if (actionId) {
-          e.preventDefault();
-          executeAction(actionId);
-          return;
-        }
-      }
-
-      // Check if "g" starts a two-key sequence
-      if (key === "g" && twoKeySequences.size > 0) {
-        pendingKeyRef.current = "g";
+      // First half of one
+      if (prefixes.has(pressed)) {
+        pendingKeyRef.current = pressed;
         pendingTimerRef.current = setTimeout(() => {
           pendingKeyRef.current = null;
         }, 1000);
         return;
       }
 
-      // Arrow keys navigate the thread list when no thread is open full-screen
-      // (In split-pane mode or list-only view, arrows move between threads)
-      if (key === "ArrowDown" || key === "ArrowUp") {
-        const selectedId = getSelectedThreadId();
-        const paneOff = useUIStore.getState().readingPanePosition === "hidden";
-        // Only handle here if no thread is open in full-screen mode
-        // (when pane is off and a thread is selected, ThreadView handles arrows for message nav)
-        if (!(paneOff && selectedId)) {
-          e.preventDefault();
-          await executeAction(key === "ArrowDown" ? "nav.next" : "nav.prev");
-          return;
-        }
+      // Some keyboards need ⌥ to type "#", and ⌥ with a key like ⌫ that has no
+      // shortcut of its own still means that key.
+      if (!actionId && pressed.startsWith("Alt+") && !/^Alt\+(?:Shift\+)?[A-Z0-9]$/.test(pressed)) {
+        actionId = actions.get(pressed.slice("Alt+".length));
       }
 
-      // Single key shortcuts
-      let actionId = singleKey.get(key);
-      // Delete and Backspace always trigger delete action
-      if (!actionId && (key === "Delete" || key === "Backspace")) {
-        actionId = "action.delete";
+      // The composer's formatting keys mean nothing out here
+      if (!actionId || actionId.startsWith("composer.")) return;
+
+      // Enter and Space press the button that has the focus
+      if (
+        (pressed === "Enter" || pressed === "Space") &&
+        target.closest?.("button, a, summary, select, [role=button], [role=menuitem]")
+      ) return;
+
+      // These step through the messages of a thread that fills the window,
+      // which ThreadView does itself. Anywhere else they move along the list.
+      if (actionId === "nav.msgNext" || actionId === "nav.msgPrev") {
+        const paneOff = useUIStore.getState().readingPanePosition === "hidden";
+        if (paneOff && getSelectedThreadId()) return;
+        actionId = actionId === "nav.msgNext" ? "nav.next" : "nav.prev";
       }
-      if (actionId) {
-        e.preventDefault();
-        await executeAction(actionId);
-      }
+
+      e.preventDefault();
+      await executeAction(actionId, e.altKey);
     };
 
     window.addEventListener("keydown", handleKeyDown);
@@ -248,26 +189,44 @@ const THREAD_ACTIONS = new Set([
   "action.createTaskFromEmail", "action.summarizeThread", "action.moveToFolder",
 ]);
 
-async function executeAction(actionId: string): Promise<void> {
-  const threads = useThreadStore.getState().threads;
+/**
+ * The email picked inside the open conversation: clicked, tabbed to, or reached
+ * with the arrow keys. Deleting then means that email, not all of them.
+ */
+function selectedMessage(): { accountId: string; threadId: string; messageId: string } | null {
+  const el = document.activeElement?.closest<HTMLElement>("[data-message-id]")
+    ?? document.querySelector<HTMLElement>("[data-message-id][data-focused=true]");
+  const { messageId, threadId, accountId } = el?.dataset ?? {};
+  return messageId && threadId && accountId ? { accountId, threadId, messageId } : null;
+}
+
+async function executeAction(actionId: string, altKey = false): Promise<void> {
+  // The rows on screen. The loaded mailbox page is a different list while a
+  // search or a filter is on, and stepping through it opened mails that were
+  // not among the results.
+  const threads = visibleThreads(useThreadStore.getState());
+  const threadById = (id: string | null) =>
+    id ? findThread(useThreadStore.getState(), id) : undefined;
   const selectedId = getSelectedThreadId();
   // A people thread covers the selected conversation. Acting on what is no
   // longer on screen would archive or trash a mail the user is not looking at;
   // rows ticked in the list are still in plain sight.
   if (
     isPeopleOpen() && THREAD_ACTIONS.has(actionId) &&
+    // One email picked in the people thread is on screen, and goes alone
+    !(actionId === "action.delete" && !altKey && selectedMessage()) &&
     useThreadStore.getState().selectedThreadIds.size === 0
   ) return;
   const currentIdx = threads.findIndex((t) => t.id === selectedId);
   // In the unified list the selected thread may belong to a different mailbox
   // than the sidebar's — act on the thread's own account.
   const activeAccountId =
-    threads.find((t) => t.id === selectedId)?.accountId ??
+    threadById(selectedId)?.accountId ??
     useAccountStore.getState().activeAccountId;
   // A multi-selection in the unified list can span mailboxes, so each thread
   // has to be acted on through its own account.
   const accountFor = (threadId: string): string | null =>
-    threads.find((t) => t.id === threadId)?.accountId ?? activeAccountId;
+    threadById(threadId)?.accountId ?? activeAccountId;
   const targetsFor = (ids: Iterable<string>): BulkTarget[] => {
     const targets: BulkTarget[] = [];
     for (const threadId of ids) {
@@ -277,19 +236,18 @@ async function executeAction(actionId: string): Promise<void> {
     return targets;
   };
 
+  // A row still saying "Archiving" is on its way out; the arrows pass over it
+  const stays = (t: { id: string }) => !useThreadStore.getState().removingThreadIds?.has(t.id);
+
   switch (actionId) {
     case "nav.next": {
-      const nextIdx = Math.min(currentIdx + 1, threads.length - 1);
-      if (threads[nextIdx]) {
-        navigateToThread(threads[nextIdx].id);
-      }
+      const next = threads.slice(currentIdx + 1).find(stays) ?? threads[currentIdx];
+      if (next) navigateToThread(next.id);
       break;
     }
     case "nav.prev": {
-      const prevIdx = Math.max(currentIdx - 1, 0);
-      if (threads[prevIdx]) {
-        navigateToThread(threads[prevIdx].id);
-      }
+      const prev = currentIdx < 0 ? threads.find(stays) : threads.slice(0, currentIdx).reverse().find(stays) ?? threads[currentIdx];
+      if (prev) navigateToThread(prev.id);
       break;
     }
     case "nav.open": {
@@ -392,62 +350,35 @@ async function executeAction(actionId: string): Promise<void> {
       if (multiIds.size > 0 && activeAccountId) {
         const targets = targetsFor(multiIds);
         useThreadStore.getState().clearMultiSelect();
+        const undo = undoable(ARCHIVE_NOTE, targets.length);
         await runBulkAction(
           targets,
-          ({ accountId, threadId }) => archiveThread(accountId, threadId, []),
-          { removes: true },
+          ({ accountId, threadId }) => archiveThread(accountId, threadId, [], undo),
+          { removes: ARCHIVE_NOTE },
         );
       } else if (selectedId && activeAccountId) {
-        await archiveThread(activeAccountId, selectedId, []);
+        await archiveThread(activeAccountId, selectedId, [], undoable(ARCHIVE_NOTE));
       }
       break;
     }
+    case "action.undo":
+      await undoLast();
+      break;
     case "action.delete": {
-      const deleteLabelCtx = getActiveLabel();
-      const isTrashView = deleteLabelCtx === "trash";
-      const isDraftsView = deleteLabelCtx === "drafts";
       const multiDeleteIds = useThreadStore.getState().selectedThreadIds;
-      if (multiDeleteIds.size > 0 && activeAccountId) {
-        const targets = targetsFor(multiDeleteIds);
-        if (!(await confirmDelete(targets.length, isTrashView))) break;
-        useThreadStore.getState().clearMultiSelect();
-        await runBulkAction(
-          targets,
-          async ({ accountId, threadId }) => {
-            if (isTrashView) {
-              await permanentDeleteThread(accountId, threadId, []);
-              await deleteThreadFromDb(accountId, threadId);
-            } else if (isDraftsView) {
-              const client = await getGmailClient(accountId);
-              await deleteDraftsForThread(client, accountId, threadId);
-            } else {
-              await trashThread(accountId, threadId, []);
-            }
-          },
-          { removes: true },
-        );
+      const message = multiDeleteIds.size === 0 && !altKey ? selectedMessage() : null;
+      if (message) {
+        await deleteOneMessage(message.accountId, message.threadId, message.messageId);
+      } else if (multiDeleteIds.size > 0 && activeAccountId) {
+        await deleteConversations(targetsFor(multiDeleteIds), { whole: altKey });
       } else if (selectedId && activeAccountId) {
-        if (isTrashView && !(await confirmDelete(1, true))) break;
-        if (isTrashView) {
-          await permanentDeleteThread(activeAccountId, selectedId, []);
-          await deleteThreadFromDb(activeAccountId, selectedId);
-        } else if (isDraftsView) {
-          try {
-            const client = await getGmailClient(activeAccountId);
-            await deleteDraftsForThread(client, activeAccountId, selectedId);
-            useThreadStore.getState().removeThread(selectedId);
-          } catch (err) {
-            console.error("Draft delete failed:", err);
-          }
-        } else {
-          await trashThread(activeAccountId, selectedId, []);
-        }
+        await deleteConversations(targetsFor([selectedId]), { whole: altKey });
       }
       break;
     }
     case "action.star": {
       if (selectedId && activeAccountId) {
-        const thread = threads.find((t) => t.id === selectedId);
+        const thread = threadById(selectedId);
         if (thread) {
           await starThread(activeAccountId, selectedId, [], !thread.isStarred);
         }
@@ -457,20 +388,21 @@ async function executeAction(actionId: string): Promise<void> {
     case "action.spam": {
       const isSpamView = getActiveLabel() === "spam";
       const multiSpamIds = useThreadStore.getState().selectedThreadIds;
+      const undo = undoable(isSpamView ? moveNote("INBOX") : SPAM_NOTE, multiSpamIds.size || 1);
       if (multiSpamIds.size > 0 && activeAccountId) {
         const ids = [...multiSpamIds];
         for (const id of ids) {
           const acc = accountFor(id);
-          if (acc) await spamThread(acc, id, [], !isSpamView);
+          if (acc) await spamThread(acc, id, [], !isSpamView, undo);
         }
       } else if (selectedId && activeAccountId) {
-        await spamThread(activeAccountId, selectedId, [], !isSpamView);
+        await spamThread(activeAccountId, selectedId, [], !isSpamView, undo);
       }
       break;
     }
     case "action.pin": {
       if (selectedId && activeAccountId) {
-        const thread = threads.find((t) => t.id === selectedId);
+        const thread = threadById(selectedId);
         if (thread) {
           const newPinned = !thread.isPinned;
           useThreadStore.getState().updateThread(selectedId, { isPinned: newPinned });
@@ -486,6 +418,13 @@ async function executeAction(actionId: string): Promise<void> {
           }
         }
       }
+      break;
+    }
+    case "action.selectNext":
+    case "action.selectPrev": {
+      // With the reading pane off, an open thread covers the list
+      if (selectedId && useUIStore.getState().readingPanePosition === "hidden") break;
+      useThreadStore.getState().extendSelection(actionId === "action.selectNext" ? 1 : -1);
       break;
     }
     case "action.selectAll": {
@@ -521,7 +460,7 @@ async function executeAction(actionId: string): Promise<void> {
         for (const id of ids) {
           const acc = accountFor(id);
           if (!acc) continue;
-          const t = threads.find((thread) => thread.id === id);
+          const t = threadById(id);
           if (t?.isMuted) {
             await unmuteThreadDb(acc, id);
             useThreadStore.getState().updateThread(id, { isMuted: false });
@@ -531,7 +470,7 @@ async function executeAction(actionId: string): Promise<void> {
           }
         }
       } else if (selectedId && activeAccountId) {
-        const thread = threads.find((t) => t.id === selectedId);
+        const thread = threadById(selectedId);
         if (thread) {
           if (thread.isMuted) {
             await unmuteThreadDb(activeAccountId, selectedId);
@@ -564,9 +503,23 @@ async function executeAction(actionId: string): Promise<void> {
       }
       break;
     }
+    case "action.label": {
+      const multiIds = useThreadStore.getState().selectedThreadIds;
+      const threadIds = multiIds.size > 0 ? [...multiIds] : selectedId ? [selectedId] : [];
+      if (threadIds.length > 0) {
+        window.dispatchEvent(new CustomEvent("sndmail-label-threads", { detail: { threadIds } }));
+      }
+      break;
+    }
     case "app.commandPalette":
       window.dispatchEvent(new Event("sndmail-toggle-command-palette"));
       break;
+    case "app.search": {
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="Search mail"]');
+      input?.focus();
+      input?.select();
+      break;
+    }
     case "app.toggleSidebar":
       useUIStore.getState().toggleSidebar();
       break;

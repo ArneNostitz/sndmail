@@ -88,6 +88,10 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
     data: dragData,
   });
 
+  // Once rows are ticked the ticks say what an action will hit, so a mail that
+  // is merely open must not look like one of them
+  const isHighlighted = hasMultiSelect ? isMultiSelected : isSelected;
+
   const handleClick = (e: React.MouseEvent) => {
     if (e.shiftKey) {
       e.preventDefault();
@@ -114,7 +118,7 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
       onClick={handleClick}
       onContextMenu={handleContextMenu}
       aria-label={`${thread.isRead ? "" : "Unread "}email from ${thread.fromName ?? thread.fromAddress ?? "Unknown"}: ${thread.subject ?? "(No subject)"}`}
-      aria-selected={isSelected}
+      aria-selected={isHighlighted}
       className={`relative mx-1.5 my-0.5 w-[calc(100%-0.75rem)] rounded-lg px-2.5 text-left transition-colors duration-150 ${
         isRemoving ? "thread-exit " : ""
       }${
@@ -122,11 +126,9 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
       } ${
         isDragging
           ? "opacity-50"
-          : isMultiSelected
+          : isHighlighted
             ? "bg-bg-tertiary"
-            : isSelected
-              ? "bg-bg-tertiary"
-              : "bg-bg-primary hover:bg-bg-hover"
+            : "bg-bg-primary hover:bg-bg-hover"
       } ${isSpam ? "bg-red-500/8 dark:bg-red-500/10" : ""}`}
     >
       <div className="flex min-w-0 items-center justify-between gap-2">

@@ -58,6 +58,11 @@ interface ThreadState {
   selectThread: (id: string | null) => void;
   toggleThreadSelection: (id: string) => void;
   selectThreadRange: (id: string) => void;
+  /** Row a range is measured from, and the row at its moving end */
+  selectionAnchorId: string | null;
+  selectionHeadId: string | null;
+  /** Grow or shrink the selection by one row, from its moving end */
+  extendSelection: (step: 1 | -1) => void;
   clearMultiSelect: () => void;
   selectAll: () => void;
   selectAllFromHere: () => void;
@@ -94,6 +99,24 @@ interface ThreadState {
   setFocusThreadIdOnSearchClear: (id: string | null) => void;
 }
 
+/** Where a range starts: the row picked last, or else the open mail. */
+function rangeAnchor(state: ThreadState): string | null {
+  const { selectedThreadIds, selectionAnchorId, visibleThreadIds } = state;
+  if (selectedThreadIds.size === 0) return state.selectedThreadId;
+  if (selectionAnchorId && visibleThreadIds.includes(selectionAnchorId)) return selectionAnchorId;
+  return [...selectedThreadIds].pop() ?? null;
+}
+
+/** The rows on screen from one to the other, both included. */
+function rowsBetween(state: ThreadState, a: string, b: string): string[] {
+  const from = state.visibleThreadIds.indexOf(a);
+  const to = state.visibleThreadIds.indexOf(b);
+  if (from === -1 || to === -1) return [];
+  return state.visibleThreadIds
+    .slice(Math.min(from, to), Math.max(from, to) + 1)
+    .filter((id) => !state.removingThreadIds.has(id));
+}
+
 export const useThreadStore = create<ThreadState>((set, get) => ({
   threads: [],
   threadMap: new Map(),
@@ -104,6 +127,8 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
   searchThreadIds: null,
   searchMatches: new Map(),
   visibleThreadIds: [],
+  selectionAnchorId: null,
+  selectionHeadId: null,
   removingThreadIds: new Set<string>(),
   cachedThreads: new Map<string, Thread>(),
   focusThreadIdOnSearchClear: null,
@@ -127,41 +152,62 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       );
       return { visibleThreadIds: ids, selectedThreadIds };
     }),
-  selectThread: (selectedThreadId) => set({ selectedThreadId, selectedThreadIds: new Set() }),
+  selectThread: (selectedThreadId) =>
+    set({ selectedThreadId, selectedThreadIds: new Set(), selectionAnchorId: null, selectionHeadId: null }),
   toggleThreadSelection: (id) =>
     set((state) => {
       const next = new Set(state.selectedThreadIds);
-      if (next.has(id)) {
+      // The open mail is highlighted, so it counts as selected already: adding
+      // a second row must not quietly leave it out
+      const open = state.selectedThreadId;
+      if (next.size === 0 && open && state.visibleThreadIds.includes(open)) next.add(open);
+      // With nothing ticked yet, the open mail itself gets ticked
+      if (next.has(id) && state.selectedThreadIds.size > 0) {
         next.delete(id);
-      } else {
-        next.add(id);
+        return { selectedThreadIds: next, selectionAnchorId: null, selectionHeadId: null };
       }
-      return { selectedThreadIds: next };
+      next.add(id);
+      return { selectedThreadIds: next, selectionAnchorId: id, selectionHeadId: id };
     }),
   selectThreadRange: (id) => {
     const state = get();
-    const visible = state.visibleThreadIds;
-    // Find the anchor: last selected thread or the currently viewed thread
-    const anchor = state.selectedThreadId ?? [...state.selectedThreadIds].pop();
+    const anchor = rangeAnchor(state);
     if (!anchor) {
-      set({ selectedThreadIds: new Set([id]) });
+      set({ selectedThreadIds: new Set([id]), selectionAnchorId: id, selectionHeadId: id });
       return;
     }
-    const anchorIdx = visible.indexOf(anchor);
-    const targetIdx = visible.indexOf(id);
-    if (anchorIdx === -1 || targetIdx === -1) return;
-    const start = Math.min(anchorIdx, targetIdx);
-    const end = Math.max(anchorIdx, targetIdx);
-    const rangeIds = visible.slice(start, end + 1);
-    set((s) => ({
-      selectedThreadIds: new Set([...s.selectedThreadIds, ...rangeIds]),
-    }));
+    const target = rowsBetween(state, anchor, id);
+    if (target.length === 0) return;
+    const next = new Set(state.selectedThreadIds);
+    // Moving the end of a range back lets go of the rows it passed; rows picked
+    // outside the range stay
+    if (anchor === state.selectionAnchorId && state.selectionHeadId && next.size > 0) {
+      for (const row of rowsBetween(state, anchor, state.selectionHeadId)) next.delete(row);
+    }
+    for (const row of target) next.add(row);
+    set({ selectedThreadIds: next, selectionAnchorId: anchor, selectionHeadId: id });
   },
-  clearMultiSelect: () => set({ selectedThreadIds: new Set() }),
+  extendSelection: (step) => {
+    const state = get();
+    const { visibleThreadIds: visible, removingThreadIds } = state;
+    const anchor = rangeAnchor(state);
+    const head = state.selectedThreadIds.size > 0 ? state.selectionHeadId : null;
+    const from = [head, anchor].find((id) => id && visible.includes(id));
+    let idx = from ? visible.indexOf(from) + step : 0;
+    // A row that is fading out is passed over
+    while (visible[idx] && removingThreadIds.has(visible[idx]!)) idx += step;
+    const target = visible[idx] ?? from;
+    if (!target) return;
+    // Nothing in this list to start from: begin with its first row
+    if (!from) set({ selectedThreadIds: new Set([target]), selectionAnchorId: target, selectionHeadId: target });
+    else get().selectThreadRange(target);
+  },
+  clearMultiSelect: () =>
+    set({ selectedThreadIds: new Set(), selectionAnchorId: null, selectionHeadId: null }),
   selectAll: () => {
     // Only what is on screen — in a search that is the hits, not the label
     // page sitting behind them
-    set({ selectedThreadIds: new Set(get().visibleThreadIds) });
+    set({ selectedThreadIds: new Set(get().visibleThreadIds), selectionAnchorId: null, selectionHeadId: null });
   },
   selectAllFromHere: () => {
     const { visibleThreadIds, selectedThreadId } = get();
@@ -170,6 +216,8 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
     const ids = visibleThreadIds.slice(startIdx);
     set((s) => ({
       selectedThreadIds: new Set([...s.selectedThreadIds, ...ids]),
+      selectionAnchorId: null,
+      selectionHeadId: null,
     }));
   },
   setLoading: (isLoading) => set({ isLoading }),

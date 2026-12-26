@@ -23,6 +23,7 @@ const threadState = {
   clearMultiSelect: vi.fn(),
   selectAll: vi.fn(),
   selectAllFromHere: vi.fn(),
+  extendSelection: vi.fn(),
 };
 vi.mock("@/stores/threadStore", () => ({
   useThreadStore: { getState: () => threadState },
@@ -39,6 +40,8 @@ const defaultKeyMap = {
   "app.settings": "Ctrl+,",
   "app.help": "?",
   "action.selectAll": "Ctrl+A",
+  "action.selectNext": "Shift+ArrowDown",
+  "action.selectPrev": "Shift+ArrowUp",
   "action.archive": "e",
   "action.summarizeThread": "z",
   "nav.escape": "Escape",
@@ -305,5 +308,15 @@ describe("useKeyboardShortcuts", () => {
     );
 
     expect(composerState.closeComposer).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves the end of the selection with Shift+arrow", () => {
+    renderHook(() => useKeyboardShortcuts());
+
+    for (const key of ["ArrowDown", "ArrowUp"]) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey: true, bubbles: true }));
+    }
+
+    expect(threadState.extendSelection.mock.calls).toEqual([[1], [-1]]);
   });
 });

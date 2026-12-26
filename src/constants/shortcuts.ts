@@ -45,6 +45,8 @@ export const SHORTCUTS: ShortcutCategory[] = [
     { id: "action.createTaskFromEmail", keys: "t", desc: "Create task from email (AI)" },
     { id: "action.summarizeThread", keys: "z", desc: "Summarize thread (AI)" },
     { id: "action.moveToFolder", keys: "v", desc: "Move to folder/label" },
+    { id: "action.selectNext", keys: "Shift+ArrowDown", desc: "Extend selection down" },
+    { id: "action.selectPrev", keys: "Shift+ArrowUp", desc: "Extend selection up" },
     { id: "action.selectAll", keys: "Ctrl+A", desc: "Select all" },
     { id: "action.selectFromHere", keys: "Ctrl+Shift+A", desc: "Select all from here" },
   ]},

@@ -39,6 +39,7 @@ sndmail is designed to be used entirely from the keyboard. All shortcuts are cus
 | `t` | Create task from email (AI) |
 | `v` | Move to folder/label |
 | `Ctrl+Enter` | Send email |
+| `Shift+↓` / `Shift+↑` | Extend or shrink the selection by one thread |
 | `Ctrl+A` | Select all threads |
 | `Ctrl+Shift+A` | Select all from current position |
 
@@ -61,7 +62,9 @@ sndmail is designed to be used entirely from the keyboard. All shortcuts are cus
 
 ## Multi-select
 
-- **Click** a thread to toggle its selection
+- **Cmd+click** (Ctrl+click on Windows and Linux) selects or unselects one thread; the open thread counts as selected
+- **Shift+↓ / Shift+↑** grows or shrinks the selection from the open or last selected thread
+- Once something is selected, a plain **click** also toggles a thread
 - **Shift+click** to select a range
 - All keyboard actions (archive, trash, star, etc.) apply to the entire selection
 

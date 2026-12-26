@@ -10,6 +10,8 @@ import {
 } from "@dnd-kit/core";
 import { useThreadStore } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
+import { useLabelStore } from "@/stores/labelStore";
+import { moveNote } from "@/utils/rowNote";
 import { addThreadLabel, removeThreadLabel } from "@/services/emailActions";
 
 // Map sidebar IDs to Gmail label IDs (same as EmailList)
@@ -66,7 +68,7 @@ interface DndProviderProps {
 
 export function DndProvider({ children }: DndProviderProps) {
   const [dragData, setDragData] = useState<DragData | null>(null);
-  const removeThreads = useThreadStore((s) => s.removeThreads);
+  const beginThreadRemoval = useThreadStore((s) => s.beginThreadRemoval);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
 
   const sensors = useSensors(
@@ -102,7 +104,8 @@ export function DndProvider({ children }: DndProviderProps) {
         }
       }
       // Remove from current view
-      removeThreads(dragData.threadIds);
+      const target = change.addLabelIds[0];
+      beginThreadRemoval(dragData.threadIds, target ? moveNote(target, useLabelStore.getState().labels) : undefined);
     } catch (err) {
       console.error("Failed to move threads:", err);
     }

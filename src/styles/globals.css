@@ -310,6 +310,25 @@ body {
   }
 }
 
+/* The same, for a row that says what is happening to it: the note has to be
+   read before it goes, so it holds first. ROW_NOTE_MS is this duration. */
+.thread-exit-noted {
+  animation: threadExit 200ms ease-in 500ms both;
+  pointer-events: none;
+}
+
+/* Under the note the mail stays recognisable, but dimmed */
+.row-note {
+  background: color-mix(in srgb, var(--color-app-bg) 70%, transparent);
+  animation: rowNoteIn 120ms ease-out;
+}
+
+@keyframes rowNoteIn {
+  from {
+    opacity: 0;
+  }
+}
+
 .reduce-motion .thread-exit {
   opacity: 0;
   animation: none;

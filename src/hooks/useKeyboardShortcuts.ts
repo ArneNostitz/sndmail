@@ -14,6 +14,7 @@ import { parseUnsubscribeUrl } from "@/components/email/MessageItem";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { refreshMail } from "@/services/refreshMail";
 import { SUMMARIZE_THREAD_EVENT } from "@/hooks/useThreadSummary";
+import { ARCHIVE_NOTE } from "@/utils/rowNote";
 
 /**
  * Parse a key binding string and check if it matches a keyboard event.
@@ -272,19 +273,18 @@ async function executeAction(actionId: string, altKey = false): Promise<void> {
     return targets;
   };
 
+  // A row still saying "Archiving" is on its way out; the arrows pass over it
+  const stays = (t: { id: string }) => !useThreadStore.getState().removingThreadIds?.has(t.id);
+
   switch (actionId) {
     case "nav.next": {
-      const nextIdx = Math.min(currentIdx + 1, threads.length - 1);
-      if (threads[nextIdx]) {
-        navigateToThread(threads[nextIdx].id);
-      }
+      const next = threads.slice(currentIdx + 1).find(stays);
+      if (next) navigateToThread(next.id);
       break;
     }
     case "nav.prev": {
-      const prevIdx = Math.max(currentIdx - 1, 0);
-      if (threads[prevIdx]) {
-        navigateToThread(threads[prevIdx].id);
-      }
+      const prev = currentIdx < 0 ? threads.find(stays) : threads.slice(0, currentIdx).reverse().find(stays);
+      if (prev) navigateToThread(prev.id);
       break;
     }
     case "nav.open": {
@@ -390,7 +390,7 @@ async function executeAction(actionId: string, altKey = false): Promise<void> {
         await runBulkAction(
           targets,
           ({ accountId, threadId }) => archiveThread(accountId, threadId, []),
-          { removes: true },
+          { removes: ARCHIVE_NOTE },
         );
       } else if (selectedId && activeAccountId) {
         await archiveThread(activeAccountId, selectedId, []);

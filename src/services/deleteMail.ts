@@ -27,6 +27,7 @@ import { useLabelStore } from "@/stores/labelStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { notify, reportError } from "@/stores/toastStore";
 import { confirmDelete, confirmDeleteFromSender } from "@/utils/confirmDelete";
+import { DELETE_NOTE, DISCARD_NOTE, TRASH_NOTE } from "@/utils/rowNote";
 
 /*
  * The one place that decides what a delete takes. Every list, menu, button and
@@ -124,12 +125,13 @@ function leaveEmptiedSearch() {
 /** Trash the named messages of each group, or delete them for good. */
 async function sweep(groups: (BulkTarget & { ids: string[] })[], permanent: boolean) {
   // One row deleted by hand moves on to the next; a sweep fades out together
-  if (groups.length === 1) leaveList(groups[0]!.threadId);
+  const note = permanent ? DELETE_NOTE : TRASH_NOTE;
+  if (groups.length === 1) leaveList(groups[0]!.threadId, note);
   const { failed } = await runBulkAction(
     groups,
     ({ accountId, threadId, ids }) =>
       orThrow((permanent ? permanentDeleteThread : trashThread)(accountId, threadId, ids)),
-    { removes: groups.length > 1 },
+    { removes: groups.length > 1 ? note : undefined },
   );
   reportFailures(failed);
   announce();
@@ -213,12 +215,13 @@ export async function deleteConversations(
   }
 
   if (!confirmed && !(await confirmDelete(targets.length, permanent))) return;
+  const note = label === "drafts" ? DISCARD_NOTE : permanent ? DELETE_NOTE : TRASH_NOTE;
   useThreadStore.getState().clearMultiSelect();
   const { failed } = await runBulkAction(
     targets,
     async ({ accountId, threadId }) => {
       if (label === "drafts") {
-        leaveList(threadId);
+        leaveList(threadId, DISCARD_NOTE);
         await deleteDraftsForThread(await getGmailClient(accountId), accountId, threadId);
         return;
       }
@@ -227,7 +230,7 @@ export async function deleteConversations(
       const forGood = permanent && (await getMessageIdsByTrash(accountId, threadId)).trashed.length > 0;
       await orThrow((forGood ? permanentDeleteThread : trashThread)(accountId, threadId, []));
     },
-    { removes: targets.length > 1 },
+    { removes: targets.length > 1 ? note : undefined },
   );
   reportFailures(failed);
 }

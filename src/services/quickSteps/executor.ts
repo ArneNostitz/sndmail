@@ -181,7 +181,7 @@ export async function executeQuickStep(
       if (!quickStep.continueOnError) {
         // Fail-fast: still remove threads if a prior action flagged removal
         if (shouldRemoveThreads) {
-          useThreadStore.getState().removeThreads(threadIds);
+          useThreadStore.getState().beginThreadRemoval(threadIds);
         }
         return {
           success: false,
@@ -197,7 +197,7 @@ export async function executeQuickStep(
 
   // After all actions complete, batch-remove threads if any action flagged it
   if (shouldRemoveThreads) {
-    useThreadStore.getState().removeThreads(threadIds);
+    useThreadStore.getState().beginThreadRemoval(threadIds);
   }
 
   return {

@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { ThreadCard } from "./ThreadCard";
 import type { Thread } from "@/stores/threadStore";
+import { TRASH_NOTE, trashSomeNote, type RowNote } from "@/utils/rowNote";
 
 vi.mock("@dnd-kit/core", () => ({
   useDraggable: () => ({
@@ -17,7 +18,8 @@ vi.mock("@/stores/threadStore", () => ({
     (selector: (s: Record<string, unknown>) => unknown) =>
       selector({
         selectedThreadIds: new Set(),
-        removingThreadIds: new Set(),
+        removingThreadIds: removing,
+        rowNotes: notes,
         toggleThreadSelection: vi.fn(),
         selectThreadRange: vi.fn(),
       }),
@@ -48,6 +50,8 @@ vi.mock("@/hooks/useRouteNavigation", () => ({
 }));
 
 let activeLabel = "inbox";
+let removing = new Set<string>();
+let notes = new Map<string, RowNote>();
 
 vi.mock("@/stores/labelStore", () => ({
   useLabelStore: (selector: (s: Record<string, unknown>) => unknown) =>
@@ -214,6 +218,25 @@ describe("ThreadCard - who spoke last", () => {
         <ThreadCard thread={makeThread({ labelIds: ["INBOX"] })} isSelected={false} onClick={onClick} showFolder />,
       );
       expect(screen.queryByTestId("thread-folder")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("what is happening to the mail", () => {
+    afterEach(() => { removing = new Set(); notes = new Map(); });
+
+    it("says it on a row that is leaving", () => {
+      removing = new Set(["t1"]);
+      notes = new Map([["t1", TRASH_NOTE]]);
+      render(<ThreadCard thread={makeThread()} isSelected={false} onClick={onClick} />);
+      expect(screen.getByTestId("row-note")).toHaveTextContent("Moving to Trash");
+      expect(screen.getByRole("button")).toHaveClass("thread-exit-noted");
+    });
+
+    it("says it on a row that stays, without taking it away", () => {
+      notes = new Map([["t1", trashSomeNote(1)]]);
+      render(<ThreadCard thread={makeThread()} isSelected={false} onClick={onClick} />);
+      expect(screen.getByTestId("row-note")).toHaveTextContent("Moving 1 email to Trash");
+      expect(screen.getByRole("button")).not.toHaveClass("thread-exit-noted");
     });
   });
 });

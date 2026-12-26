@@ -54,6 +54,7 @@ import { notify, reportError } from "@/stores/toastStore";
 import { getIncompleteTaskCount, getTasksForThread, insertTask } from "@/services/db/tasks";
 import { extractTask } from "@/services/ai/taskExtraction";
 import { createListMessageLink } from "@/services/links/listMessageLink";
+import { ARCHIVE_NOTE, SNOOZE_NOTE } from "@/utils/rowNote";
 
 function buildQuote(msg: { from_name: string | null; from_address: string | null; date: string | number; body_html: string | null; body_text: string | null }): string {
   const date = formatDateTime(msg.date);
@@ -84,7 +85,7 @@ export function ContextMenuPortal() {
           onSnooze={async (until) => {
             for (const target of snoozeTarget.threads) {
               await snoozeThread(target.accountId, target.id, until);
-              useThreadStore.getState().removeThread(target.id);
+              useThreadStore.getState().beginThreadRemoval(target.id, SNOOZE_NOTE);
             }
             setSnoozeTarget(null);
           }}
@@ -125,7 +126,7 @@ export function ContextMenuPortal() {
           onSnooze={async (until) => {
             for (const target of snoozeTarget.threads) {
               await snoozeThread(target.accountId, target.id, until);
-              useThreadStore.getState().removeThread(target.id);
+              useThreadStore.getState().beginThreadRemoval(target.id, SNOOZE_NOTE);
             }
             setSnoozeTarget(null);
           }}
@@ -377,7 +378,7 @@ function ThreadMenu({
     await runBulkAction(
       targets(),
       ({ accountId, threadId }) => archiveThread(accountId, threadId, []),
-      { removes: true },
+      { removes: ARCHIVE_NOTE },
     );
   };
 

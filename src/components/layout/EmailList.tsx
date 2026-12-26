@@ -35,6 +35,7 @@ import {
 import { getListSearchTerms } from "@/utils/searchHighlight";
 
 import { Tooltip } from "@/components/ui/Tooltip";
+import { ARCHIVE_NOTE, SPAM_NOTE, moveNote } from "@/utils/rowNote";
 const PAGE_SIZE = 50;
 
 // Map sidebar labels to Gmail label IDs. An array is one list drawn from
@@ -289,7 +290,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     await runBulkAction(
       targets,
       ({ accountId, threadId }) => archiveThread(accountId, threadId, []),
-      { removes: true },
+      { removes: ARCHIVE_NOTE },
     );
   };
 
@@ -332,7 +333,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     await runBulkAction(
       targets,
       ({ accountId, threadId }) => spamThread(accountId, threadId, [], !isSpamView),
-      { removes: true },
+      { removes: isSpamView ? moveNote("INBOX") : SPAM_NOTE },
     );
   };
 

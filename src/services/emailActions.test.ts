@@ -1,4 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { ARCHIVE_NOTE } from "@/utils/rowNote";
+
+/** Every removal says on the row what it is */
+const NOTE = expect.objectContaining({ text: expect.any(String) });
 
 // Mock dependencies
 vi.mock("@/stores/uiStore", () => ({
@@ -125,7 +129,7 @@ describe("emailActions", () => {
       const result = await archiveThread("acct-1", "t1", ["m1"]);
       expect(result.success).toBe(true);
       expect(result.queued).toBeUndefined();
-      expect(mockRemoveThread).toHaveBeenCalledWith("t1");
+      expect(mockRemoveThread).toHaveBeenCalledWith("t1", NOTE);
       expect(mockProvider.archive).toHaveBeenCalledWith("t1", ["m1"]);
     });
 
@@ -152,7 +156,7 @@ describe("emailActions", () => {
     it("reports spam via provider", async () => {
       const result = await spamThread("acct-1", "t1", ["m1"], true);
       expect(result.success).toBe(true);
-      expect(mockRemoveThread).toHaveBeenCalledWith("t1");
+      expect(mockRemoveThread).toHaveBeenCalledWith("t1", NOTE);
       expect(mockProvider.spam).toHaveBeenCalledWith("t1", ["m1"], true);
     });
 
@@ -183,7 +187,7 @@ describe("emailActions", () => {
 
       await spamThread("acct-1", "t1", ["m1"], false);
 
-      expect(mockRemoveThread).toHaveBeenCalledWith("t1");
+      expect(mockRemoveThread).toHaveBeenCalledWith("t1", NOTE);
     });
   });
 
@@ -420,8 +424,8 @@ describe("emailActions", () => {
       let release!: () => void;
       const gate = new Promise<void>((r) => { release = r; });
       const run = vi.fn(() => gate);
-      const done = runBulkAction(targets(3), run, { removes: true });
-      expect(mockRemoveThread).toHaveBeenCalledWith(["t0", "t1", "t2"]);
+      const done = runBulkAction(targets(3), run, { removes: ARCHIVE_NOTE });
+      expect(mockRemoveThread).toHaveBeenCalledWith(["t0", "t1", "t2"], ARCHIVE_NOTE);
       release();
       await done;
     });
@@ -451,7 +455,7 @@ describe("emailActions", () => {
 
     it("does nothing for an empty selection", async () => {
       const run = vi.fn();
-      await runBulkAction([], run, { removes: true });
+      await runBulkAction([], run, { removes: ARCHIVE_NOTE });
       expect(run).not.toHaveBeenCalled();
       expect(mockRemoveThread).not.toHaveBeenCalled();
     });

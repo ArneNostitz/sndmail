@@ -1,3 +1,4 @@
+import { SNOOZE_NOTE } from "@/utils/rowNote";
 import { useState, useEffect, useRef, useCallback } from "react";
 import type { Thread } from "@/stores/threadStore";
 import { useThreadStore } from "@/stores/threadStore";
@@ -68,7 +69,6 @@ function MoreActionItem({
 
 export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply", contactSidebarVisible, taskSidebarVisible, onReply, onReplyAll, onForward, onPrint, onExport, onPopOut, onToggleContactSidebar, onToggleTaskSidebar, threadViewMode, onToggleThreadViewMode }: ActionBarProps) {
   const updateThread = useThreadStore((s) => s.updateThread);
-  const removeThread = useThreadStore((s) => s.removeThread);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   // Every action here targets the open thread, which in a unified list can
   // belong to a different mailbox than the sidebar's
@@ -129,7 +129,7 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
     setShowSnooze(false);
     try {
       await snoozeThread(threadAccountId, thread.id, until);
-      removeThread(thread.id);
+      useThreadStore.getState().beginThreadRemoval(thread.id, SNOOZE_NOTE);
     } catch (err) {
       console.error("Failed to snooze:", err);
     }

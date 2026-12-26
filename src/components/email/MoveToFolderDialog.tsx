@@ -12,6 +12,7 @@ import {
   removeThreadLabel,
   moveThread,
 } from "@/services/emailActions";
+import { ARCHIVE_NOTE, moveNote } from "@/utils/rowNote";
 import {
   Inbox,
   Archive,
@@ -100,7 +101,10 @@ export function MoveToFolderDialog({
       // is what made a Gmail move feel like it hung.
       const staysInView = dest.id === activeLabelId;
       if (!staysInView) {
-        store.beginThreadRemoval(threadIds);
+        store.beginThreadRemoval(
+          threadIds,
+          dest.id === "__archive__" ? ARCHIVE_NOTE : moveNote(dest.id, labels),
+        );
       }
 
       for (const threadId of threadIds) {
@@ -144,7 +148,7 @@ export function MoveToFolderDialog({
         window.dispatchEvent(new Event("sndmail-sync-done"));
       }
     },
-    [activeAccountId, accounts, activeLabelId, threadIds, onClose],
+    [activeAccountId, accounts, activeLabelId, labels, threadIds, onClose],
   );
 
   const handleKeyDown = useCallback(

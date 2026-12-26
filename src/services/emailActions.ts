@@ -12,6 +12,16 @@ import { classifyError } from "@/utils/networkErrors";
 import { getDb } from "@/services/db/connection";
 import { upsertMessage } from "@/services/db/messages";
 import { upsertThread, setThreadLabels, getThreadLabelIds } from "@/services/db/threads";
+import {
+  ARCHIVE_NOTE,
+  DELETE_NOTE,
+  SPAM_NOTE,
+  TRASH_NOTE,
+  moveNote,
+  trashSomeNote,
+  type RowNote,
+} from "@/utils/rowNote";
+import { useLabelStore } from "@/stores/labelStore";
 import { navigateToThread, getActiveLabel, getSelectedThreadId } from "@/router/navigate";
 
 // ---------------------------------------------------------------------------
@@ -85,21 +95,36 @@ function getNextThreadId(currentId: string): string | null {
   // Only auto-advance if the removed thread is the one being viewed
   const selectedId = getSelectedThreadId();
   if (selectedId !== currentId) return null;
-  const { threads } = useThreadStore.getState();
+  const { threads, removingThreadIds } = useThreadStore.getState();
   const idx = threads.findIndex((t) => t.id === currentId);
   if (idx === -1) return null;
-  // Prefer next thread, fall back to previous
-  const next = threads[idx + 1];
-  if (next) return next.id;
-  const prev = threads[idx - 1];
-  if (prev) return prev.id;
-  return null;
+  // Prefer next thread, fall back to previous; a row on its way out is neither
+  const stays = (t: { id: string }) => !removingThreadIds?.has(t.id);
+  return (threads.slice(idx + 1).find(stays) ?? threads.slice(0, idx).reverse().find(stays))?.id ?? null;
+}
+
+/** What the row says while the action takes it out of the list. */
+function noteFor(action: EmailAction): RowNote | undefined {
+  switch (action.type) {
+    case "archive":
+      return ARCHIVE_NOTE;
+    case "trash":
+      return TRASH_NOTE;
+    case "permanentDelete":
+      return DELETE_NOTE;
+    case "spam":
+      return action.isSpam ? SPAM_NOTE : moveNote("INBOX");
+    case "moveToFolder":
+      return moveNote(action.folderPath, useLabelStore.getState().labels);
+    default:
+      return undefined;
+  }
 }
 
 /** Fade a row out of the list and open its neighbour if it was the open one. */
-export function leaveList(threadId: string): void {
+export function leaveList(threadId: string, note?: RowNote): void {
   const nextId = getNextThreadId(threadId);
-  useThreadStore.getState().beginThreadRemoval(threadId);
+  useThreadStore.getState().beginThreadRemoval(threadId, note);
   if (nextId) navigateToThread(nextId);
 }
 
@@ -110,16 +135,14 @@ function applyOptimisticUpdate(action: EmailAction): void {
     case "trash":
     case "permanentDelete":
     case "moveToFolder":
-      leaveList(action.threadId);
+      leaveList(action.threadId, noteFor(action));
       break;
     case "spam": {
       // Reporting spam always leaves the current list. Restoring it only
       // leaves the Spam folder; from search or an already-stale Inbox view it
       // should remain visible and simply lose its spam state.
       if (action.isSpam || getActiveLabel() === "spam") {
-        const nextId = getNextThreadId(action.threadId);
-        store.beginThreadRemoval(action.threadId);
-        if (nextId) navigateToThread(nextId);
+        leaveList(action.threadId, noteFor(action));
       } else {
         const current = store.threadMap.get(action.threadId);
         if (current) {
@@ -401,6 +424,8 @@ export async function executeEmailAction(
     useThreadStore.getState().removingThreadIds?.has(action.threadId);
   if (!alreadyRemoving && !partial) {
     applyOptimisticUpdate(action);
+  } else if (partial && !alreadyRemoving && action.type === "trash") {
+    useThreadStore.getState().showRowNote(action.threadId, trashSomeNote(action.messageIds.length));
   }
 
   // 2. Local DB update
@@ -470,17 +495,17 @@ export interface BulkTarget {
  * came back"). Failures are collected, never thrown: one bad thread must not
  * stop the rest of the sweep.
  *
- * @param removes whether the action takes the thread out of the list, so the
- *   rows can fade together up front
+ * @param removes set when the action takes the thread out of the list: what the
+ *   rows say while they fade together up front
  */
 export async function runBulkAction<T extends BulkTarget>(
   targets: T[],
   run: (target: T) => Promise<unknown>,
-  { removes = false, concurrency = BULK_CONCURRENCY } = {},
+  { removes, concurrency = BULK_CONCURRENCY }: { removes?: RowNote; concurrency?: number } = {},
 ): Promise<{ failed: number }> {
   if (targets.length === 0) return { failed: 0 };
   if (removes) {
-    useThreadStore.getState().beginThreadRemoval(targets.map((t) => t.threadId));
+    useThreadStore.getState().beginThreadRemoval(targets.map((t) => t.threadId), removes);
   }
 
   let failed = 0;

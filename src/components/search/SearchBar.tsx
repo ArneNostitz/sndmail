@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { searchMessages } from "@/services/db/search";
 import { useAccountStore, listedAccountIds } from "@/stores/accountStore";
-import { useThreadStore, type SearchMatch } from "@/stores/threadStore";
+import { ROW_NOTE_MS, useThreadStore, type SearchMatch } from "@/stores/threadStore";
 import { useSmartFolderStore } from "@/stores/smartFolderStore";
 import { InputDialog } from "@/components/ui/InputDialog";
 import { Search, X, FolderPlus, Brain } from "lucide-react";
@@ -77,9 +77,19 @@ export function SearchBar() {
     setScope("current");
   }, [activeLabel, accountKey, setScope]);
   useEffect(() => {
-    const refresh = () => setRevision((v) => v + 1);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      clearTimeout(timer);
+      // Rows still saying what is happening to them would vanish mid-sentence
+      const leaving = useThreadStore.getState().removingThreadIds.size > 0;
+      if (leaving) timer = setTimeout(() => setRevision((v) => v + 1), ROW_NOTE_MS);
+      else setRevision((v) => v + 1);
+    };
     window.addEventListener("sndmail-sync-done", refresh);
-    return () => window.removeEventListener("sndmail-sync-done", refresh);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("sndmail-sync-done", refresh);
+    };
   }, []);
   useEffect(() => {
     let cancelled = false;

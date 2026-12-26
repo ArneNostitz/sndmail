@@ -127,10 +127,13 @@ export async function deleteConversations(
     const picked = new Set(targets.map((t) => key(t.accountId, t.threadId)));
     const { searchThreadIds, searchMatches } = useThreadStore.getState();
     const accountIds = [...new Set(targets.map((t) => t.accountId))];
+    // A search can narrow further than the sender; then so does the delete. Its
+    // hits also cover threads merged into the row, which carry another id.
+    const hits = searchThreadIds === null
+      ? null
+      : new Set(targets.flatMap((t) => [...(searchMatches.get(t.threadId)?.messageIds ?? [])]));
     const messages = (await getMessagesFromSender(accountIds, sender, { inTrash: permanent }))
-      .filter((m) => picked.has(key(m.account_id, m.thread_id)))
-      // A search can narrow further than the sender; then so does the delete
-      .filter((m) => searchThreadIds === null || searchMatches.get(m.thread_id)?.messageIds.has(m.id));
+      .filter((m) => hits ? hits.has(m.id) : picked.has(key(m.account_id, m.thread_id)));
     if (messages.length === 0) {
       notify("info", `Nothing from ${sender} to delete here`);
       return;

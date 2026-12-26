@@ -18,6 +18,7 @@ use super::WorkerContext;
 use crate::credentials::{decrypt, encrypt};
 mod auth_results;
 mod category;
+mod code;
 mod otp;
 use crate::imap::{
     client as imap,

@@ -1,6 +1,7 @@
 //! One-time code detection and durable notification dedup for the headless
 //! worker. Fresh codes are copied immediately and remain available in the OS banner.
 
+use super::code::detect;
 use regex::Regex;
 use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::borrow::Cow;
@@ -190,12 +191,17 @@ fn delivery_queue() -> Result<&'static DeliveryQueue, String> {
     let held = in_flight.clone();
     std::thread::Builder::new().name("sndmail-notifications".into()).spawn(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return; };
+        // A banner that could not be shown is tried again after every sync. The
+        // code is copied only once, or it would replace what the user copied since.
+        let mut copied = HashSet::new();
         for (database, job) in receiver {
             let identity = job.identity();
             runtime.block_on(async {
                 let shown = match &job {
                     NotificationJob::Code { code, sign_in_link, notifications_enabled, sender, account, message, link } => {
-                        if let Some(code) = code { native::copy_code(code); }
+                        if let Some(code) = code {
+                            if copied.insert(identity.clone()) { native::copy_code(code); }
+                        }
                         if *notifications_enabled {
                             native::show(code.as_deref(), sign_in_link.as_deref(), sender, account, message, link).await
                         } else {
@@ -253,42 +259,23 @@ fn readable_body<'a>(text: Option<&'a str>, html: Option<&str>) -> Option<Cow<'a
     }
 }
 
+/// Keeps the lines the reader sees: a code standing alone on its own line is
+/// evidence that `detect` uses.
 fn visible_text(html: &str) -> String {
     static HIDDEN: OnceLock<Regex> = OnceLock::new();
+    static BREAK: OnceLock<Regex> = OnceLock::new();
     static TAG: OnceLock<Regex> = OnceLock::new();
     static SPACE: OnceLock<Regex> = OnceLock::new();
     let hidden = HIDDEN.get_or_init(|| Regex::new(r"(?is)<script\b.*?</script\s*>|<style\b.*?</style\s*>|<!--.*?-->").expect("fixed hidden html regex"));
+    let line_break = BREAK.get_or_init(|| Regex::new(r"(?is)</?(?:address|article|blockquote|br|center|div|dd|dl|dt|footer|h[1-6]|header|hr|li|main|ol|p|pre|section|table|tbody|td|tfoot|th|thead|tr|ul)\b[^>]*>").expect("fixed html block regex"));
     let tag = TAG.get_or_init(|| Regex::new(r"(?s)<[^>]+>").expect("fixed html tag regex"));
     let space = SPACE.get_or_init(|| Regex::new(r"(?:\s|&#?\w{1,10};)+").expect("fixed space regex"));
     let without_hidden = hidden.replace_all(html, " ");
-    let without_tags = tag.replace_all(&without_hidden, " ");
-    space.replace_all(&without_tags, " ").trim().to_owned()
-}
-
-fn detect(text: &str) -> Option<String> {
-    static KEYWORD: OnceLock<Regex> = OnceLock::new();
-    static CODE: OnceLock<Regex> = OnceLock::new();
-    let keyword = KEYWORD.get_or_init(|| Regex::new(r"(?i)\b(?:one[ -]?time code|verification code|security code|login code|sign[ -]?in code|passcode|otp|2fa|two[ -]?factor|bestätigungscode|verifizierungscode|anmeldecode|einmalcode|code de vérification|código de verificación|codice di verifica)\b").expect("fixed OTP keywords"));
-    let code = CODE.get_or_init(|| Regex::new(r"\b(?:[0-9]{4,8}|[A-Z0-9]{6,8})\b").expect("fixed OTP code"));
-    for mention in keyword.find_iter(text) {
-        let mut start = mention.start().saturating_sub(60);
-        let mut end = (mention.end() + 60).min(text.len());
-        while !text.is_char_boundary(start) { start -= 1; }
-        while !text.is_char_boundary(end) { end += 1; }
-        let around = &text[start..end];
-        for candidate in code.find_iter(around) {
-            let value = candidate.as_str();
-            if value.bytes().all(|b| b.is_ascii_digit()) {
-                if value.bytes().all(|b| b == value.as_bytes()[0]) { continue; }
-                if value.len() == 4 && value.parse::<u16>().is_ok_and(|year| (1900..=2200).contains(&year)) { continue; }
-                return Some(value.to_owned());
-            }
-            if value.bytes().any(|b| b.is_ascii_digit()) && value.bytes().any(|b| b.is_ascii_alphabetic()) {
-                return Some(value.to_owned());
-            }
-        }
-    }
-    None
+    line_break.split(&without_hidden)
+        .map(|line| space.replace_all(&tag.replace_all(line, " "), " ").trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn detect_sign_in_link(html: &str, subject: Option<&str>, body_text: Option<&str>) -> Option<String> {
@@ -619,6 +606,13 @@ mod tests {
         let body = readable_body(None, Some(html)).unwrap();
         assert_eq!(detect(&body).as_deref(), Some("482913"));
         assert_eq!(readable_body(Some("plain"), Some(html)).as_deref(), Some("plain"));
+    }
+
+    #[test]
+    fn reads_a_code_set_apart_in_an_html_only_mail() {
+        let html = "<p>Oder dieser\n Code</p><table><tr><td><b>221818</b></td></tr></table><p>Beides gilt 15 Minuten.</p>";
+        assert_eq!(detect(&readable_body(None, Some(html)).unwrap()).as_deref(), Some("221818"));
+        assert_eq!(detect(&readable_body(None, Some("<p>Use the code, ref <b>123456</b> was logged</p>")).unwrap()), None);
     }
 
     #[test]

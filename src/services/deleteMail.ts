@@ -85,6 +85,42 @@ function reportFailures(failed: number) {
   }
 }
 
+/** How long the emptied result list stays up before the folder comes back. */
+export const EMPTIED_SEARCH_MS = 1200;
+
+/**
+ * Once a delete has taken every hit of a sender search, show the empty list
+ * for a moment and then go back to the folder. Hits that stay, for example
+ * because the server refused them, keep the search open.
+ */
+function leaveEmptiedSearch() {
+  const { searchQuery, searchThreadIds } = useThreadStore.getState();
+  if (searchThreadIds === null || !parseSearchQuery(searchQuery).from) return;
+  let hold: ReturnType<typeof setTimeout> | undefined;
+  const check = () => {
+    const now = useThreadStore.getState();
+    if (now.searchThreadIds === null || now.searchQuery !== searchQuery) return stop();
+    if (now.searchThreadIds.size > 0) {
+      clearTimeout(hold);
+      hold = undefined;
+    } else if (hold === undefined) {
+      hold = setTimeout(() => {
+        stop();
+        useThreadStore.getState().clearSearch();
+      }, EMPTIED_SEARCH_MS);
+    }
+  };
+  const unsubscribe = useThreadStore.subscribe(check);
+  // The search runs again right after a delete; later changes are not ours
+  const giveUp = setTimeout(() => { if (hold === undefined) stop(); }, 5000);
+  const stop = () => {
+    unsubscribe();
+    clearTimeout(hold);
+    clearTimeout(giveUp);
+  };
+  check();
+}
+
 /** Trash the named messages of each group, or delete them for good. */
 async function sweep(groups: (BulkTarget & { ids: string[] })[], permanent: boolean) {
   // One row deleted by hand moves on to the next; a sweep fades out together
@@ -97,6 +133,7 @@ async function sweep(groups: (BulkTarget & { ids: string[] })[], permanent: bool
   );
   reportFailures(failed);
   announce();
+  leaveEmptiedSearch();
 }
 
 /** What a normal delete takes here; null when the user backs out. */

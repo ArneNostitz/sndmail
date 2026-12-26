@@ -61,7 +61,7 @@
       "files": {
         "Helpers/SndmailWorker.app": "binaries/SndmailWorker.app"
       },
-      "bundleVersion": "023"
+      "bundleVersion": "024"
     },
     "resources": {
       "../LICENSE": "LICENSE",

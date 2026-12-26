@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { DatabaseSync } from "node:sqlite";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let db: DatabaseSync;
 const named = (params: unknown[]) =>
@@ -41,7 +41,7 @@ import { applyFiltersToMessages } from "./filters/filterEngine";
 import { useAccountStore } from "@/stores/accountStore";
 import { useDeleteScopeStore, type DeleteScopeAnswer } from "@/stores/deleteScopeStore";
 import { useThreadStore } from "@/stores/threadStore";
-import { deleteAllFromSender, deleteConversations, deleteOneMessage } from "./deleteMail";
+import { EMPTIED_SEARCH_MS, deleteAllFromSender, deleteConversations, deleteOneMessage } from "./deleteMail";
 
 vi.stubGlobal("window", Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
 
@@ -123,6 +123,42 @@ describe("deleting everything from a sender", () => {
     expect(confirmDialog.mock.calls[0]![0]).toContain("Permanently delete the 1 email");
     expect(provider.permanentDelete.mock.calls).toEqual([["binned", ["gone"]]]);
     expect(provider.trash).not.toHaveBeenCalled();
+  });
+
+  describe("from the sender's search", () => {
+    const search = (ids: string[]) => useThreadStore.setState({
+      searchQuery: `from:${HELLO}`,
+      searchThreadIds: new Set(ids),
+    });
+    const query = () => useThreadStore.getState().searchQuery;
+    beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+    afterEach(() => vi.useRealTimers());
+
+    it("shows the emptied list, then goes back to the folder", async () => {
+      search(["talk"]);
+      await deleteAllFromSender(HELLO, ["a"]);
+      vi.advanceTimersByTime(200);
+      search([]);
+      vi.advanceTimersByTime(EMPTIED_SEARCH_MS - 1);
+      expect(query()).toBe(`from:${HELLO}`);
+      vi.advanceTimersByTime(1);
+      expect(query()).toBe("");
+      expect(useThreadStore.getState().searchThreadIds).toBeNull();
+    });
+
+    it("stays while hits remain, and leaves a newer search alone", async () => {
+      search(["talk"]);
+      await deleteAllFromSender(HELLO, ["a"]);
+      vi.advanceTimersByTime(10_000);
+      expect(query()).toBe(`from:${HELLO}`);
+
+      thread("more", ["INBOX"], [["again", HELLO]]);
+      await deleteAllFromSender(HELLO, ["a"]);
+      search([]);
+      useThreadStore.setState({ searchQuery: "from:sam", searchThreadIds: new Set() });
+      vi.advanceTimersByTime(10_000);
+      expect(query()).toBe("from:sam");
+    });
   });
 
   it("deletes nothing when the question is declined", async () => {

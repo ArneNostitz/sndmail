@@ -19,8 +19,6 @@ import {
   getThreadsWithContact,
   setThreadLabels,
   mergeThreads,
-  unmergeThread,
-  getMergedThreadIds,
 } from "./threads";
 import { createMockDb } from "@/test/mocks";
 
@@ -139,7 +137,7 @@ describe("threads service - unified inbox queries", () => {
     await getThreadsForAccounts(["a"], "INBOX", 50, 0);
     const { sql } = lastSelect();
     expect(sql).toContain("NOT EXISTS");
-    expect(sql).toContain("spam.label_id = 'SPAM'");
+    expect(sql).toMatch(/AND NOT EXISTS \(\s*SELECT 1 FROM thread_labels[^)]*'SPAM'/);
   });
 
   it("orders inbox threads by the latest message from someone else", async () => {
@@ -184,7 +182,7 @@ describe("threads service - unified inbox queries", () => {
   it("does not exclude spam threads from the spam folder", async () => {
     await getThreadsForAccounts(["a"], "SPAM", 50, 0);
     const { sql } = lastSelect();
-    expect(sql).not.toContain("spam.label_id = 'SPAM'");
+    expect(sql).not.toContain("label_id IN ('SPAM')");
   });
 
   it("still works for a single account", async () => {
@@ -201,7 +199,7 @@ describe("threads service - unified inbox queries", () => {
     expect(sql).toContain("tc.category IS NULL OR tc.category = 'Primary'");
     expect(sql).toContain("LIMIT $3 OFFSET $4");
     expect(params).toEqual(["a", "b", 50, 0]);
-    expect(sql).toContain("spam.label_id = 'SPAM'");
+    expect(sql).toMatch(/AND NOT EXISTS \(\s*SELECT 1 FROM thread_labels[^)]*'SPAM'/);
   });
 
   it("uses received-message time for categorized inbox ordering", async () => {
@@ -360,7 +358,7 @@ describe("threads service - getThreadsWithContact", () => {
 
   it("excludes the thread already on screen", async () => {
     await getThreadsWithContact("acc-1", "sam@example.com", "thread-1", ["me@x.com"]);
-    expect(lastSelect().sql).toContain("t.id != $2");
+    expect(lastSelect().sql).toContain("open_thread.id = $2");
   });
 
   it("does not query without an address", async () => {
@@ -446,7 +444,7 @@ describe("threads service - manual merge", () => {
   it("re-points anything already merged into a source, so no chain forms", async () => {
     await mergeThreads("acc-1", "t-target", ["t-a"]);
     const [sql] = mockDb.execute.mock.calls[1]!;
-    expect(sql).toContain("WHERE account_id = $1 AND merged_into IN ($4)");
+    expect(sql).toContain("WHERE account_id = $1 AND merged_into IN ($3)");
   });
 
   it("never merges a thread into itself", async () => {
@@ -457,23 +455,5 @@ describe("threads service - manual merge", () => {
   it("records which rule merged, so a wrong rule can be undone alone", async () => {
     await mergeThreads("acc-1", "t-target", ["t-a"], "subject");
     expect(mockDb.execute.mock.calls[0]![1]).toEqual(["acc-1", "t-target", "subject", "t-a"]);
-  });
-
-  it("separates one thread and leaves the others merged", async () => {
-    await unmergeThread("acc-1", "t-a");
-    expect(mockDb.execute).toHaveBeenCalledWith(
-      "UPDATE threads SET merged_into = NULL, merged_by = NULL WHERE account_id = $1 AND id = $2",
-      ["acc-1", "t-a"],
-    );
-  });
-
-  it("reads back what was folded into a thread", async () => {
-    mockDb.select.mockResolvedValue([{ id: "t-a" }, { id: "t-b" }]);
-    expect(await getMergedThreadIds("acc-1", "t-target")).toEqual(["t-a", "t-b"]);
-  });
-
-  it("keeps a merged-away thread out of the lists", async () => {
-    await getThreadsForAccounts(["a"], "INBOX", 50, 0, []);
-    expect(mockDb.select.mock.calls.at(-1)![0]).toContain("t.merged_into IS NULL");
   });
 });

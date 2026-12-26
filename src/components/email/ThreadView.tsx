@@ -8,7 +8,7 @@ import { useUIStore } from "@/stores/uiStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
 import { matchesKey } from "@/utils/shortcutKeys";
 import { useThreadStore, type Thread } from "@/stores/threadStore";
-import { getMergedThreadIds, unmergeThread } from "@/services/db/threads";
+import { getOtherParts, separateConversation } from "@/services/db/threads";
 import { useComposerStore } from "@/stores/composerStore";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { markThreadRead, spamThread } from "@/services/emailActions";
@@ -175,17 +175,19 @@ export function ThreadView({ thread }: ThreadViewProps) {
     getSetting("block_remote_images").then((val) => setBlockImages(val !== "false")).catch(() => setBlockImages(true));
   }, []);
 
-  // Threads the user folded into this one — shown here, not as rows of their own
+  // The other threads of this conversation — shown here, not as rows of their
+  // own. What lies in Trash or Spam shows only when this one does too.
+  const showsBin = inTrashView || isSpam;
   const [mergedIds, setMergedIds] = useState<string[]>([]);
 
   // Load messages, including any conversation merged into this one
   const reloadMessages = useCallback(async () => {
     if (!threadAccountId) return;
-    const merged = await getMergedThreadIds(threadAccountId, thread.id);
+    const merged = (await getOtherParts(threadAccountId, thread.id, { binned: showsBin })).map((part) => part.id);
     setMergedIds(merged);
     const all = await getMessagesForThreads(threadAccountId, [thread.id, ...merged], { trash: inTrashView });
     setMessages(all);
-  }, [threadAccountId, thread.id, inTrashView]);
+  }, [threadAccountId, thread.id, inTrashView, showsBin]);
 
   useEffect(() => {
     if (!threadAccountId) return;
@@ -198,7 +200,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
     }, 15000);
     (async () => {
       try {
-        const merged = await getMergedThreadIds(threadAccountId, thread.id);
+        const merged = (await getOtherParts(threadAccountId, thread.id, { binned: showsBin })).map((part) => part.id);
         const all = await getMessagesForThreads(threadAccountId, [thread.id, ...merged], { trash: inTrashView });
         if (!cancelled) { setMergedIds(merged); setMessages(all); }
       } catch (err) {
@@ -209,7 +211,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       }
     })();
     return () => { cancelled = true; clearTimeout(timeout); };
-  }, [threadAccountId, thread.id, loadAttempt, sentRefresh, inTrashView]);
+  }, [threadAccountId, thread.id, loadAttempt, sentRefresh, inTrashView, showsBin]);
 
   // A sent reply is stored locally before this event fires, so reload directly
   // from SQLite and show it without waiting for the next provider sync.
@@ -277,9 +279,14 @@ export function ThreadView({ thread }: ThreadViewProps) {
 
     const markRead = () => {
       markedReadRef.current = thread.id;
-      markThreadRead(threadAccountId, thread.id, [], true).catch((err) => {
+      const read = (id: string) => markThreadRead(threadAccountId, id, [], true).catch((err) => {
         console.error("Failed to mark thread as read:", err);
       });
+      void read(thread.id);
+      // The other parts are open in front of the user as well
+      getOtherParts(threadAccountId, thread.id)
+        .then((parts) => Promise.all(parts.filter((part) => !part.is_read).map((part) => read(part.id))))
+        .catch((err) => console.error("Failed to mark thread as read:", err));
     };
 
     if (markAsReadBehavior === "2s") {
@@ -661,9 +668,8 @@ export function ThreadView({ thread }: ThreadViewProps) {
             </span>
             <button
               onClick={async () => {
-                for (const id of mergedIds) {
-                  await unmergeThread(threadAccountId, id).catch(console.error);
-                }
+                await separateConversation(threadAccountId, thread.id)
+                  .catch((err) => reportError("Could not separate the conversation", err));
                 await reloadMessages().catch(console.error);
                 window.dispatchEvent(new CustomEvent("sndmail-threads-merged"));
               }}

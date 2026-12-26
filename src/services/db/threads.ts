@@ -114,6 +114,57 @@ function inClause(count: number, startIndex = 1): { placeholders: string; nextIn
   return { placeholders, nextIndex: startIndex + count };
 }
 
+/** Rows whose mail is all read receipts are machine chatter, never listed. */
+const hasRealMessageSql = (alias: string) => `EXISTS (
+       SELECT 1 FROM messages mr
+       WHERE mr.account_id = ${alias}.account_id AND mr.thread_id = ${alias}.id
+         AND mr.is_read_receipt = 0
+     )`;
+
+const hasLabelSql = (alias: string, labels: string) => `EXISTS (
+       SELECT 1 FROM thread_labels own_label
+       WHERE own_label.account_id = ${alias}.account_id AND own_label.thread_id = ${alias}.id
+         AND own_label.label_id IN (${labels})
+     )`;
+
+const BIN_LABELS = "'TRASH', 'SPAM'";
+
+/**
+ * `a` is a part of the merged conversation `b` belongs to (or `b` itself).
+ * Spelled as an id list because SQLite then looks the parts up by index; the
+ * same condition with OR read the whole mailbox for every row.
+ */
+const sameConversationSql = (a: string, b: string) => `(${a}.account_id = ${b}.account_id
+       AND ${a}.id IN (
+         SELECT follower.id FROM threads follower
+         WHERE follower.account_id = ${b}.account_id
+           AND follower.merged_into = COALESCE(${b}.merged_into, ${b}.id)
+         UNION ALL SELECT COALESCE(${b}.merged_into, ${b}.id)))`;
+
+/**
+ * A merged conversation is several threads but one row. The row is its newest
+ * part *among those the list would show anyway*, so merging can never take a
+ * conversation out of a folder or label one of its parts is in, and new mail
+ * is never hidden behind an archived or trashed older part.
+ *
+ * `listed` says whether a thread belongs in the list; it has to repeat the
+ * list's own conditions.
+ */
+function oneRowPerConversation(listed: (alias: string) => string): string {
+  const rank = (alias: string) =>
+    `(NOT ${hasLabelSql(alias, BIN_LABELS)}, COALESCE(${alias}.last_message_at, 0), ${alias}.id)`;
+  return `NOT EXISTS (
+       SELECT 1 FROM threads part
+       WHERE part.id <> t.id AND ${sameConversationSql("part", "t")}
+         AND ${hasRealMessageSql("part")} AND ${listed("part")}
+         AND ${rank("part")} > ${rank("t")}
+     )`;
+}
+
+/** An inbox row: in the inbox, and not a thread that spam has claimed. */
+const inInboxSql = (alias: string) =>
+  `${hasLabelSql(alias, "'INBOX'")} AND NOT ${hasLabelSql(alias, "'SPAM'")}`;
+
 /**
  * SQL that resolves the last message from someone other than the user, so the
  * list can name whoever replied instead of echoing the user's own address back
@@ -190,13 +241,11 @@ export async function getThreadsForAccounts(
     // describes them by that mail
     const trashView = labelIds.length === 1 && labelIds[0] === "TRASH";
     const shown = trashView ? inTrashSql : notBinnedSql;
-    const membership = trashView
-      ? `(EXISTS (SELECT 1 FROM thread_labels tl WHERE tl.account_id = t.account_id
-                    AND tl.thread_id = t.id AND tl.label_id IN (${labels.placeholders}))
-          OR (t.account_id, t.id) IN (
+    const inTrashList = (alias: string) => `(${hasLabelSql(alias, labels.placeholders)}
+          OR (${alias}.account_id, ${alias}.id) IN (
             SELECT bm.account_id, bm.thread_id FROM trashed_messages b
-            JOIN messages bm ON bm.account_id = b.account_id AND bm.id = b.message_id))`
-      : `tl.label_id IN (${labels.placeholders})`;
+            JOIN messages bm ON bm.account_id = b.account_id AND bm.id = b.message_id))`;
+    const membership = trashView ? inTrashList("t") : `tl.label_id IN (${labels.placeholders})`;
     const peer = peerJoin(ownAddresses, labels.nextIndex, shown);
     const inboxView = labelIds.includes("INBOX") && !labelIds.includes("SENT");
     const orderDate = inboxView
@@ -205,14 +254,11 @@ export async function getThreadsForAccounts(
     // A Gmail thread can contain messages with different system labels. Our
     // thread-level union may therefore contain both INBOX and SPAM; Spam wins
     // so a dangerous-looking red thread is never served in the Inbox.
-    const excludeSpam = labelIds.includes("INBOX")
-      ? `AND NOT EXISTS (
-           SELECT 1 FROM thread_labels spam
-           WHERE spam.account_id = t.account_id
-             AND spam.thread_id = t.id
-             AND spam.label_id = 'SPAM'
-         )`
-      : "";
+    const notSpam = (alias: string) =>
+      labelIds.includes("INBOX") ? `AND NOT ${hasLabelSql(alias, "'SPAM'")}` : "";
+    const listed = (alias: string) => trashView
+      ? inTrashList(alias)
+      : `${hasLabelSql(alias, labels.placeholders)} ${notSpam(alias)}`;
     return db.select<DbThread[]>(
       `SELECT t.*, m.from_name, m.from_address${peer.select}${inboxView ? `, ${inboxOrder(ownAddresses, labels.nextIndex)} AS inbox_message_at` : ""}${trashView ? ", m.snippet AS trashed_snippet, m.date AS trashed_at" : ""} FROM threads t
        ${trashView ? "" : "INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id"}
@@ -220,8 +266,8 @@ export async function getThreadsForAccounts(
          AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id AND ${shown("m2")})
        ${peer.join}
        WHERE t.account_id IN (${placeholders}) AND ${membership}
-         ${excludeSpam}
-         AND ${HAS_REAL_MESSAGE} AND ${NOT_MERGED_AWAY}
+         ${notSpam("t")}
+         AND ${HAS_REAL_MESSAGE} AND ${oneRowPerConversation(listed)}
        GROUP BY t.account_id, t.id
        ORDER BY t.is_pinned DESC, ${orderDate} DESC
        LIMIT $${peer.nextIndex} OFFSET $${peer.nextIndex + 1}`,
@@ -236,7 +282,7 @@ export async function getThreadsForAccounts(
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
        AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id AND ${notBinnedSql("m2")})
      ${peer.join}
-     WHERE t.account_id IN (${placeholders}) AND ${HAS_REAL_MESSAGE} AND ${NOT_MERGED_AWAY}
+     WHERE t.account_id IN (${placeholders}) AND ${HAS_REAL_MESSAGE} AND ${oneRowPerConversation(() => "1")}
      ORDER BY t.is_pinned DESC, t.last_message_at DESC
      LIMIT $${peer.nextIndex} OFFSET $${peer.nextIndex + 1}`,
     [...accountIds, ...peer.params, limit, offset],
@@ -302,7 +348,9 @@ export async function getThreadsForCategoryAcrossAccounts(
              AND spam.label_id = 'SPAM'
          )
          AND (tc.category IS NULL OR tc.category = 'Primary')
-         AND ${HAS_REAL_MESSAGE} AND ${NOT_MERGED_AWAY}
+         AND ${HAS_REAL_MESSAGE} AND ${oneRowPerConversation((alias) => `${inInboxSql(alias)}
+           AND NOT EXISTS (SELECT 1 FROM thread_categories pc
+             WHERE pc.account_id = ${alias}.account_id AND pc.thread_id = ${alias}.id AND pc.category <> 'Primary')`)}
        GROUP BY t.account_id, t.id
        ORDER BY t.is_pinned DESC, ${orderDate} DESC
        LIMIT $${peerPrimary.nextIndex} OFFSET $${peerPrimary.nextIndex + 1}`,
@@ -326,7 +374,9 @@ export async function getThreadsForCategoryAcrossAccounts(
            AND spam.thread_id = t.id
            AND spam.label_id = 'SPAM'
        )
-       AND ${HAS_REAL_MESSAGE} AND ${NOT_MERGED_AWAY}
+       AND ${HAS_REAL_MESSAGE} AND ${oneRowPerConversation((alias) => `${inInboxSql(alias)}
+         AND EXISTS (SELECT 1 FROM thread_categories pc
+           WHERE pc.account_id = ${alias}.account_id AND pc.thread_id = ${alias}.id AND pc.category = $${nextIndex})`)}
      GROUP BY t.account_id, t.id
      ORDER BY t.is_pinned DESC, ${orderDate} DESC
      LIMIT $${peer.nextIndex} OFFSET $${peer.nextIndex + 1}`,
@@ -535,27 +585,10 @@ export async function getMutedThreadIds(
   return new Set(rows.map((r) => r.id));
 }
 
-/**
- * Threads that still hold at least one message a person wrote.
- *
- * A thread whose every message is an MDN is machine chatter about mail the
- * user already has; it belongs in the "Opened" badge, not in a mailbox.
- */
-const HAS_REAL_MESSAGE = `EXISTS (
-       SELECT 1 FROM messages mr
-       WHERE mr.account_id = t.account_id AND mr.thread_id = t.id
-         AND mr.is_read_receipt = 0
-     )`;
+const HAS_REAL_MESSAGE = hasRealMessageSql("t");
 
 /** Threads the user never chose to keep in a list. */
-/** A thread the user folded into another is no longer a row of its own. */
-const NOT_MERGED_AWAY = "t.merged_into IS NULL";
-
-const NOT_DRAFT_OR_BIN = `NOT EXISTS (
-       SELECT 1 FROM thread_labels tlx
-       WHERE tlx.account_id = t.account_id AND tlx.thread_id = t.id
-         AND tlx.label_id IN ('DRAFT', 'TRASH', 'SPAM')
-     )`;
+const notDraftOrBinSql = (alias: string) => `NOT ${hasLabelSql(alias, `'DRAFT', ${BIN_LABELS}`)}`;
 
 /**
  * Every other conversation between the user and one person, newest first.
@@ -606,6 +639,14 @@ export async function getThreadsWithContact(
                )`;
   }
 
+  const listed = (alias: string) => `${notDraftOrBinSql(alias)} AND EXISTS (
+         SELECT 1 FROM messages mc
+         WHERE mc.account_id = ${alias}.account_id AND mc.thread_id = ${alias}.id
+           AND mc.is_read_receipt = 0
+           AND ${notBinnedSql("mc")}
+           AND ${pairing}
+       )`;
+
   params.push(limit, offset);
 
   return db.select<DbThread[]>(
@@ -615,17 +656,13 @@ export async function getThreadsWithContact(
                      WHERE m2.account_id = t.account_id AND m2.thread_id = t.id
                        AND m2.is_read_receipt = 0 AND ${notBinnedSql("m2")})
      WHERE t.account_id = $1
-       AND ($2 IS NULL OR t.id != $2)
-       AND ${NOT_DRAFT_OR_BIN}
-       AND ${HAS_REAL_MESSAGE}
-       AND ${NOT_MERGED_AWAY}
-       AND EXISTS (
-         SELECT 1 FROM messages mc
-         WHERE mc.account_id = t.account_id AND mc.thread_id = t.id
-           AND mc.is_read_receipt = 0
-           AND ${notBinnedSql("mc")}
-           AND ${pairing}
+       AND NOT EXISTS (
+         SELECT 1 FROM threads open_thread
+         WHERE open_thread.id = $2 AND ${sameConversationSql("open_thread", "t")}
        )
+       AND ${HAS_REAL_MESSAGE}
+       AND ${listed("t")}
+       AND ${oneRowPerConversation(listed)}
      ORDER BY t.last_message_at DESC
      LIMIT $${next} OFFSET $${next + 1}`,
     params,
@@ -654,9 +691,21 @@ export async function mergeThreads(
   sourceThreadIds: string[],
   mergedBy: MergeReason = "manual",
 ): Promise<void> {
-  const sources = sourceThreadIds.filter((id) => id !== targetThreadId);
-  if (sources.length === 0) return;
+  if (sourceThreadIds.every((id) => id === targetThreadId)) return;
   const db = await getDb();
+  // Any of these can already be part of a merged conversation, and then the
+  // thread it was merged into has to move; pointing at a part makes a chain
+  const named = inClause(sourceThreadIds.length + 1, 2);
+  const parts = await db.select<{ id: string; root: string }[]>(
+    `SELECT id, COALESCE(merged_into, id) AS root FROM threads
+     WHERE account_id = $1 AND id IN (${named.placeholders})`,
+    [accountId, targetThreadId, ...sourceThreadIds],
+  );
+  const rootOf = new Map(parts.map((part) => [part.id, part.root]));
+  const target = rootOf.get(targetThreadId) ?? targetThreadId;
+  const sources = [...new Set(sourceThreadIds.map((id) => rootOf.get(id) ?? id))]
+    .filter((id) => id !== target);
+  if (sources.length === 0) return;
   const ids = inClause(sources.length, 4);
 
   // The reason is recorded so a rule that turns out to be wrong can be
@@ -664,41 +713,52 @@ export async function mergeThreads(
   await db.execute(
     `UPDATE threads SET merged_into = $2, merged_by = $3
      WHERE account_id = $1 AND id IN (${ids.placeholders})`,
-    [accountId, targetThreadId, mergedBy, ...sources],
+    [accountId, target, mergedBy, ...sources],
   );
 
+  const followers = inClause(sources.length, 3);
   // A thread already carrying others comes with them: re-point its followers
   // at the new target so a chain can never form.
   await db.execute(
     `UPDATE threads SET merged_into = $2
-     WHERE account_id = $1 AND merged_into IN (${ids.placeholders})`,
-    [accountId, targetThreadId, ...sources],
+     WHERE account_id = $1 AND merged_into IN (${followers.placeholders})`,
+    [accountId, target, ...sources],
   );
 }
 
-/** Separate a thread again, leaving whatever else was merged alone. */
-export async function unmergeThread(
-  accountId: string,
-  threadId: string,
-): Promise<void> {
+/**
+ * Take a merged conversation apart again. The parts are marked, so that the
+ * linker does not put them back together at the next sync.
+ */
+export async function separateConversation(accountId: string, threadId: string): Promise<void> {
   const db = await getDb();
   await db.execute(
-    "UPDATE threads SET merged_into = NULL, merged_by = NULL WHERE account_id = $1 AND id = $2",
+    `UPDATE threads SET merged_into = NULL, merged_by = 'separated'
+     WHERE account_id = $1 AND merged_into = (
+       SELECT COALESCE(merged_into, id) FROM threads WHERE account_id = $1 AND id = $2)`,
     [accountId, threadId],
   );
 }
 
-/** Ids folded into a thread, for loading its messages. Empty when none are. */
-export async function getMergedThreadIds(
+/**
+ * The other threads of a merged conversation, whichever part of it `threadId`
+ * is. Parts in Trash or Spam are left out unless `binned` asks for them; with
+ * `label`, only parts carrying it are returned.
+ */
+export async function getOtherParts(
   accountId: string,
   threadId: string,
-): Promise<string[]> {
+  { binned = false, label }: { binned?: boolean; label?: string } = {},
+): Promise<{ id: string; is_read: number }[]> {
   const db = await getDb();
-  const rows = await db.select<{ id: string }[]>(
-    "SELECT id FROM threads WHERE account_id = $1 AND merged_into = $2",
-    [accountId, threadId],
+  return db.select<{ id: string; is_read: number }[]>(
+    `SELECT part.id, part.is_read FROM threads t
+     JOIN threads part ON part.id <> t.id AND ${sameConversationSql("part", "t")}
+     WHERE t.account_id = $1 AND t.id = $2
+       ${binned ? "" : `AND NOT ${hasLabelSql("part", BIN_LABELS)}`}
+       ${label ? `AND ${hasLabelSql("part", "$3")}` : ""}`,
+    label ? [accountId, threadId, label] : [accountId, threadId],
   );
-  return rows.map((r) => r.id);
 }
 
 /** Take one label off a thread, leaving the rest as they are. */

@@ -8,7 +8,7 @@ import { getSetting } from "@/services/db/settings";
 import { getBundleRule, holdThread, getNextDeliveryTime } from "@/services/db/bundleRules";
 import { archiveThread } from "@/services/emailActions";
 import { cachedOwnAddresses } from "@/services/gmail/sentPrune";
-import { linkSplitThreads, linkThreadsBySubject } from "@/services/threading/threadLinker";
+import { linkGroupMail, linkSplitThreads, linkThreadsBySubject } from "@/services/threading/threadLinker";
 import { backfillStoredReadReceipts } from "@/services/email/readReceipts";
 import { reportError } from "@/stores/toastStore";
 import type { ParsedMessage } from "@/services/gmail/messageParser";
@@ -207,7 +207,8 @@ export async function drainWorkerPostprocessQueue(): Promise<void> {
     for (const [accountId, provider] of accounts) {
       if (provider === "gmail_api") {
         try {
-          const linked = await linkSplitThreads(accountId) + await linkThreadsBySubject(accountId);
+          const linked = await linkSplitThreads(accountId)
+            + await linkThreadsBySubject(accountId) + await linkGroupMail(accountId);
           if (linked > 0) changed = true;
         } catch (error) {
           reportError("Could not link split conversations", error);

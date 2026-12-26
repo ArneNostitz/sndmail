@@ -1,4 +1,6 @@
+import { useUndoStore } from "@/stores/undoStore";
 import { getDb } from "./connection";
+import { inTrashSql, notBinnedSql } from "./trashedMessages";
 
 export interface DbMessage {
   id: string;
@@ -47,13 +49,7 @@ export async function getMessagesForThread(
   accountId: string,
   threadId: string,
 ): Promise<DbMessage[]> {
-  const db = await getDb();
-  return db.select<DbMessage[]>(
-    `SELECT * FROM messages WHERE account_id = $1 AND thread_id = $2
-       AND is_read_receipt = 0
-     ORDER BY date ASC`,
-    [accountId, threadId],
-  );
+  return getMessagesForThreads(accountId, [threadId]);
 }
 
 /**
@@ -61,20 +57,28 @@ export async function getMessagesForThread(
  *
  * One query rather than one per thread — the past-conversations list below a
  * thread can span dozens of them.
+ *
+ * Mail deleted out of a conversation is left out. With `trash` it is the other
+ * way round and only what is in Trash comes back, unless nothing is.
  */
 export async function getMessagesForThreads(
   accountId: string,
   threadIds: string[],
+  { trash = false } = {},
 ): Promise<DbMessage[]> {
   if (threadIds.length === 0) return [];
   const db = await getDb();
   const placeholders = threadIds.map((_, i) => `$${i + 2}`).join(", ");
-  return db.select<DbMessage[]>(
+  const rows = await db.select<DbMessage[]>(
     `SELECT * FROM messages WHERE account_id = $1 AND thread_id IN (${placeholders})
        AND is_read_receipt = 0
+       AND ${trash ? inTrashSql("messages") : notBinnedSql("messages")}
      ORDER BY date ASC`,
     [accountId, ...threadIds],
   );
+  if (trash && rows.length === 0) return getMessagesForThreads(accountId, threadIds);
+  const { hiddenMessageIds } = useUndoStore.getState();
+  return hiddenMessageIds.size === 0 ? rows : rows.filter((m) => !hiddenMessageIds.has(m.id));
 }
 
 export async function upsertMessage(msg: {

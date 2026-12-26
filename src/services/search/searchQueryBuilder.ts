@@ -1,4 +1,5 @@
 import type { ParsedSearchQuery } from "./searchParser";
+import { inTrashSql, notBinnedSql, senderMatchSql } from "@/services/db/trashedMessages";
 
 interface BuiltQuery {
   sql: string;
@@ -72,7 +73,9 @@ export function buildSearchQuery(
       })`,
     );
   }
-  if (scope.labelIds?.length) {
+  if (scope.labelIds?.length === 1 && scope.labelIds[0] === "TRASH") {
+    whereClauses.push(inTrashSql("m"));
+  } else if (scope.labelIds?.length) {
     const placeholders = scope.labelIds.map((id) => {
       params.push(id);
       return `$${paramIdx++}`;
@@ -84,6 +87,7 @@ export function buildSearchQuery(
   if (scope.excludeSpamTrash) {
     whereClauses.push(
       "NOT EXISTS (SELECT 1 FROM thread_labels excluded WHERE excluded.account_id=m.account_id AND excluded.thread_id=m.thread_id AND excluded.label_id IN ('SPAM','TRASH'))",
+      notBinnedSql("m"),
     );
   }
   if (scope.savedQuery) {
@@ -109,7 +113,7 @@ export function buildSearchQuery(
   // from: operator
   if (parsed.from) {
     whereClauses.push(
-      `(m.from_address LIKE '%' || $${paramIdx} || '%' OR m.from_name LIKE '%' || $${paramIdx} || '%')`,
+      senderMatchSql("m", parsed.from, `$${paramIdx}`),
     );
     params.push(parsed.from);
     paramIdx++;

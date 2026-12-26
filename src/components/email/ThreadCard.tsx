@@ -6,7 +6,7 @@ import { useUIStore } from "@/stores/uiStore";
 import { useActiveLabel } from "@/hooks/useRouteNavigation";
 import { formatThreadListDate } from "@/utils/date";
 import { useTimeFormat } from "@/hooks/useTimeFormat";
-import { Paperclip, Star, Check, Pin, BellRing, VolumeX, CheckSquare, Reply } from "lucide-react";
+import { Archive, Ban, Clock, FolderInput, Trash2, Paperclip, Star, Check, Pin, BellRing, VolumeX, CheckSquare, Reply } from "lucide-react";
 import { SenderAvatar } from "./SenderAvatar";
 import type { DragData } from "@/components/dnd/DndProvider";
 import { useLabelStore } from "@/stores/labelStore";
@@ -15,6 +15,7 @@ import { accountColor } from "@/constants/accountColors";
 import { threadFolder, type ThreadFolderId } from "@/utils/threadFolder";
 import { HighlightedText } from "@/components/search/HighlightedText";
 import { Tooltip } from "@/components/ui/Tooltip";
+import type { RowNote, RowNoteKind } from "@/utils/rowNote";
 
 // A search result names where it lives. Trash and Spam shout: acting on a
 // hit there is not the same as acting on one in the inbox.
@@ -30,6 +31,33 @@ const CATEGORY_COLORS: Record<string, string> = {
   Social: "bg-bg-tertiary text-text-secondary",
   Newsletters: "bg-bg-tertiary text-text-secondary",
 };
+
+const NOTE_ICONS: Record<RowNoteKind, typeof Archive> = {
+  archive: Archive,
+  trash: Trash2,
+  delete: Trash2,
+  spam: Ban,
+  move: FolderInput,
+  snooze: Clock,
+};
+
+/** Covers the row with what is happening to the mail; the row shows through. */
+function RowNoteBadge({ note }: { note: RowNote }) {
+  const Icon = NOTE_ICONS[note.kind];
+  const harsh = note.kind === "trash" || note.kind === "delete" || note.kind === "spam";
+  return (
+    <span data-testid="row-note" className="row-note absolute inset-0 flex items-center justify-center rounded-lg">
+      <span
+        className={`flex max-w-[90%] items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium text-white shadow-sm ${
+          harsh ? "bg-red-600" : "bg-accent"
+        }`}
+      >
+        <Icon size={13} className="shrink-0" />
+        <span className="truncate">{note.text}</span>
+      </span>
+    </span>
+  );
+}
 
 interface ThreadCardProps {
   thread: Thread;
@@ -50,6 +78,7 @@ interface ThreadCardProps {
 export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick, onContextMenu, category, showCategoryBadge, hasFollowUp, hasTask, showFolder, searchExcerpt, highlightTerms }: ThreadCardProps) {
   const isMultiSelected = useThreadStore((s) => s.selectedThreadIds.has(thread.id));
   const isRemoving = useThreadStore((s) => s.removingThreadIds.has(thread.id));
+  const note = useThreadStore((s) => s.rowNotes.get(thread.id));
   const hasMultiSelect = useThreadStore((s) => s.selectedThreadIds.size > 0);
   const toggleThreadSelection = useThreadStore((s) => s.toggleThreadSelection);
   const selectThreadRange = useThreadStore((s) => s.selectThreadRange);
@@ -116,7 +145,7 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
       aria-label={`${thread.isRead ? "" : "Unread "}email from ${thread.fromName ?? thread.fromAddress ?? "Unknown"}: ${thread.subject ?? "(No subject)"}`}
       aria-selected={isSelected}
       className={`relative mx-1.5 my-0.5 w-[calc(100%-0.75rem)] rounded-lg px-2.5 text-left transition-colors duration-150 ${
-        isRemoving ? "thread-exit " : ""
+        isRemoving ? (note ? "thread-exit-noted " : "thread-exit ") : ""
       }${
         emailDensity === "compact" ? "py-1.5" : emailDensity === "spacious" ? "py-2.5" : "py-2"
       } ${
@@ -262,6 +291,7 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
         )}
       </div>
 
+      {note && <RowNoteBadge note={note} />}
     </button>
   );
 });

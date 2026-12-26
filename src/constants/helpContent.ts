@@ -547,7 +547,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         description:
           "Search uses Gmail-style operators for precise filtering. Combine multiple operators to find exactly what you need. All searches run against your local database using FTS5 full-text indexing, so results are instant. Operators can be combined freely — they use AND logic, so each additional operator narrows the results further.",
         tips: [
-          { text: "from:jane — emails from a specific sender" },
+          { text: "from:jane — sender name or address contains “jane”; from:jane@example.com — exactly that address" },
           { text: "to:team@ — emails sent to a specific address" },
           { text: "subject:quarterly report — match subject line" },
           { text: "has:attachment — only emails with attachments" },
@@ -662,7 +662,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         tips: [
           { text: "Create filters in Settings > Mail Rules." },
           { text: "Criteria: match by From, Subject, or Content (AND logic)." },
-          { text: "Actions: apply label, archive, trash, star, mark as read." },
+          { text: "Actions: apply label, archive, trash, star, mark as read. Trash takes only the matching email, not its conversation." },
           { text: "Multiple matching filters merge their actions." },
           { text: "Messages synced while sndmail is closed are filtered when you open the app." },
         ],
@@ -722,12 +722,17 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Archive & Trash",
         summary: "Remove from inbox or delete permanently.",
         description:
-          "Archive removes a thread from your inbox but keeps it in All Mail — it's still searchable and accessible. Trash moves a thread to the Trash folder. Deleting a thread that's already in Trash permanently removes it from the database. This two-stage delete prevents accidental permanent deletions. Archived threads come back to your inbox if someone replies to them.",
+          "Archive removes a thread from your inbox but keeps it in All Mail — it's still searchable and accessible. Deleting moves mail to Trash, and deleting inside Trash removes it for good. How much a delete takes depends on what you picked: one email inside a conversation takes only that email, a row in a list filtered by sender takes only that sender's emails, and a row in an ordinary list takes the newest email, the one the row shows. Archived threads come back to your inbox if someone replies to them.",
         tips: [
           { text: "Archive", shortcutId: "action.archive" },
           { text: "Trash", shortcutId: "action.delete" },
           { text: "Also works with Delete or Backspace keys." },
-          { text: "Deleting from Trash permanently removes the thread." },
+          { text: "Undo: for 8 seconds after an archive, move, delete or spam report, click Undo at the bottom of the window or press the shortcut. It brings back a whole selection at once, and also works for deletes inside Trash.", shortcutId: "action.undo" },
+          { text: "Whole conversation: hold ⌥ while you press Delete or click the bin, or right-click and choose Delete Whole Conversation." },
+          { text: "The first delete asks what Delete should take. Tick Remember my selection to keep the answer, and change it later in Settings > Composing > Behavior." },
+          { text: "One email only: hover it in the conversation and click the bin, right-click it and choose Delete This Email, or select it and press Delete." },
+          { text: "Everything from one sender in the folder you are in: select one of their emails and ⌥-click the person icon next to the search box. It asks first and shows the count. Other folders, emails sent to them and replies from others stay." },
+          { text: "Deleting in Trash is permanent and always asks. It takes only what is in Trash, even if the rest of the conversation is elsewhere." },
           { text: "Archived threads return to inbox when new replies arrive." },
         ],
       },

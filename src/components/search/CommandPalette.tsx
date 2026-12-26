@@ -9,6 +9,7 @@ import { getTemplatesForAccount, type DbTemplate } from "@/services/db/templates
 import { useActiveLabel } from "@/hooks/useRouteNavigation";
 import { navigateToLabel, navigateToSettings, navigateBack, getSelectedThreadId } from "@/router/navigate";
 import { useShortcutStore } from "@/stores/shortcutStore";
+import { SPAM_NOTE, moveNote } from "@/utils/rowNote";
 
 interface Command {
   id: string;
@@ -66,7 +67,10 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
         } else {
           await client.modifyThread(selectedId, ["SPAM"], ["INBOX"]);
         }
-        useThreadStore.getState().removeThread(selectedId);
+        useThreadStore.getState().beginThreadRemoval(
+          selectedId,
+          activeLabel === "spam" ? moveNote("INBOX") : SPAM_NOTE,
+        );
       } catch (err) {
         console.error("Spam action failed:", err);
       }

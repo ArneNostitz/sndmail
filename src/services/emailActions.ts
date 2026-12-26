@@ -1,11 +1,32 @@
 import { useUIStore } from "@/stores/uiStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { getEmailProvider } from "@/services/email/providerFactory";
-import { enqueuePendingOperation } from "@/services/db/pendingOperations";
+import { enqueuePendingOperation, takeOperation } from "@/services/db/pendingOperations";
+import {
+  binMessages,
+  clearBinnedMessages,
+  deleteMessagesFromDb,
+  getMessageIdsByTrash,
+} from "@/services/db/trashedMessages";
+import { rememberPlace } from "@/services/db/threadPlace";
+import { UNDO_MS, commitWaiting, type UndoGroup } from "@/services/undo";
+import { useUndoStore } from "@/stores/undoStore";
+import { reportError } from "@/stores/toastStore";
+import { inPool } from "@/utils/pool";
 import { classifyError } from "@/utils/networkErrors";
 import { getDb } from "@/services/db/connection";
 import { upsertMessage } from "@/services/db/messages";
 import { upsertThread, setThreadLabels, getThreadLabelIds } from "@/services/db/threads";
+import {
+  ARCHIVE_NOTE,
+  DELETE_NOTE,
+  SPAM_NOTE,
+  TRASH_NOTE,
+  moveNote,
+  trashSomeNote,
+  type RowNote,
+} from "@/utils/rowNote";
+import { useLabelStore } from "@/stores/labelStore";
 import { navigateToThread, getActiveLabel, getSelectedThreadId } from "@/router/navigate";
 
 // ---------------------------------------------------------------------------
@@ -79,15 +100,37 @@ function getNextThreadId(currentId: string): string | null {
   // Only auto-advance if the removed thread is the one being viewed
   const selectedId = getSelectedThreadId();
   if (selectedId !== currentId) return null;
-  const { threads } = useThreadStore.getState();
+  const { threads, removingThreadIds } = useThreadStore.getState();
   const idx = threads.findIndex((t) => t.id === currentId);
   if (idx === -1) return null;
-  // Prefer next thread, fall back to previous
-  const next = threads[idx + 1];
-  if (next) return next.id;
-  const prev = threads[idx - 1];
-  if (prev) return prev.id;
-  return null;
+  // Prefer next thread, fall back to previous; a row on its way out is neither
+  const stays = (t: { id: string }) => !removingThreadIds?.has(t.id);
+  return (threads.slice(idx + 1).find(stays) ?? threads.slice(0, idx).reverse().find(stays))?.id ?? null;
+}
+
+/** What the row says while the action takes it out of the list. */
+function noteFor(action: EmailAction): RowNote | undefined {
+  switch (action.type) {
+    case "archive":
+      return ARCHIVE_NOTE;
+    case "trash":
+      return TRASH_NOTE;
+    case "permanentDelete":
+      return DELETE_NOTE;
+    case "spam":
+      return action.isSpam ? SPAM_NOTE : moveNote("INBOX");
+    case "moveToFolder":
+      return moveNote(action.folderPath, useLabelStore.getState().labels);
+    default:
+      return undefined;
+  }
+}
+
+/** Fade a row out of the list and open its neighbour if it was the open one. */
+export function leaveList(threadId: string, note?: RowNote): void {
+  const nextId = getNextThreadId(threadId);
+  useThreadStore.getState().beginThreadRemoval(threadId, note);
+  if (nextId) navigateToThread(nextId);
 }
 
 function applyOptimisticUpdate(action: EmailAction): void {
@@ -96,23 +139,15 @@ function applyOptimisticUpdate(action: EmailAction): void {
     case "archive":
     case "trash":
     case "permanentDelete":
-    case "moveToFolder": {
-      const nextId = getNextThreadId(action.threadId);
-      // Fades the row out, then drops it — the list still updates immediately
-      store.beginThreadRemoval(action.threadId);
-      if (nextId) {
-        navigateToThread(nextId);
-      }
+    case "moveToFolder":
+      leaveList(action.threadId, noteFor(action));
       break;
-    }
     case "spam": {
       // Reporting spam always leaves the current list. Restoring it only
       // leaves the Spam folder; from search or an already-stale Inbox view it
       // should remain visible and simply lose its spam state.
       if (action.isSpam || getActiveLabel() === "spam") {
-        const nextId = getNextThreadId(action.threadId);
-        store.beginThreadRemoval(action.threadId);
-        if (nextId) navigateToThread(nextId);
+        leaveList(action.threadId, noteFor(action));
       } else {
         const current = store.threadMap.get(action.threadId);
         if (current) {
@@ -168,6 +203,7 @@ function revertOptimisticUpdate(action: EmailAction): void {
 async function applyLocalDbUpdate(
   accountId: string,
   action: EmailAction,
+  partial = false,
 ): Promise<void> {
   const db = await getDb();
   switch (action.type) {
@@ -201,6 +237,11 @@ async function applyLocalDbUpdate(
       );
       break;
     case "trash":
+      if (partial) {
+        await binMessages(accountId, action.threadId, action.messageIds);
+        break;
+      }
+      await clearBinnedMessages(accountId, action.threadId);
       await db.execute(
         "DELETE FROM thread_labels WHERE account_id = $1 AND thread_id = $2 AND label_id = 'INBOX'",
         [accountId, action.threadId],
@@ -211,10 +252,7 @@ async function applyLocalDbUpdate(
       );
       break;
     case "permanentDelete":
-      await db.execute(
-        "DELETE FROM threads WHERE account_id = $1 AND id = $2",
-        [accountId, action.threadId],
-      );
+      await deleteMessagesFromDb(accountId, action.threadId, action.messageIds);
       break;
     case "spam":
       if (action.isSpam) {
@@ -335,6 +373,9 @@ async function executeViaProvider(
  * local DB agreed, and the mail sat untouched on the server. Resolved here,
  * before the queue sees the action, so an operation replayed later carries the
  * ids even after the thread's rows are gone.
+ *
+ * A permanent delete only ever names mail that is in Trash, so one binned
+ * message cannot take the rest of its conversation with it.
  */
 async function withMessageIds(
   accountId: string,
@@ -342,6 +383,10 @@ async function withMessageIds(
 ): Promise<EmailAction> {
   if (!("messageIds" in action) || action.messageIds.length > 0) return action;
   try {
+    if (action.type === "permanentDelete" || action.type === "trash") {
+      const { trashed, kept } = await getMessageIdsByTrash(accountId, action.threadId);
+      return { ...action, messageIds: action.type === "trash" ? kept : trashed };
+    }
     const db = await getDb();
     const rows = await db.select<{ id: string }[]>(
       "SELECT id FROM messages WHERE account_id = $1 AND thread_id = $2",
@@ -354,11 +399,26 @@ async function withMessageIds(
   }
 }
 
+/** Whether trashing these messages leaves something of the conversation. */
+async function leavesMessages(accountId: string, action: EmailAction): Promise<boolean> {
+  if (action.type !== "trash" || action.messageIds.length === 0) return false;
+  const ids = new Set(action.messageIds);
+  const { kept } = await getMessageIdsByTrash(accountId, action.threadId);
+  return kept.some((id) => !ids.has(id));
+}
+
 export async function executeEmailAction(
   accountId: string,
   rawAction: EmailAction,
+  /** Set when the user can take this back: the server is told a little later */
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
+  if (!undo && changesPlace(rawAction)) await commitWaiting(accountId, rawAction.threadId);
   const action = await withMessageIds(accountId, rawAction);
+  // Asked for whole, a conversation goes whole; only named messages can leave
+  // something behind
+  const partial = "messageIds" in rawAction && rawAction.messageIds.length > 0
+    && await leavesMessages(accountId, action);
 
   // 1. Optimistic UI update (skip when the row is already leaving from a
   //    bulk action, so a large selection doesn't schedule redundant updates)
@@ -370,17 +430,96 @@ export async function executeEmailAction(
   const alreadyRemoving =
     isRemoveAction &&
     useThreadStore.getState().removingThreadIds?.has(action.threadId);
-  if (!alreadyRemoving) {
+  if (!alreadyRemoving && !partial) {
     applyOptimisticUpdate(action);
+  } else if (partial && !alreadyRemoving && action.type === "trash") {
+    useThreadStore.getState().showRowNote(action.threadId, trashSomeNote(action.messageIds.length));
   }
+
+  if (undo && changesPlace(action)) return holdForUndo(accountId, action, partial, undo);
 
   // 2. Local DB update
   try {
-    await applyLocalDbUpdate(accountId, action);
+    await applyLocalDbUpdate(accountId, action, partial);
   } catch (err) {
     console.warn("Local DB update failed:", err);
   }
 
+  return sendToServer(accountId, action);
+}
+
+type PlaceAction = Extract<EmailAction, {
+  type: "archive" | "trash" | "permanentDelete" | "spam" | "moveToFolder" | "addLabel" | "removeLabel";
+}>;
+
+function changesPlace(action: EmailAction): action is PlaceAction {
+  switch (action.type) {
+    case "archive":
+    case "trash":
+    case "permanentDelete":
+    case "spam":
+    case "moveToFolder":
+    case "addLabel":
+    case "removeLabel":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** Change it here, and tell the server only once undo is no longer possible. */
+async function holdForUndo(
+  accountId: string,
+  action: PlaceAction,
+  partial: boolean,
+  undo: UndoGroup,
+): Promise<ActionResult> {
+  const { threadId } = action;
+  const forGood = action.type === "permanentDelete";
+  let restore: () => Promise<void>;
+  if (forGood) {
+    // The rows stay, or there would be nothing to bring back
+    const { trashed } = await getMessageIdsByTrash(accountId, threadId);
+    const hidden = {
+      messageIds: action.messageIds,
+      threadId: trashed.every((id) => action.messageIds.includes(id)) ? threadId : undefined,
+    };
+    useUndoStore.getState().hide(hidden);
+    restore = async () => useUndoStore.getState().unhide(hidden);
+  } else {
+    restore = await rememberPlace(accountId, threadId);
+    await applyLocalDbUpdate(accountId, action, partial);
+  }
+
+  // Well past the undo time, so the queue only steps in when sndMail was quit
+  const queueAfter = Math.ceil((Date.now() + UNDO_MS) / 1000) + 60;
+  const operationId = await enqueuePendingOperation(
+    accountId, action.type, threadId, actionToParams(action), queueAfter,
+  );
+
+  await undo.add({
+    accountId,
+    threadId,
+    restore: async () => {
+      if (await takeOperation(operationId)) await restore();
+    },
+    commit: async () => {
+      if (!(await takeOperation(operationId))) return;
+      const result = await sendToServer(accountId, action);
+      if (!result.success) {
+        await restore();
+        reportError(`${noteFor(action)?.text ?? "Changing a label"} failed`, result.error);
+        window.dispatchEvent(new Event("sndmail-sync-done"));
+      } else if (forGood) {
+        await applyLocalDbUpdate(accountId, action);
+        await restore();
+      }
+    },
+  });
+  return { success: true, queued: true };
+}
+
+async function sendToServer(accountId: string, action: EmailAction): Promise<ActionResult> {
   // 3. If offline, queue
   if (!useUIStore.getState().isOnline) {
     await enqueuePendingOperation(
@@ -441,35 +580,24 @@ export interface BulkTarget {
  * came back"). Failures are collected, never thrown: one bad thread must not
  * stop the rest of the sweep.
  *
- * @param removes whether the action takes the thread out of the list, so the
- *   rows can fade together up front
+ * @param removes set when the action takes the thread out of the list: what the
+ *   rows say while they fade together up front
  */
-export async function runBulkAction(
-  targets: BulkTarget[],
-  run: (target: BulkTarget) => Promise<unknown>,
-  { removes = false, concurrency = BULK_CONCURRENCY } = {},
+export async function runBulkAction<T extends BulkTarget>(
+  targets: T[],
+  run: (target: T) => Promise<unknown>,
+  { removes, concurrency = BULK_CONCURRENCY }: { removes?: RowNote; concurrency?: number } = {},
 ): Promise<{ failed: number }> {
   if (targets.length === 0) return { failed: 0 };
   if (removes) {
-    useThreadStore.getState().beginThreadRemoval(targets.map((t) => t.threadId));
+    useThreadStore.getState().beginThreadRemoval(targets.map((t) => t.threadId), removes);
   }
 
   let failed = 0;
-  let next = 0;
-  const worker = async () => {
-    while (next < targets.length) {
-      const target = targets[next++]!;
-      try {
-        await run(target);
-      } catch (err) {
-        failed++;
-        console.error("Bulk action failed for thread", target.threadId, err);
-      }
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, targets.length) }, worker),
-  );
+  await inPool(targets, concurrency, run, (target, err) => {
+    failed++;
+    console.error("Bulk action failed for thread", target.threadId, err);
+  });
   return { failed };
 }
 
@@ -495,36 +623,39 @@ export function archiveThread(
   accountId: string,
   threadId: string,
   messageIds: string[],
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "archive",
     threadId,
     messageIds,
-  });
+  }, undo);
 }
 
 export function trashThread(
   accountId: string,
   threadId: string,
   messageIds: string[],
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "trash",
     threadId,
     messageIds,
-  });
+  }, undo);
 }
 
 export function permanentDeleteThread(
   accountId: string,
   threadId: string,
   messageIds: string[],
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "permanentDelete",
     threadId,
     messageIds,
-  });
+  }, undo);
 }
 
 export function markThreadRead(
@@ -560,13 +691,14 @@ export function spamThread(
   threadId: string,
   messageIds: string[],
   isSpam: boolean,
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "spam",
     threadId,
     messageIds,
     isSpam,
-  });
+  }, undo);
 }
 
 export function moveThread(
@@ -574,37 +706,40 @@ export function moveThread(
   threadId: string,
   messageIds: string[],
   folderPath: string,
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "moveToFolder",
     threadId,
     messageIds,
     folderPath,
-  });
+  }, undo);
 }
 
 export function addThreadLabel(
   accountId: string,
   threadId: string,
   labelId: string,
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "addLabel",
     threadId,
     labelId,
-  });
+  }, undo);
 }
 
 export function removeThreadLabel(
   accountId: string,
   threadId: string,
   labelId: string,
+  undo?: UndoGroup,
 ): Promise<ActionResult> {
   return executeEmailAction(accountId, {
     type: "removeLabel",
     threadId,
     labelId,
-  });
+  }, undo);
 }
 
 export async function sendEmail(

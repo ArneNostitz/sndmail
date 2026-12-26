@@ -109,6 +109,28 @@ export function PastConversations({
     return () => { cancelled = true; };
   }, [accountId, email, currentThreadId, loadPage, mergeMessages]);
 
+  // Mail deleted here or from the list leaves this one too, without a flicker
+  useEffect(() => {
+    if (!email || !accountId) return;
+    let cancelled = false;
+    const refresh = () => {
+      loadPage(0)
+        .then(({ rows, msgs }) => {
+          if (cancelled) return;
+          setThreads(rows);
+          setHasMore(rows.length === PAGE_SIZE);
+          setMessagesByThread(new Map());
+          mergeMessages(msgs);
+        })
+        .catch((err) => console.error("Failed to refresh past conversations:", err));
+    };
+    window.addEventListener("sndmail-messages-deleted", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("sndmail-messages-deleted", refresh);
+    };
+  }, [accountId, email, loadPage, mergeMessages]);
+
   const handleLoadMore = async () => {
     if (loadingMore) return;
     setLoadingMore(true);

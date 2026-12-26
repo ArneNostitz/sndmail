@@ -1,4 +1,5 @@
 import { getDb } from "./connection";
+import { inTrashSql, notBinnedSql } from "./trashedMessages";
 
 export interface DbThread {
   id: string;
@@ -27,6 +28,9 @@ export interface DbThread {
   peer_message_at?: number | null;
   /** Inbox display/order date: latest outside message, falling back to thread date. */
   inbox_message_at?: number | null;
+  /** Trash only: preview and date of the binned mail, not of what was kept. */
+  trashed_snippet?: string | null;
+  trashed_at?: number | null;
 }
 
 export async function getThreadsForAccount(
@@ -41,7 +45,7 @@ export async function getThreadsForAccount(
       `SELECT t.*, m.from_name, m.from_address FROM threads t
        INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
        LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
-         AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+         AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id AND ${notBinnedSql("m2")})
        WHERE t.account_id = $1 AND tl.label_id = $2
        GROUP BY t.account_id, t.id
        ORDER BY t.is_pinned DESC, t.last_message_at DESC
@@ -52,7 +56,7 @@ export async function getThreadsForAccount(
   return db.select<DbThread[]>(
     `SELECT t.*, m.from_name, m.from_address FROM threads t
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
-       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id AND ${notBinnedSql("m2")})
      WHERE t.account_id = $1
      ORDER BY t.is_pinned DESC, t.last_message_at DESC LIMIT $2 OFFSET $3`,
     [accountId, limit, offset],
@@ -73,7 +77,7 @@ export async function getThreadsForCategory(
        INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
        LEFT JOIN thread_categories tc ON tc.account_id = t.account_id AND tc.thread_id = t.id
        LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
-         AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+         AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id AND ${notBinnedSql("m2")})
        WHERE t.account_id = $1 AND tl.label_id = 'INBOX' AND (tc.category IS NULL OR tc.category = 'Primary')
        GROUP BY t.account_id, t.id
        ORDER BY t.is_pinned DESC, t.last_message_at DESC
@@ -86,7 +90,7 @@ export async function getThreadsForCategory(
      INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
      INNER JOIN thread_categories tc ON tc.account_id = t.account_id AND tc.thread_id = t.id
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
-       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id AND ${notBinnedSql("m2")})
      WHERE t.account_id = $1 AND tl.label_id = 'INBOX' AND tc.category = $2
      GROUP BY t.account_id, t.id
      ORDER BY t.is_pinned DESC, t.last_message_at DESC
@@ -115,6 +119,7 @@ function inClause(count: number, startIndex = 1): { placeholders: string; nextIn
 function peerJoin(
   ownAddresses: string[],
   startIndex: number,
+  shown: (alias: string) => string = notBinnedSql,
 ): { select: string; join: string; params: string[]; nextIndex: number } {
   if (ownAddresses.length === 0) {
     return { select: "", join: "", params: [], nextIndex: startIndex };
@@ -129,6 +134,7 @@ function peerJoin(
        WHERE candidate.account_id = t.account_id AND candidate.thread_id = t.id
          AND LOWER(TRIM(COALESCE(candidate.from_address, ''))) NOT IN (${placeholders})
          AND candidate.is_read_receipt = 0
+         AND ${shown("candidate")}
        ORDER BY candidate.date DESC, candidate.id DESC
        LIMIT 1
      ) AND pm.account_id = t.account_id AND pm.thread_id = t.id`,
@@ -145,7 +151,8 @@ function inboxOrder(ownAddresses: string[], startIndex: number): string {
     (SELECT MAX(received.date) FROM messages received
      WHERE received.account_id = t.account_id AND received.thread_id = t.id
      AND LOWER(TRIM(COALESCE(received.from_address, ''))) NOT IN (${placeholders})
-     AND received.is_read_receipt = 0),
+     AND received.is_read_receipt = 0
+     AND ${notBinnedSql("received")}),
     t.last_message_at
   )`;
 }
@@ -173,7 +180,18 @@ export async function getThreadsForAccounts(
 
   if (labelIds.length > 0) {
     const labels = inClause(labelIds.length, nextIndex);
-    const peer = peerJoin(ownAddresses, labels.nextIndex);
+    // Trash also lists conversations with only some of their mail in it, and
+    // describes them by that mail
+    const trashView = labelIds.length === 1 && labelIds[0] === "TRASH";
+    const shown = trashView ? inTrashSql : notBinnedSql;
+    const membership = trashView
+      ? `(EXISTS (SELECT 1 FROM thread_labels tl WHERE tl.account_id = t.account_id
+                    AND tl.thread_id = t.id AND tl.label_id IN (${labels.placeholders}))
+          OR (t.account_id, t.id) IN (
+            SELECT bm.account_id, bm.thread_id FROM trashed_messages b
+            JOIN messages bm ON bm.account_id = b.account_id AND bm.id = b.message_id))`
+      : `tl.label_id IN (${labels.placeholders})`;
+    const peer = peerJoin(ownAddresses, labels.nextIndex, shown);
     const inboxView = labelIds.includes("INBOX") && !labelIds.includes("SENT");
     const orderDate = inboxView
       ? inboxOrder(ownAddresses, labels.nextIndex)
@@ -190,12 +208,12 @@ export async function getThreadsForAccounts(
          )`
       : "";
     return db.select<DbThread[]>(
-      `SELECT t.*, m.from_name, m.from_address${peer.select}${inboxView ? `, ${inboxOrder(ownAddresses, labels.nextIndex)} AS inbox_message_at` : ""} FROM threads t
-       INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
+      `SELECT t.*, m.from_name, m.from_address${peer.select}${inboxView ? `, ${inboxOrder(ownAddresses, labels.nextIndex)} AS inbox_message_at` : ""}${trashView ? ", m.snippet AS trashed_snippet, m.date AS trashed_at" : ""} FROM threads t
+       ${trashView ? "" : "INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id"}
        LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
-         AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+         AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id AND ${shown("m2")})
        ${peer.join}
-       WHERE t.account_id IN (${placeholders}) AND tl.label_id IN (${labels.placeholders})
+       WHERE t.account_id IN (${placeholders}) AND ${membership}
          ${excludeSpam}
          AND ${HAS_REAL_MESSAGE} AND ${NOT_MERGED_AWAY}
        GROUP BY t.account_id, t.id
@@ -210,7 +228,7 @@ export async function getThreadsForAccounts(
   return db.select<DbThread[]>(
     `SELECT t.*, m.from_name, m.from_address${peer.select}${inboxView ? `, ${inboxOrder(ownAddresses, nextIndex)} AS inbox_message_at` : ""} FROM threads t
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
-       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id AND ${notBinnedSql("m2")})
      ${peer.join}
      WHERE t.account_id IN (${placeholders}) AND ${HAS_REAL_MESSAGE} AND ${NOT_MERGED_AWAY}
      ORDER BY t.is_pinned DESC, t.last_message_at DESC
@@ -237,7 +255,7 @@ export async function getThreadsByIds(
   return db.select<DbThread[]>(
     `SELECT t.*, m.from_name, m.from_address${peer.select} FROM threads t
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
-       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id AND ${notBinnedSql("m2")})
      ${peer.join}
      WHERE t.account_id IN (${accounts.placeholders}) AND t.id IN (${ids.placeholders})
      ORDER BY t.last_message_at DESC`,
@@ -266,7 +284,7 @@ export async function getThreadsForCategoryAcrossAccounts(
        INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
        LEFT JOIN thread_categories tc ON tc.account_id = t.account_id AND tc.thread_id = t.id
        LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
-         AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+         AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id AND ${notBinnedSql("m2")})
        ${peerPrimary.join}
        WHERE t.account_id IN (${placeholders}) AND tl.label_id = 'INBOX'
          AND NOT EXISTS (
@@ -291,7 +309,7 @@ export async function getThreadsForCategoryAcrossAccounts(
      INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
      INNER JOIN thread_categories tc ON tc.account_id = t.account_id AND tc.thread_id = t.id
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
-       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id AND ${notBinnedSql("m2")})
      ${peer.join}
      WHERE t.account_id IN (${placeholders}) AND tl.label_id = 'INBOX' AND tc.category = $${nextIndex}
        AND NOT EXISTS (
@@ -405,7 +423,7 @@ export async function getThreadById(
   const rows = await db.select<DbThread[]>(
     `SELECT t.*, m.from_name, m.from_address FROM threads t
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
-       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id AND ${notBinnedSql("m2")})
      WHERE t.account_id = $1 AND t.id = $2
      LIMIT 1`,
     [accountId, threadId],
@@ -586,7 +604,7 @@ export async function getThreadsWithContact(
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
        AND m.date = (SELECT MAX(m2.date) FROM messages m2
                      WHERE m2.account_id = t.account_id AND m2.thread_id = t.id
-                       AND m2.is_read_receipt = 0)
+                       AND m2.is_read_receipt = 0 AND ${notBinnedSql("m2")})
      WHERE t.account_id = $1
        AND ($2 IS NULL OR t.id != $2)
        AND ${NOT_DRAFT_OR_BIN}
@@ -596,6 +614,7 @@ export async function getThreadsWithContact(
          SELECT 1 FROM messages mc
          WHERE mc.account_id = t.account_id AND mc.thread_id = t.id
            AND mc.is_read_receipt = 0
+           AND ${notBinnedSql("mc")}
            AND ${pairing}
        )
      ORDER BY t.last_message_at DESC

@@ -9,13 +9,13 @@ import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
 import { useUIStore } from "@/stores/uiStore";
 import { useActiveLabel, useSelectedThreadId, useActiveCategory } from "@/hooks/useRouteNavigation";
 import { navigateToThread, navigateToLabel } from "@/router/navigate";
-import { getThreadsForAccounts, getThreadsForCategoryAcrossAccounts, getThreadsByIds, deleteThread as deleteThreadFromDb, mergeThreads } from "@/services/db/threads";
+import { getThreadsForAccounts, getThreadsForCategoryAcrossAccounts, getThreadsByIds, mergeThreads } from "@/services/db/threads";
 import { getCategoriesForThreads, getCategoryUnreadCounts } from "@/services/db/threadCategories";
 import { getTaskThreadIds, getReminderThreadIds } from "@/services/db/tasks";
 import { getBundleRules, getHeldThreadIds, getBundleSummaries, type DbBundleRule } from "@/services/db/bundleRules";
 import { getGmailClient } from "@/services/gmail/tokenManager";
-import { archiveThread, trashThread, permanentDeleteThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
-import { confirmDelete } from "@/utils/confirmDelete";
+import { archiveThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
+import { deleteAllFromSender, deleteConversations } from "@/services/deleteMail";
 import { useLabelStore } from "@/stores/labelStore";
 import { useSmartFolderStore } from "@/stores/smartFolderStore";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
@@ -35,6 +35,9 @@ import {
 import { getListSearchTerms } from "@/utils/searchHighlight";
 
 import { Tooltip } from "@/components/ui/Tooltip";
+import { ARCHIVE_NOTE, SPAM_NOTE, moveNote } from "@/utils/rowNote";
+import { undoable } from "@/services/undo";
+import { useUndoStore } from "@/stores/undoStore";
 const PAGE_SIZE = 50;
 
 // Map sidebar labels to Gmail label IDs. An array is one list drawn from
@@ -124,7 +127,8 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
 
   // Quick actions next to the search box, acting on the selected thread
   const selectedThread = selectedThreadId
-    ? threads.find((t) => t.id === selectedThreadId) ?? null
+    ? threads.find((t) => t.id === selectedThreadId)
+      ?? useThreadStore.getState().cachedThreads.get(selectedThreadId) ?? null
     : null;
   const [unsubStatus, setUnsubStatus] = useState<"idle" | "loading" | "done" | "failed" | "none">("idle");
   const unsubResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -135,18 +139,24 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     if (unsubResetRef.current) clearTimeout(unsubResetRef.current);
   }, [selectedThreadId]);
 
-  const handleShowAllFromSender = useCallback(async () => {
+  const handleShowAllFromSender = useCallback(async (e: React.MouseEvent) => {
     const sender = selectedThread?.fromAddress;
     if (!sender) return;
+    if (e.altKey) {
+      await deleteAllFromSender(sender, accountIds);
+      return;
+    }
     const query = `from:${sender}`;
-    const { searchQuery, setSearch, clearSearch } = useThreadStore.getState();
+    const { searchQuery, setSearch, setSearchScope, clearSearch } = useThreadStore.getState();
     // Clicking again reverses the search and returns to the mailbox view
     if (searchQuery === query) {
       clearSearch();
       return;
     }
+    // Always the folder on screen, whatever an earlier search was set to
+    setSearchScope("current");
     setSearch(query, new Set());
-  }, [selectedThread, activeAccountId, unifiedInbox]);
+  }, [selectedThread, accountIds]);
 
   const handleQuickUnsubscribe = useCallback(async () => {
     if (!selectedThread || unsubStatus === "loading" || unsubStatus === "done") return;
@@ -272,36 +282,18 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     return targets;
   }, [accountForThread]);
 
-  const handleBulkDelete = async () => {
-    if (multiSelectCount === 0) return;
-    const isTrashView = activeLabel === "trash";
-    const targets = selectedTargets();
-    if (!(await confirmDelete(targets.length, isTrashView))) return;
-    // Rows fade together and the selection clears at once — the server calls
-    // finish in the background
-    clearMultiSelect();
-    await runBulkAction(
-      targets,
-      async ({ accountId, threadId }) => {
-        if (isTrashView) {
-          await permanentDeleteThread(accountId, threadId, []);
-          await deleteThreadFromDb(accountId, threadId);
-        } else {
-          await trashThread(accountId, threadId, []);
-        }
-      },
-      { removes: true },
-    );
-  };
+  const handleBulkDelete = (e: React.MouseEvent) =>
+    deleteConversations(selectedTargets(), { whole: e.altKey });
 
   const handleBulkArchive = async () => {
     if (multiSelectCount === 0) return;
     const targets = selectedTargets();
     clearMultiSelect();
+    const undo = undoable(ARCHIVE_NOTE, targets.length);
     await runBulkAction(
       targets,
-      ({ accountId, threadId }) => archiveThread(accountId, threadId, []),
-      { removes: true },
+      ({ accountId, threadId }) => archiveThread(accountId, threadId, [], undo),
+      { removes: ARCHIVE_NOTE },
     );
   };
 
@@ -341,10 +333,12 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     const targets = selectedTargets();
     const isSpamView = activeLabel === "spam";
     clearMultiSelect();
+    const note = isSpamView ? moveNote("INBOX") : SPAM_NOTE;
+    const undo = undoable(note, targets.length);
     await runBulkAction(
       targets,
-      ({ accountId, threadId }) => spamThread(accountId, threadId, [], !isSpamView),
-      { removes: true },
+      ({ accountId, threadId }) => spamThread(accountId, threadId, [], !isSpamView, undo),
+      { removes: note },
     );
   };
 
@@ -370,13 +364,13 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
           id: t.id,
           accountId: t.account_id,
           subject: t.subject,
-          snippet: activeLabel === "inbox" && t.peer_address
+          snippet: t.trashed_snippet ?? (activeLabel === "inbox" && t.peer_address
             ? (t.peer_snippet ?? null)
-            : t.snippet,
+            : t.snippet),
           // Inbox rows show the same outside-message date used for inbox
           // ordering. Other folders and mixed INBOX/SENT views keep the latest
           // message date from the thread itself.
-          lastMessageAt: (activeLabel === "inbox"
+          lastMessageAt: t.trashed_at ?? (activeLabel === "inbox"
             ? (t.peer_message_at ?? t.inbox_message_at)
             : undefined) ?? t.last_message_at ?? 0,
           messageCount: t.message_count,
@@ -429,6 +423,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchThreadIds, accountScopeKey, ownAddressKey, mapDbThreads]);
 
+  const hiddenThreadIds = useUndoStore((s) => s.hiddenThreadIds);
   const filteredThreads = useMemo(() => {
     // Never display results belonging to an older query while loading.
     let filtered = searchThreadIds !== null
@@ -442,9 +437,14 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     if (searchThreadIds === null && activeLabel === "inbox" && inboxFocus === "important") {
       filtered = filtered.filter((t) => t.isPinned || t.isStarred);
     }
+    // Deleted for good but still open to undo: gone here, not yet from the database
+    if (hiddenThreadIds.size > 0 && (activeLabel === "trash" || activeLabel === "drafts")) {
+      const { removingThreadIds } = useThreadStore.getState();
+      filtered = filtered.filter((t) => !hiddenThreadIds.has(t.id) || removingThreadIds.has(t.id));
+    }
     // Category filtering is now server-side (Phase 4) — no client-side filter needed
     return filtered;
-  }, [threads, readFilter, searchThreadIds, searchResults, activeLabel, inboxFocus]);
+  }, [hiddenThreadIds, threads, readFilter, searchThreadIds, searchResults, activeLabel, inboxFocus]);
 
   // Pre-compute bundled category Set for O(1) lookups in filter
   const bundledCategorySet = useMemo(
@@ -751,11 +751,15 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     return () => window.removeEventListener("sndmail-message-sent", handler);
   }, [loadThreads]);
 
-  // A merge removes a row from every list it appeared in
+  // A merge removes a row from every list it appeared in, undo brings one back
   useEffect(() => {
     const handler = () => { loadThreads(); };
     window.addEventListener("sndmail-threads-merged", handler);
-    return () => window.removeEventListener("sndmail-threads-merged", handler);
+    window.addEventListener("sndmail-undone", handler);
+    return () => {
+      window.removeEventListener("sndmail-threads-merged", handler);
+      window.removeEventListener("sndmail-undone", handler);
+    };
   }, [loadThreads]);
 
   // A long initial sync stores threads as it goes; surface them while it runs
@@ -818,12 +822,13 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
           </span>
         </div>
         <div className="flex items-center gap-1.5">
-          <Tooltip content={selectedThread?.fromAddress && searchQuery === `from:${selectedThread.fromAddress}`
-                ? "Clear this search and go back to the mailbox"
-                : selectedThread?.fromAddress
-                  ? `Show all messages from ${selectedThread.fromAddress}`
-                  : "Select a thread to search by its sender"}><button
+          <Tooltip content={!selectedThread?.fromAddress
+                ? "Select a thread to search by its sender"
+                : `${searchQuery === `from:${selectedThread.fromAddress}`
+                    ? "Clear this search and go back to the mailbox"
+                    : `Show all messages from ${selectedThread.fromAddress} in this folder`}. ⌥-click ${activeLabel === "trash" ? "deletes them for good" : "moves them all to Trash"}.`}><button
             onClick={handleShowAllFromSender}
+            aria-label="Show all messages from this sender"
             disabled={!selectedThread?.fromAddress}
 
             className={`rounded-lg p-1.5 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
@@ -930,7 +935,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
             >
               <Archive size={14} />
             </button></Tooltip>
-            <Tooltip content="Delete selected"><button
+            <Tooltip content="Delete selected. ⌥-click deletes whole conversations"><button
               onClick={handleBulkDelete}
 
               className="p-1.5 text-text-secondary hover:text-error hover:bg-bg-hover rounded transition-colors"

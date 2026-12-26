@@ -1,14 +1,13 @@
+import { ARCHIVE_NOTE, SNOOZE_NOTE, SPAM_NOTE, moveNote } from "@/utils/rowNote";
+import { undoable } from "@/services/undo";
 import { useState, useEffect, useRef, useCallback } from "react";
 import type { Thread } from "@/stores/threadStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
-import { useActiveLabel } from "@/hooks/useRouteNavigation";
-import { archiveThread, trashThread, permanentDeleteThread, markThreadRead, starThread, spamThread } from "@/services/emailActions";
-import { confirmDelete } from "@/utils/confirmDelete";
-import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
-import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
+import { archiveThread, markThreadRead, starThread, spamThread } from "@/services/emailActions";
+import { pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
+import { deleteConversations } from "@/services/deleteMail";
 import { snoozeThread } from "@/services/snooze/snoozeManager";
-import { getGmailClient } from "@/services/gmail/tokenManager";
 import { SnoozeDialog } from "./SnoozeDialog";
 import { FollowUpDialog } from "./FollowUpDialog";
 import { Archive, Trash2, MailOpen, Mail, Star, Clock, Ban, Pin, MailMinus, BellRing, VolumeX, Reply, ReplyAll, Forward, FolderInput, Printer, Download, ExternalLink, PanelRightClose, PanelRightOpen, ListTodo, MessagesSquare, MoreHorizontal } from "lucide-react";
@@ -71,12 +70,10 @@ function MoreActionItem({
 
 export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply", contactSidebarVisible, taskSidebarVisible, onReply, onReplyAll, onForward, onPrint, onExport, onPopOut, onToggleContactSidebar, onToggleTaskSidebar, threadViewMode, onToggleThreadViewMode }: ActionBarProps) {
   const updateThread = useThreadStore((s) => s.updateThread);
-  const removeThread = useThreadStore((s) => s.removeThread);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   // Every action here targets the open thread, which in a unified list can
   // belong to a different mailbox than the sidebar's
   const threadAccountId = thread.accountId || activeAccountId;
-  const activeLabel = useActiveLabel();
   const [showSnooze, setShowSnooze] = useState(false);
   const [showFollowUp, setShowFollowUp] = useState(false);
   const [showMoreActions, setShowMoreActions] = useState(false);
@@ -120,28 +117,12 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
 
   const handleArchive = async () => {
     if (!threadAccountId) return;
-    await archiveThread(threadAccountId, thread.id, []);
+    await archiveThread(threadAccountId, thread.id, [], undoable(ARCHIVE_NOTE));
   };
 
-  const handleDelete = async () => {
+  const handleDelete = async (e: React.MouseEvent) => {
     if (!threadAccountId) return;
-    const isTrashView = activeLabel === "trash";
-    const isDraftsView = activeLabel === "drafts";
-    if (isTrashView && !(await confirmDelete(1, true))) return;
-    if (isTrashView) {
-      await permanentDeleteThread(threadAccountId, thread.id, []);
-      await deleteThreadFromDb(threadAccountId, thread.id);
-    } else if (isDraftsView) {
-      removeThread(thread.id);
-      try {
-        const client = await getGmailClient(threadAccountId);
-        await deleteDraftsForThread(client, threadAccountId, thread.id);
-      } catch (err) {
-        console.error("Failed to delete drafts:", err);
-      }
-    } else {
-      await trashThread(threadAccountId, thread.id, []);
-    }
+    await deleteConversations([{ accountId: threadAccountId, threadId: thread.id }], { whole: e.altKey });
   };
 
   const handleSnooze = async (until: number) => {
@@ -149,7 +130,7 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
     setShowSnooze(false);
     try {
       await snoozeThread(threadAccountId, thread.id, until);
-      removeThread(thread.id);
+      useThreadStore.getState().beginThreadRemoval(thread.id, SNOOZE_NOTE);
     } catch (err) {
       console.error("Failed to snooze:", err);
     }
@@ -157,7 +138,7 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
 
   const handleSpam = async () => {
     if (!threadAccountId) return;
-    await spamThread(threadAccountId, thread.id, [], !isSpam);
+    await spamThread(threadAccountId, thread.id, [], !isSpam, undoable(isSpam ? moveNote("INBOX") : SPAM_NOTE));
   };
 
   // Find the first message with an unsubscribe header
@@ -294,7 +275,7 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
 
         {/* Keep the most common thread actions in the toolbar. */}
         <Tooltip content="Archive (e)"><Button variant="secondary" iconOnly icon={<Archive size={15} />} onClick={handleArchive}  /></Tooltip>
-        <Tooltip content="Delete (#)"><Button variant="secondary" iconOnly icon={<Trash2 size={15} />} onClick={handleDelete}  /></Tooltip>
+        <Tooltip content="Delete (#). ⌥-click deletes the whole conversation"><Button variant="secondary" iconOnly icon={<Trash2 size={15} />} onClick={handleDelete}  /></Tooltip>
         <Tooltip content={thread.isStarred ? "Unstar (s)" : "Star (s)"}><Button
           variant="secondary"
           iconOnly

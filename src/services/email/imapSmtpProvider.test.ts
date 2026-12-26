@@ -274,24 +274,20 @@ describe("ImapSmtpProvider", () => {
   });
 
   describe("permanentDelete", () => {
-    it("calls imapDeleteMessages for each folder group", async () => {
+    it("deletes only from the Trash folder", async () => {
       vi.mocked(imapDeleteMessages).mockResolvedValue(undefined);
+      vi.mocked(findSpecialFolder).mockResolvedValue("Deleted Items");
 
       await provider.permanentDelete("thread-1", [
-        "imap-acc-1-INBOX-100",
+        "imap-acc-1-Deleted Items-100",
         "imap-acc-1-Sent-200",
       ]);
 
-      expect(imapDeleteMessages).toHaveBeenCalledTimes(2);
+      expect(imapDeleteMessages).toHaveBeenCalledOnce();
       expect(imapDeleteMessages).toHaveBeenCalledWith(
         mockImapConfig,
-        "INBOX",
+        "Deleted Items",
         [100],
-      );
-      expect(imapDeleteMessages).toHaveBeenCalledWith(
-        mockImapConfig,
-        "Sent",
-        [200],
       );
     });
   });
@@ -686,48 +682,54 @@ describe("ImapSmtpProvider", () => {
 
   describe("groupByFolder (via actions)", () => {
     it("groups messages from different folders", async () => {
-      vi.mocked(imapDeleteMessages).mockResolvedValue(undefined);
+      vi.mocked(imapMoveMessages).mockResolvedValue(undefined);
+      vi.mocked(findSpecialFolder).mockResolvedValue("Archive");
 
-      await provider.permanentDelete("thread-1", [
+      await provider.archive("thread-1", [
         "imap-acc-1-INBOX-100",
         "imap-acc-1-INBOX-200",
         "imap-acc-1-Sent-300",
       ]);
 
-      expect(imapDeleteMessages).toHaveBeenCalledTimes(2);
-      expect(imapDeleteMessages).toHaveBeenCalledWith(
+      expect(imapMoveMessages).toHaveBeenCalledTimes(2);
+      expect(imapMoveMessages).toHaveBeenCalledWith(
         mockImapConfig,
         "INBOX",
         [100, 200],
+        "Archive",
       );
-      expect(imapDeleteMessages).toHaveBeenCalledWith(
+      expect(imapMoveMessages).toHaveBeenCalledWith(
         mockImapConfig,
         "Sent",
         [300],
+        "Archive",
       );
     });
 
     it("handles folder names with hyphens", async () => {
-      vi.mocked(imapDeleteMessages).mockResolvedValue(undefined);
+      vi.mocked(imapMoveMessages).mockResolvedValue(undefined);
+      vi.mocked(findSpecialFolder).mockResolvedValue("Archive");
 
-      await provider.permanentDelete("thread-1", [
+      await provider.archive("thread-1", [
         "imap-acc-1-INBOX.Sub-Folder-100",
       ]);
 
-      expect(imapDeleteMessages).toHaveBeenCalledWith(
+      expect(imapMoveMessages).toHaveBeenCalledWith(
         mockImapConfig,
         "INBOX.Sub-Folder",
         [100],
+        "Archive",
       );
     });
 
     it("skips invalid message IDs", async () => {
-      vi.mocked(imapDeleteMessages).mockResolvedValue(undefined);
+      vi.mocked(imapMoveMessages).mockResolvedValue(undefined);
+      vi.mocked(findSpecialFolder).mockResolvedValue("Archive");
       const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-      await provider.permanentDelete("thread-1", ["invalid-id"]);
+      await provider.archive("thread-1", ["invalid-id"]);
 
-      expect(imapDeleteMessages).not.toHaveBeenCalled();
+      expect(imapMoveMessages).not.toHaveBeenCalled();
       spy.mockRestore();
     });
   });

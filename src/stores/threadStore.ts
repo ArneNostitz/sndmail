@@ -1,8 +1,15 @@
 import { create } from "zustand";
+import type { RowNote } from "@/utils/rowNote";
 import { useUIStore } from "./uiStore";
 
 /** Matches the .thread-exit transition in globals.css */
 export const THREAD_EXIT_MS = 200;
+/**
+ * How long a row says what is happening to it, fade included. Long enough to
+ * read, and under the 500ms reload debounce plus a server call, so a refresh
+ * does not cut it short. Matches .thread-exit-noted in globals.css.
+ */
+export const ROW_NOTE_MS = 700;
 
 export interface Thread {
   id: string;
@@ -43,6 +50,8 @@ interface ThreadState {
   isLoading: boolean;
   searchQuery: string;
   searchThreadIds: Set<string> | null; // null = no active search
+  /** Folder the search covers; "current" is the one on screen. */
+  searchScope: string;
   searchMatches: Map<string, SearchMatch>;
   /**
    * Ids of the rows the list is actually showing, in display order.
@@ -67,6 +76,10 @@ interface ThreadState {
   removeThreads: (ids: string[]) => void;
   /** Threads currently playing their exit animation */
   removingThreadIds: Set<string>;
+  /** What is happening to a row right now, shown on top of it */
+  rowNotes: Map<string, RowNote>;
+  /** Say what is happening on a row that stays in the list */
+  showRowNote: (id: string, note: RowNote) => void;
   /**
    * Threads that can be opened without being in the list — following a link
    * from the contact sidebar, say. Kept apart from `threadMap` so reloading
@@ -77,15 +90,19 @@ interface ThreadState {
   /**
    * Fade a thread out, then drop it. The row is removed from the model only
    * after the animation, so an archive or move reads as the row leaving rather
-   * than the list snapping shut.
+   * than the list snapping shut. With a note, the row says what is happening to
+   * it first.
    */
-  beginThreadRemoval: (ids: string | string[]) => void;
+  beginThreadRemoval: (ids: string | string[], note?: RowNote) => void;
+  /** Undone before the row was gone: it stays after all */
+  cancelThreadRemoval: (ids: string[]) => void;
   setSearch: (
     query: string,
     threadIds: Set<string> | null,
     matches?: Map<string, SearchMatch>,
   ) => void;
   clearSearch: () => void;
+  setSearchScope: (scope: string) => void;
   /**
    * When a search is cleared with a thread selected, this id tells the list
    * to load the page that contains it so the row stays in context.
@@ -93,6 +110,9 @@ interface ThreadState {
   focusThreadIdOnSearchClear: string | null;
   setFocusThreadIdOnSearchClear: (id: string | null) => void;
 }
+
+/** The removal each leaving row belongs to, so one can be called off */
+const exits = new Map<string, object>();
 
 export const useThreadStore = create<ThreadState>((set, get) => ({
   threads: [],
@@ -102,21 +122,24 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
   isLoading: false,
   searchQuery: "",
   searchThreadIds: null,
+  searchScope: "current",
   searchMatches: new Map(),
   visibleThreadIds: [],
   removingThreadIds: new Set<string>(),
+  rowNotes: new Map<string, RowNote>(),
   cachedThreads: new Map<string, Thread>(),
   focusThreadIdOnSearchClear: null,
 
   setThreads: (threads) =>
-    set({
+    set((state) => ({
       threads,
       threadMap: new Map(threads.map((t) => [t.id, t])),
       // A reload replaces the list wholesale — nothing is mid-exit any more.
       // cachedThreads deliberately survives: a thread opened from the contact
       // sidebar is not part of the list and must keep rendering.
       removingThreadIds: new Set<string>(),
-    }),
+      rowNotes: new Map([...state.rowNotes].filter(([id]) => !state.removingThreadIds.has(id))),
+    })),
   setVisibleThreadIds: (ids) =>
     set((state) => {
       // A selection must never outlive the rows it was made on, or a later
@@ -152,7 +175,7 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
     if (anchorIdx === -1 || targetIdx === -1) return;
     const start = Math.min(anchorIdx, targetIdx);
     const end = Math.max(anchorIdx, targetIdx);
-    const rangeIds = visible.slice(start, end + 1);
+    const rangeIds = visible.slice(start, end + 1).filter((v) => !state.removingThreadIds.has(v));
     set((s) => ({
       selectedThreadIds: new Set([...s.selectedThreadIds, ...rangeIds]),
     }));
@@ -161,13 +184,14 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
   selectAll: () => {
     // Only what is on screen — in a search that is the hits, not the label
     // page sitting behind them
-    set({ selectedThreadIds: new Set(get().visibleThreadIds) });
+    const { visibleThreadIds, removingThreadIds } = get();
+    set({ selectedThreadIds: new Set(visibleThreadIds.filter((id) => !removingThreadIds.has(id))) });
   },
   selectAllFromHere: () => {
-    const { visibleThreadIds, selectedThreadId } = get();
+    const { visibleThreadIds, selectedThreadId, removingThreadIds } = get();
     const idx = selectedThreadId ? visibleThreadIds.indexOf(selectedThreadId) : -1;
     const startIdx = idx === -1 ? 0 : idx;
-    const ids = visibleThreadIds.slice(startIdx);
+    const ids = visibleThreadIds.slice(startIdx).filter((id) => !removingThreadIds.has(id));
     set((s) => ({
       selectedThreadIds: new Set([...s.selectedThreadIds, ...ids]),
     }));
@@ -189,34 +213,64 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       cachedThreads.set(thread.id, thread);
       return { cachedThreads };
     }),
-  beginThreadRemoval: (ids) => {
-    const list = Array.isArray(ids) ? ids : [ids];
+  showRowNote: (id, note) => {
+    set((state) => ({ rowNotes: new Map(state.rowNotes).set(id, note) }));
+    setTimeout(() => {
+      set((state) => {
+        // A later action on the same row has its own note and its own timer
+        if (state.rowNotes.get(id) !== note) return {};
+        const rowNotes = new Map(state.rowNotes);
+        rowNotes.delete(id);
+        return { rowNotes };
+      });
+    }, ROW_NOTE_MS);
+  },
+  beginThreadRemoval: (ids, note) => {
+    // A row already on its way out keeps the note and the timer it has
+    const leaving = get().removingThreadIds;
+    const list = (Array.isArray(ids) ? ids : [ids]).filter((id) => !leaving.has(id));
     if (list.length === 0) return;
 
     set((state) => {
-      const removing = new Set(state.removingThreadIds);
-      let changed = false;
+      const rowNotes = new Map(state.rowNotes);
       for (const id of list) {
-        if (!removing.has(id)) {
-          removing.add(id);
-          changed = true;
-        }
+        if (note) rowNotes.set(id, note);
+        else rowNotes.delete(id);
       }
-      // If every id is already exiting, don't churn subscribers.
-      if (!changed) return {};
-      return { removingThreadIds: removing };
+      return { removingThreadIds: new Set([...state.removingThreadIds, ...list]), rowNotes };
     });
 
-    // Reduced motion means no animation to wait for
-    const delay = useUIStore.getState().reduceMotion ? 0 : THREAD_EXIT_MS;
+    // The note is information and stays up either way; a plain fade is only
+    // motion, and reduced motion means there is none to wait for
+    const delay = note ? ROW_NOTE_MS : useUIStore.getState().reduceMotion ? 0 : THREAD_EXIT_MS;
+    const exit = {};
+    for (const id of list) exits.set(id, exit);
     setTimeout(() => {
-      useThreadStore.getState().removeThreads(list);
+      const gone = list.filter((id) => exits.get(id) === exit);
+      for (const id of gone) exits.delete(id);
+      useThreadStore.getState().removeThreads(gone);
       set((state) => {
         const removing = new Set(state.removingThreadIds);
-        for (const id of list) removing.delete(id);
-        return { removingThreadIds: removing };
+        const rowNotes = new Map(state.rowNotes);
+        for (const id of gone) {
+          removing.delete(id);
+          rowNotes.delete(id);
+        }
+        return { removingThreadIds: removing, rowNotes };
       });
     }, delay);
+  },
+  cancelThreadRemoval: (ids) => {
+    for (const id of ids) exits.delete(id);
+    set((state) => {
+      const removing = new Set(state.removingThreadIds);
+      const rowNotes = new Map(state.rowNotes);
+      for (const id of ids) {
+        removing.delete(id);
+        rowNotes.delete(id);
+      }
+      return { removingThreadIds: removing, rowNotes };
+    });
   },
   removeThread: (id) =>
     set((state) => {
@@ -249,5 +303,6 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
     set({ searchQuery: query, searchThreadIds: threadIds, searchMatches }),
   clearSearch: () =>
     set({ searchQuery: "", searchThreadIds: null, searchMatches: new Map() }),
+  setSearchScope: (searchScope) => set({ searchScope }),
   setFocusThreadIdOnSearchClear: (id) => set({ focusThreadIdOnSearchClear: id }),
 }));

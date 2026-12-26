@@ -4,6 +4,7 @@ import { Sidebar } from "./components/layout/Sidebar";
 import { AddAccount } from "./components/accounts/AddAccount";
 import { Composer } from "./components/composer/Composer";
 import { UndoSendToast } from "./components/composer/UndoSendToast";
+import { UndoActionToast } from "@/components/email/UndoActionToast";
 import { CommandPalette } from "./components/search/CommandPalette";
 import { ShortcutsHelp } from "./components/search/ShortcutsHelp";
 import { AskInbox } from "./components/search/AskInbox";
@@ -76,6 +77,7 @@ import { useTaskStore } from "./stores/taskStore";
 import { ContextMenuPortal } from "./components/ui/ContextMenuPortal";
 import { MoveToFolderDialog } from "./components/email/MoveToFolderDialog";
 import { OfflineBanner } from "./components/ui/OfflineBanner";
+import { DeleteScopeDialog } from "./components/email/DeleteScopeDialog";
 import { ToastHost } from "./components/ui/ToastHost";
 import { reportError } from "./stores/toastStore";
 import { UpdateToast } from "./components/ui/UpdateToast";
@@ -695,6 +697,7 @@ export default function App() {
     <div className="app-workspace relative flex h-full w-full flex-col overflow-hidden text-text-primary">
       <OfflineBanner />
       <ToastHost />
+      <DeleteScopeDialog />
       <DndProvider>
         <WorkspaceToolbar onAddAccount={() => setShowAddAccount(true)} />
         <div className="canvas-shell flex flex-1 min-w-0 overflow-hidden">
@@ -718,6 +721,7 @@ export default function App() {
         <Composer />
       </ErrorBoundary>
       <UndoSendToast />
+      <UndoActionToast />
       <UpdateToast />
       <ErrorBoundary name="CommandPalette">
         <CommandPalette

@@ -6,7 +6,8 @@ import { InlineAttachmentPreview } from "./InlineAttachmentPreview";
 import { AttachmentList, useAttachmentViewer, getAttachmentsForMessage } from "./AttachmentList";
 import type { DbMessage } from "@/services/db/messages";
 import type { DbAttachment } from "@/services/db/attachments";
-import { MailMinus, Maximize2, Minimize2 } from "lucide-react";
+import { MailMinus, Maximize2, Minimize2, Trash2 } from "lucide-react";
+import { deleteOneMessage } from "@/services/deleteMail";
 import { useAccountStore } from "@/stores/accountStore";
 import { AuthBadge } from "./AuthBadge";
 import { AuthWarningBanner } from "./AuthWarningBanner";
@@ -179,7 +180,7 @@ export const MessageItem = memo(forwardRef<HTMLDivElement, MessageItemProps>(fun
       : !!accountEmail && from === accountEmail.toLowerCase();
 
   return (
-    <div ref={ref} className={`border-b border-border-secondary last:border-b-0 ${isSpam ? "bg-red-500/8 dark:bg-red-500/10" : ""} ${focused ? "ring-2 ring-inset ring-accent/50" : ""}`} onContextMenu={onContextMenu}>
+    <div ref={ref} data-message-id={message.id} data-thread-id={message.thread_id} data-account-id={message.account_id} data-focused={focused || undefined} className={`group/message border-b border-border-secondary last:border-b-0 ${isSpam ? "bg-red-500/8 dark:bg-red-500/10" : ""} ${focused ? "ring-2 ring-inset ring-accent/50" : ""}`} onContextMenu={onContextMenu}>
       {/* Header — always visible, click anywhere on it to expand or collapse.
           A div rather than a button: the recipient list inside has its own
           toggle, and a button cannot legally nest in a button. */}
@@ -194,7 +195,7 @@ export const MessageItem = memo(forwardRef<HTMLDivElement, MessageItemProps>(fun
             handleToggle();
           }
         }}
-        className="w-full text-left px-4 py-3 cursor-pointer hover:bg-bg-hover transition-colors"
+        className="w-full text-left px-4 py-3 cursor-pointer hover:bg-bg-hover focus:outline-none focus:ring-2 focus:ring-inset focus:ring-accent/40 transition-colors"
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 min-w-0">
@@ -214,9 +215,26 @@ export const MessageItem = memo(forwardRef<HTMLDivElement, MessageItemProps>(fun
               )}
             </div>
           </div>
-          <span className="text-xs text-text-tertiary whitespace-nowrap shrink-0 ml-2">
-            {formatFullDate(message.date)}
-          </span>
+          <div className="flex items-center gap-1 shrink-0 ml-2">
+            <Tooltip content="Delete only this email">
+              <button
+                type="button"
+                aria-label="Delete only this email"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void deleteOneMessage(message.account_id, message.thread_id, message.id);
+                }}
+                // Enter and Space belong to this button, not to the header around it
+                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") e.stopPropagation(); }}
+                className="p-1 rounded text-text-tertiary opacity-0 group-hover/message:opacity-100 focus-visible:opacity-100 hover:text-danger hover:bg-bg-hover transition-opacity"
+              >
+                <Trash2 size={13} />
+              </button>
+            </Tooltip>
+            <span className="text-xs text-text-tertiary whitespace-nowrap">
+              {formatFullDate(message.date)}
+            </span>
+          </div>
         </div>
 
         {/* Part of the header, so clicking beside it still collapses — the

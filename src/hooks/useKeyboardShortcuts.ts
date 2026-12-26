@@ -6,16 +6,16 @@ import { useAccountStore } from "@/stores/accountStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { navigateToLabel, navigateToThread, navigateBack, getActiveLabel, getSelectedThreadId } from "@/router/navigate";
-import { archiveThread, trashThread, permanentDeleteThread, starThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
-import { confirmDelete } from "@/utils/confirmDelete";
-import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
-import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
-import { getGmailClient } from "@/services/gmail/tokenManager";
+import { archiveThread, starThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
+import { deleteConversations, deleteOneMessage } from "@/services/deleteMail";
+import { pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
 import { getMessagesForThread } from "@/services/db/messages";
 import { parseUnsubscribeUrl } from "@/components/email/MessageItem";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { refreshMail } from "@/services/refreshMail";
 import { SUMMARIZE_THREAD_EVENT } from "@/hooks/useThreadSummary";
+import { ARCHIVE_NOTE, SPAM_NOTE, moveNote } from "@/utils/rowNote";
+import { undoLast, undoable } from "@/services/undo";
 
 /**
  * Parse a key binding string and check if it matches a keyboard event.
@@ -232,7 +232,7 @@ export function useKeyboardShortcuts() {
       }
       if (actionId) {
         e.preventDefault();
-        await executeAction(actionId);
+        await executeAction(actionId, e.altKey);
       }
     };
 
@@ -241,7 +241,18 @@ export function useKeyboardShortcuts() {
   }, []);
 }
 
-async function executeAction(actionId: string): Promise<void> {
+/**
+ * The email picked inside the open conversation: clicked, tabbed to, or reached
+ * with the arrow keys. Deleting then means that email, not all of them.
+ */
+function selectedMessage(): { accountId: string; threadId: string; messageId: string } | null {
+  const el = document.activeElement?.closest<HTMLElement>("[data-message-id]")
+    ?? document.querySelector<HTMLElement>("[data-message-id][data-focused=true]");
+  const { messageId, threadId, accountId } = el?.dataset ?? {};
+  return messageId && threadId && accountId ? { accountId, threadId, messageId } : null;
+}
+
+async function executeAction(actionId: string, altKey = false): Promise<void> {
   const threads = useThreadStore.getState().threads;
   const selectedId = getSelectedThreadId();
   const currentIdx = threads.findIndex((t) => t.id === selectedId);
@@ -263,19 +274,18 @@ async function executeAction(actionId: string): Promise<void> {
     return targets;
   };
 
+  // A row still saying "Archiving" is on its way out; the arrows pass over it
+  const stays = (t: { id: string }) => !useThreadStore.getState().removingThreadIds?.has(t.id);
+
   switch (actionId) {
     case "nav.next": {
-      const nextIdx = Math.min(currentIdx + 1, threads.length - 1);
-      if (threads[nextIdx]) {
-        navigateToThread(threads[nextIdx].id);
-      }
+      const next = threads.slice(currentIdx + 1).find(stays) ?? threads[currentIdx];
+      if (next) navigateToThread(next.id);
       break;
     }
     case "nav.prev": {
-      const prevIdx = Math.max(currentIdx - 1, 0);
-      if (threads[prevIdx]) {
-        navigateToThread(threads[prevIdx].id);
-      }
+      const prev = currentIdx < 0 ? threads.find(stays) : threads.slice(0, currentIdx).reverse().find(stays) ?? threads[currentIdx];
+      if (prev) navigateToThread(prev.id);
       break;
     }
     case "nav.open": {
@@ -378,56 +388,29 @@ async function executeAction(actionId: string): Promise<void> {
       if (multiIds.size > 0 && activeAccountId) {
         const targets = targetsFor(multiIds);
         useThreadStore.getState().clearMultiSelect();
+        const undo = undoable(ARCHIVE_NOTE, targets.length);
         await runBulkAction(
           targets,
-          ({ accountId, threadId }) => archiveThread(accountId, threadId, []),
-          { removes: true },
+          ({ accountId, threadId }) => archiveThread(accountId, threadId, [], undo),
+          { removes: ARCHIVE_NOTE },
         );
       } else if (selectedId && activeAccountId) {
-        await archiveThread(activeAccountId, selectedId, []);
+        await archiveThread(activeAccountId, selectedId, [], undoable(ARCHIVE_NOTE));
       }
       break;
     }
+    case "action.undo":
+      await undoLast();
+      break;
     case "action.delete": {
-      const deleteLabelCtx = getActiveLabel();
-      const isTrashView = deleteLabelCtx === "trash";
-      const isDraftsView = deleteLabelCtx === "drafts";
       const multiDeleteIds = useThreadStore.getState().selectedThreadIds;
-      if (multiDeleteIds.size > 0 && activeAccountId) {
-        const targets = targetsFor(multiDeleteIds);
-        if (!(await confirmDelete(targets.length, isTrashView))) break;
-        useThreadStore.getState().clearMultiSelect();
-        await runBulkAction(
-          targets,
-          async ({ accountId, threadId }) => {
-            if (isTrashView) {
-              await permanentDeleteThread(accountId, threadId, []);
-              await deleteThreadFromDb(accountId, threadId);
-            } else if (isDraftsView) {
-              const client = await getGmailClient(accountId);
-              await deleteDraftsForThread(client, accountId, threadId);
-            } else {
-              await trashThread(accountId, threadId, []);
-            }
-          },
-          { removes: true },
-        );
+      const message = multiDeleteIds.size === 0 && !altKey ? selectedMessage() : null;
+      if (message) {
+        await deleteOneMessage(message.accountId, message.threadId, message.messageId);
+      } else if (multiDeleteIds.size > 0 && activeAccountId) {
+        await deleteConversations(targetsFor(multiDeleteIds), { whole: altKey });
       } else if (selectedId && activeAccountId) {
-        if (isTrashView && !(await confirmDelete(1, true))) break;
-        if (isTrashView) {
-          await permanentDeleteThread(activeAccountId, selectedId, []);
-          await deleteThreadFromDb(activeAccountId, selectedId);
-        } else if (isDraftsView) {
-          try {
-            const client = await getGmailClient(activeAccountId);
-            await deleteDraftsForThread(client, activeAccountId, selectedId);
-            useThreadStore.getState().removeThread(selectedId);
-          } catch (err) {
-            console.error("Draft delete failed:", err);
-          }
-        } else {
-          await trashThread(activeAccountId, selectedId, []);
-        }
+        await deleteConversations(targetsFor([selectedId]), { whole: altKey });
       }
       break;
     }
@@ -443,14 +426,15 @@ async function executeAction(actionId: string): Promise<void> {
     case "action.spam": {
       const isSpamView = getActiveLabel() === "spam";
       const multiSpamIds = useThreadStore.getState().selectedThreadIds;
+      const undo = undoable(isSpamView ? moveNote("INBOX") : SPAM_NOTE, multiSpamIds.size || 1);
       if (multiSpamIds.size > 0 && activeAccountId) {
         const ids = [...multiSpamIds];
         for (const id of ids) {
           const acc = accountFor(id);
-          if (acc) await spamThread(acc, id, [], !isSpamView);
+          if (acc) await spamThread(acc, id, [], !isSpamView, undo);
         }
       } else if (selectedId && activeAccountId) {
-        await spamThread(activeAccountId, selectedId, [], !isSpamView);
+        await spamThread(activeAccountId, selectedId, [], !isSpamView, undo);
       }
       break;
     }

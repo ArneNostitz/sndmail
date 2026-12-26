@@ -39,7 +39,7 @@ vi.mock("@/stores/threadStore", () => {
       { id: "t2", labelIds: ["INBOX"], isRead: true, isStarred: true, isPinned: false },
     ],
     updateThread: vi.fn(),
-    removeThreads: vi.fn(),
+    beginThreadRemoval: vi.fn(),
   };
   return {
     useThreadStore: {
@@ -72,7 +72,7 @@ describe("executeQuickStep", () => {
     expect(result.totalActions).toBe(1);
     expect(mockArchiveThread).toHaveBeenCalledWith("acct-1", "t1", []);
     // archive removes from view — threads should be batch-removed after chain completes
-    expect(useThreadStore.getState().removeThreads).toHaveBeenCalledWith(["t1"]);
+    expect(useThreadStore.getState().beginThreadRemoval).toHaveBeenCalledWith(["t1"]);
   });
 
   it("executes a multi-action chain (markRead + archive)", async () => {
@@ -93,7 +93,7 @@ describe("executeQuickStep", () => {
     expect(mockArchiveThread).toHaveBeenCalledWith("acct-1", "t1", []);
 
     // Deferred removal after chain
-    expect(useThreadStore.getState().removeThreads).toHaveBeenCalledWith(["t1"]);
+    expect(useThreadStore.getState().beginThreadRemoval).toHaveBeenCalledWith(["t1"]);
   });
 
   it("fails fast by default", async () => {
@@ -153,9 +153,9 @@ describe("executeQuickStep", () => {
     // archive via emailActions
     expect(mockArchiveThread).toHaveBeenCalledWith("acct-1", "t1", []);
 
-    // removeThreads should be called once, after all actions complete
-    expect(useThreadStore.getState().removeThreads).toHaveBeenCalledTimes(1);
-    expect(useThreadStore.getState().removeThreads).toHaveBeenCalledWith(["t1"]);
+    // beginThreadRemoval should be called once, after all actions complete
+    expect(useThreadStore.getState().beginThreadRemoval).toHaveBeenCalledTimes(1);
+    expect(useThreadStore.getState().beginThreadRemoval).toHaveBeenCalledWith(["t1"]);
   });
 
   it("dispatches event for reply action and does not remove from view", async () => {
@@ -174,7 +174,7 @@ describe("executeQuickStep", () => {
         detail: { threadId: "t1", accountId: "acct-1", mode: "reply" },
       }),
     );
-    expect(useThreadStore.getState().removeThreads).not.toHaveBeenCalled();
+    expect(useThreadStore.getState().beginThreadRemoval).not.toHaveBeenCalled();
 
     dispatchSpy.mockRestore();
   });
@@ -239,7 +239,7 @@ describe("executeQuickStep", () => {
 
     expect(result.success).toBe(true);
     expect(mockSpamThread).toHaveBeenCalledWith("acct-1", "t1", [], true);
-    expect(useThreadStore.getState().removeThreads).toHaveBeenCalledWith(["t1"]);
+    expect(useThreadStore.getState().beginThreadRemoval).toHaveBeenCalledWith(["t1"]);
   });
 
   it("handles multiple threads", async () => {

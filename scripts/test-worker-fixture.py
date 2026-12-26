@@ -50,6 +50,17 @@ TRASH_MESSAGE["payload"]["headers"][2]["value"] = "Old trash"
 TRASH_MESSAGE["payload"]["body"]["data"] = base64.urlsafe_b64encode(b"Old trash").decode().rstrip("=")
 
 
+# One email of this conversation was deleted; the other two stay.
+def mixed_message(id_, labels, age):
+    message = json.loads(json.dumps(TRASH_MESSAGE))
+    message.update(id=id_, threadId="t-mixed", labelIds=labels, snippet=id_, internalDate=str(NOW_MS - age))
+    return message
+
+
+MIXED = [mixed_message("m-kept", ["INBOX"], 90_000), mixed_message("m-reply", ["SENT"], 80_000),
+         mixed_message("m-binned", ["TRASH"], 70_000)]
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     delta = False
     refreshes = 0
@@ -92,11 +103,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.__class__.full_lists += 1
             include_trash = "includeSpamTrash=true" in self.path
             self.__class__.full_includes_trash += int(include_trash)
-            data = {"threads": [{"id": "t-fixture-1"}] + ([{"id": "t-trash"}] if include_trash else [])}
+            data = {"threads": [{"id": "t-fixture-1"}] + ([{"id": "t-trash"}, {"id": "t-mixed"}] if include_trash else [])}
         elif path.endswith("/threads/t-fixture-1"):
             data = {"id": "t-fixture-1", "messages": [MESSAGE, NEW_MESSAGE] if self.delta else [MESSAGE]}
         elif path.endswith("/threads/t-trash"):
             data = {"id": "t-trash", "messages": [TRASH_MESSAGE]}
+        elif path.endswith("/threads/t-mixed"):
+            data = {"id": "t-mixed", "messages": MIXED}
         elif path.endswith("/history"):
             if self.delta and "startHistoryId=100" in self.path:
                 data = {"historyId": "101", "history": [{"messagesAdded": [{"message": {
@@ -136,7 +149,7 @@ def database(path):
     db = sqlite3.connect(path)
     db.executescript("""
         CREATE TABLE _migrations(version INTEGER PRIMARY KEY);
-        INSERT INTO _migrations VALUES (32);
+        INSERT INTO _migrations VALUES (36);
         CREATE TABLE accounts (
             id TEXT PRIMARY KEY, email TEXT, display_name TEXT, created_at INTEGER DEFAULT 0,
             provider TEXT, access_token TEXT, refresh_token TEXT,
@@ -163,6 +176,8 @@ def database(path):
             references_header TEXT, in_reply_to_header TEXT, disposition_notification_to TEXT,
             is_read_receipt INTEGER DEFAULT 0,
             PRIMARY KEY(account_id,id));
+        CREATE TABLE trashed_messages(account_id TEXT, message_id TEXT, PRIMARY KEY(account_id,message_id),
+            FOREIGN KEY(account_id,message_id) REFERENCES messages(account_id,id) ON DELETE CASCADE) WITHOUT ROWID;
         CREATE VIRTUAL TABLE messages_fts USING fts5(subject,from_name,from_address,body_text,snippet,
             content='messages',content_rowid='rowid',tokenize='trigram');
         CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
@@ -329,6 +344,9 @@ def main():
                 assert db.execute("SELECT COUNT(*) FROM worker_change_events").fetchone()[0] == 1
                 assert db.execute("SELECT COUNT(*) FROM worker_otp_notifications").fetchone()[0] == 0
                 assert db.execute("SELECT COUNT(*) FROM messages WHERE id='m-trash'").fetchone()[0] == 1
+                assert db.execute("SELECT message_id FROM trashed_messages").fetchall() == [("m-binned",)]
+                assert db.execute("SELECT message_count, snippet FROM threads WHERE id='t-mixed'").fetchone() == (2, "m-reply")
+                assert db.execute("SELECT COUNT(*) FROM thread_labels WHERE thread_id='t-mixed' AND label_id='TRASH'").fetchone()[0] == 0
                 assert Handler.full_includes_trash == Handler.full_lists
                 assert db.execute("SELECT phase FROM worker_mail_status WHERE id=1").fetchone()[0] == "ready"
             auth = {"profile_id": "fixture", "token": profile_token}

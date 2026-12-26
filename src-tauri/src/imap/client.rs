@@ -498,20 +498,51 @@ pub async fn move_messages(
             .await
             .map_err(|_| format!("UID STORE +Deleted timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))??;
 
-            tokio::time::timeout(IMAP_CMD_TIMEOUT, async {
-                let expunge_stream = session
-                    .expunge()
-                    .await
-                    .map_err(|e| format!("EXPUNGE failed: {e}"))?;
-                let _: Vec<_> = expunge_stream.collect().await;
-                Ok::<_, String>(())
-            })
-            .await
-            .map_err(|_| format!("EXPUNGE timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))??;
+            expunge_only(session, uid_set).await?;
         }
     }
 
     Ok(())
+}
+
+/// Remove the given messages, which carry \\Deleted, and no others.
+///
+/// A plain EXPUNGE clears out everything in the folder that has the flag, and
+/// another mail program may have flagged mail it means to keep for now. So it
+/// is only the fallback for servers without UID EXPUNGE, and only when the
+/// flag is on nothing else.
+async fn expunge_only(session: &mut ImapSession, uid_set: &str) -> Result<(), String> {
+    tokio::time::timeout(IMAP_CMD_TIMEOUT, async {
+        let by_uid = async {
+            let stream = session.uid_expunge(uid_set).await?;
+            let results: Vec<_> = stream.collect().await;
+            results.into_iter().collect::<Result<Vec<_>, _>>()
+        }
+        .await;
+        if by_uid.is_ok() {
+            return Ok(());
+        }
+        let flagged = session
+            .uid_search("DELETED")
+            .await
+            .map_err(|e| format!("UID SEARCH DELETED failed: {e}"))?;
+        if flagged.iter().any(|uid| !uid_set_contains(uid_set, *uid)) {
+            return Err("The server cannot remove single emails here, and other emails in the folder are marked as deleted. Nothing else was removed.".to_string());
+        }
+        let stream = session.expunge().await.map_err(|e| format!("EXPUNGE failed: {e}"))?;
+        let _: Vec<_> = stream.collect().await;
+        Ok(())
+    })
+    .await
+    .map_err(|_| format!("EXPUNGE timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))?
+}
+
+/// Whether an IMAP sequence set such as `3,7:9` names this UID.
+fn uid_set_contains(uid_set: &str, uid: u32) -> bool {
+    uid_set.split(',').any(|part| {
+        let (from, to) = part.split_once(':').unwrap_or((part, part));
+        matches!((from.trim().parse::<u32>(), to.trim().parse::<u32>()), (Ok(a), Ok(b)) if (a.min(b)..=a.max(b)).contains(&uid))
+    })
 }
 
 /// Flag messages as deleted and expunge them.
@@ -536,16 +567,7 @@ pub async fn delete_messages(
     .await
     .map_err(|_| format!("UID STORE +Deleted timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))??;
 
-    tokio::time::timeout(IMAP_CMD_TIMEOUT, async {
-        let expunge_stream = session
-            .expunge()
-            .await
-            .map_err(|e| format!("EXPUNGE failed: {e}"))?;
-        let _: Vec<_> = expunge_stream.collect().await;
-        Ok::<_, String>(())
-    })
-    .await
-    .map_err(|_| format!("EXPUNGE timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))??;
+    expunge_only(session, uid_set).await?;
 
     Ok(())
 }
@@ -1879,5 +1901,18 @@ fn format_address_list(addr: Option<&mail_parser::Address>) -> Option<String> {
         None
     } else {
         Some(parts.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod uid_set_tests {
+    use super::uid_set_contains;
+
+    #[test]
+    fn only_named_uids_are_in_the_set() {
+        assert!(uid_set_contains("3,7:9", 3));
+        assert!(uid_set_contains("3,7:9", 8));
+        assert!(!uid_set_contains("3,7:9", 4));
+        assert!(!uid_set_contains("3,7:9", 33));
     }
 }

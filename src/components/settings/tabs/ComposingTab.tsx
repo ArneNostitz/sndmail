@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { DELETE_SCOPE_SETTING, type DeleteScope } from "@/stores/deleteScopeStore";
 import { useUIStore } from "@/stores/uiStore";
 import { getSetting, setSetting } from "@/services/db/settings";
 import { Section } from "../SettingsSection";
@@ -21,6 +22,8 @@ export function ComposingTab() {
   const [requestReadReceipts, setRequestReadReceipts] = useState(false);
   const [readReceiptResponse, setReadReceiptResponse] = useState<"ask" | "always" | "never">("ask");
 
+  const [deleteScope, setDeleteScope] = useState<DeleteScope | "ask">("ask");
+
   useEffect(() => {
     async function load() {
       setUndoSendDelay((await getSetting("undo_send_delay_seconds")) ?? "5");
@@ -29,6 +32,8 @@ export function ComposingTab() {
       if (receiptResponse === "always" || receiptResponse === "never") {
         setReadReceiptResponse(receiptResponse);
       }
+      const scope = await getSetting(DELETE_SCOPE_SETTING);
+      if (scope === "newest" || scope === "conversation") setDeleteScope(scope);
     }
     load();
   }, []);
@@ -47,6 +52,11 @@ export function ComposingTab() {
   const handleReadReceiptResponseChange = useCallback(async (value: "ask" | "always" | "never") => {
     setReadReceiptResponse(value);
     await setSetting("read_receipt_response", value);
+  }, []);
+
+  const handleDeleteScopeChange = useCallback(async (value: DeleteScope | "ask") => {
+    setDeleteScope(value);
+    await setSetting(DELETE_SCOPE_SETTING, value);
   }, []);
 
   return (
@@ -111,6 +121,17 @@ export function ComposingTab() {
               { value: "manual", label: "Manually" },
             ]}
             onChange={setMarkAsReadBehavior}
+          />
+        </SettingRow>
+        <SettingRow label="Delete takes">
+          <SelectField
+            value={deleteScope}
+            options={[
+              { value: "ask", label: "Ask me" },
+              { value: "newest", label: "Newest email only" },
+              { value: "conversation", label: "Whole conversation" },
+            ]}
+            onChange={handleDeleteScopeChange}
           />
         </SettingRow>
       </Section>

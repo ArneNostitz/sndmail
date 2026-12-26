@@ -21,6 +21,7 @@ import { ThreadSummary } from "./ThreadSummary";
 import { ChatThread } from "./ChatThread";
 import { PastConversations } from "./PastConversations";
 import { useOwnAddresses } from "@/hooks/useOwnAddresses";
+import { useActiveLabel } from "@/hooks/useRouteNavigation";
 import { useThreadSummary } from "@/hooks/useThreadSummary";
 import { latestIncomingMessage, resolveReplyRecipients } from "@/utils/replyRecipients";
 import { SmartReplySuggestions } from "./SmartReplySuggestions";
@@ -114,6 +115,8 @@ export function ThreadView({ thread }: ThreadViewProps) {
   const [allowlistedSenders, setAllowlistedSenders] = useState<Set<string>>(new Set());
   const [restoringFromSpam, setRestoringFromSpam] = useState(false);
   const isSpam = thread.labelIds.includes("SPAM");
+  // Trash shows the deleted part of a conversation, everywhere else the rest
+  const inTrashView = useActiveLabel() === "trash";
 
   const handleNotSpam = async () => {
     if (!threadAccountId || restoringFromSpam) return;
@@ -157,9 +160,9 @@ export function ThreadView({ thread }: ThreadViewProps) {
     if (!threadAccountId) return;
     const merged = await getMergedThreadIds(threadAccountId, thread.id);
     setMergedIds(merged);
-    const all = await getMessagesForThreads(threadAccountId, [thread.id, ...merged]);
+    const all = await getMessagesForThreads(threadAccountId, [thread.id, ...merged], { trash: inTrashView });
     setMessages(all);
-  }, [threadAccountId, thread.id]);
+  }, [threadAccountId, thread.id, inTrashView]);
 
   useEffect(() => {
     if (!threadAccountId) return;
@@ -173,7 +176,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
     (async () => {
       try {
         const merged = await getMergedThreadIds(threadAccountId, thread.id);
-        const all = await getMessagesForThreads(threadAccountId, [thread.id, ...merged]);
+        const all = await getMessagesForThreads(threadAccountId, [thread.id, ...merged], { trash: inTrashView });
         if (!cancelled) { setMergedIds(merged); setMessages(all); }
       } catch (err) {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : String(err));
@@ -183,7 +186,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       }
     })();
     return () => { cancelled = true; clearTimeout(timeout); };
-  }, [threadAccountId, thread.id, loadAttempt, sentRefresh]);
+  }, [threadAccountId, thread.id, loadAttempt, sentRefresh, inTrashView]);
 
   // A sent reply is stored locally before this event fires, so reload directly
   // from SQLite and show it without waiting for the next provider sync.
@@ -213,7 +216,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       try {
         const recovered = await recoverMissingBodies(threadAccountId, messages);
         if (recovered && !cancelled) {
-          const refreshed = await getMessagesForThreads(threadAccountId, [thread.id, ...mergedIds]);
+          const refreshed = await getMessagesForThreads(threadAccountId, [thread.id, ...mergedIds], { trash: inTrashView });
           if (!cancelled) setMessages(refreshed);
         }
       } finally {
@@ -223,7 +226,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       console.warn("Could not recover missing email bodies:", error);
     });
     return () => { cancelled = true; };
-  }, [loading, threadAccountId, thread.id, messages, mergedIds]);
+  }, [loading, threadAccountId, thread.id, messages, mergedIds, inTrashView]);
 
   // Check per-sender allowlist (single batch query instead of N queries)
   useEffect(() => {
@@ -432,7 +435,11 @@ export function ThreadView({ thread }: ThreadViewProps) {
   useEffect(() => {
     const handler = () => { reloadMessages().catch(console.error); };
     window.addEventListener("sndmail-threads-merged", handler);
-    return () => window.removeEventListener("sndmail-threads-merged", handler);
+    window.addEventListener("sndmail-messages-deleted", handler);
+    return () => {
+      window.removeEventListener("sndmail-threads-merged", handler);
+      window.removeEventListener("sndmail-messages-deleted", handler);
+    };
   }, [reloadMessages]);
 
   // Listen for "View Source" event from context menu

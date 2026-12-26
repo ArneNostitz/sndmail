@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
-import { useThreadStore, type Thread } from "./threadStore";
+import { ARCHIVE_NOTE, TRASH_NOTE } from "@/utils/rowNote";
+import { ROW_NOTE_MS, useThreadStore, type Thread } from "./threadStore";
 
 const mockThread: Thread = {
   id: "thread-1",
@@ -277,6 +278,45 @@ describe("threadStore - animated removal", () => {
     useThreadStore.getState().beginThreadRemoval([]);
     vi.runAllTimers();
     expect(useThreadStore.getState().threads).toHaveLength(2);
+  });
+
+  it("holds a row with a note long enough to read it", () => {
+    useThreadStore.getState().beginThreadRemoval("thread-1", ARCHIVE_NOTE);
+    // A second action on the leaving row changes neither its note nor its time
+    useThreadStore.getState().beginThreadRemoval("thread-1", TRASH_NOTE);
+
+    vi.advanceTimersByTime(ROW_NOTE_MS - 1);
+    expect(useThreadStore.getState().threads).toHaveLength(2);
+    expect(useThreadStore.getState().rowNotes.get("thread-1")).toBe(ARCHIVE_NOTE);
+
+    vi.advanceTimersByTime(1);
+    expect(useThreadStore.getState().threads).toHaveLength(1);
+    expect(useThreadStore.getState().rowNotes.size).toBe(0);
+  });
+
+  it("notes a row that stays without removing it", () => {
+    useThreadStore.getState().showRowNote("thread-1", TRASH_NOTE);
+    // The reload that brings the row's next email must not cut the note short
+    useThreadStore.getState().setThreads([mockThread]);
+    expect(useThreadStore.getState().rowNotes.get("thread-1")).toBe(TRASH_NOTE);
+    vi.runAllTimers();
+    expect(useThreadStore.getState().rowNotes.size).toBe(0);
+    expect(useThreadStore.getState().threads).toHaveLength(1);
+  });
+
+  it("keeps a row whose removal was called off", () => {
+    useThreadStore.getState().beginThreadRemoval("thread-1", ARCHIVE_NOTE);
+    useThreadStore.getState().cancelThreadRemoval(["thread-1"]);
+    expect(useThreadStore.getState().removingThreadIds.size).toBe(0);
+    vi.runAllTimers();
+    expect(useThreadStore.getState().threads).toHaveLength(2);
+  });
+
+  it("leaves rows on their way out of a new selection", () => {
+    useThreadStore.setState({ visibleThreadIds: ["thread-1", "thread-2"] });
+    useThreadStore.getState().beginThreadRemoval("thread-1", ARCHIVE_NOTE);
+    useThreadStore.getState().selectAll();
+    expect([...useThreadStore.getState().selectedThreadIds]).toEqual(["thread-2"]);
   });
 
   it("clears pending removals when the list is replaced", () => {

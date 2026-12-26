@@ -1,7 +1,7 @@
 import type { FilterCriteria, FilterActions } from "../db/filters";
 import { getEnabledFiltersForAccount } from "../db/filters";
 import type { ParsedMessage } from "../gmail/messageParser";
-import { addThreadLabel, removeThreadLabel, markThreadRead, starThread } from "../emailActions";
+import { addThreadLabel, removeThreadLabel, markThreadRead, starThread, trashThread } from "../emailActions";
 
 /**
  * Check if a parsed message matches the given filter criteria.
@@ -106,11 +106,17 @@ export async function applyFiltersToMessages(
 
   // Group actions by threadId so we can batch modifications
   const threadActions = new Map<string, FilterResult>();
+  // Deleting is per message: a rule about one sender must not take the replies
+  // of others in the same conversation
+  const trashIds = new Map<string, Set<string>>();
 
   for (const msg of messages) {
     for (const { criteria, actions } of parsedFilters) {
       if (messageMatchesFilter(msg, criteria)) {
-        const result = computeFilterActions(actions);
+        if (actions.trash) {
+          trashIds.set(msg.threadId, (trashIds.get(msg.threadId) ?? new Set()).add(msg.id));
+        }
+        const result = computeFilterActions({ ...actions, trash: false });
         const existing = threadActions.get(msg.threadId);
         if (existing) {
           // Merge results
@@ -150,6 +156,9 @@ export async function applyFiltersToMessages(
         if (result.star) {
           await starThread(accountId, threadId, [], true);
         }
+
+        const binned = trashIds.get(threadId);
+        if (binned) await trashThread(accountId, threadId, [...binned]);
       } catch (err) {
         console.error(`Failed to apply filter actions to thread ${threadId}:`, err);
       }

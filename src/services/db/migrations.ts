@@ -869,6 +869,20 @@ export const MIGRATIONS = [
       UPDATE threads SET merged_into = NULL, merged_by = NULL WHERE merged_by = 'subject';
     `,
   },
+  {
+    version: 36,
+    description: "Single messages can be in Trash",
+    sql: `
+      -- Labels belong to a conversation, so deleting one mail took the whole
+      -- conversation with it. This names the messages binned on their own.
+      CREATE TABLE IF NOT EXISTS trashed_messages (
+        account_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        PRIMARY KEY (account_id, message_id),
+        FOREIGN KEY (account_id, message_id) REFERENCES messages(account_id, id) ON DELETE CASCADE
+      ) WITHOUT ROWID;
+    `,
+  },
 ];
 
 /**

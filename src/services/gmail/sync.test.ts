@@ -11,6 +11,10 @@ vi.mock("../db/threads", () => ({
 vi.mock("../db/messages", () => ({
   upsertMessage: vi.fn(),
 }));
+vi.mock("../db/trashedMessages", () => ({
+  binMessages: vi.fn(),
+  clearBinnedMessages: vi.fn(),
+}));
 vi.mock("../db/attachments", () => ({
   upsertAttachment: vi.fn(),
 }));

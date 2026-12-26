@@ -18,6 +18,7 @@ import { parseGmailMessage, type ParsedMessage } from "./messageParser";
 import { upsertLabel } from "../db/labels";
 import { upsertThread, setThreadLabels } from "../db/threads";
 import { upsertMessage } from "../db/messages";
+import { binMessages, clearBinnedMessages } from "../db/trashedMessages";
 import { upsertAttachment } from "../db/attachments";
 import { updateAccountSyncState } from "../db/accounts";
 import { shouldNotifyForMessage, queueNewEmailNotification } from "../notifications/notificationManager";
@@ -53,20 +54,24 @@ async function processAndStoreThread(
   client?: GmailClient,
   autoArchiveCategories?: Set<string>,
 ): Promise<void> {
-  const lastMessage = parsedMessages[parsedMessages.length - 1]!;
-  const firstMessage = parsedMessages[0]!;
+  // Mail binned on its own says nothing about the conversation it left
+  const kept = parsedMessages.filter((m) => !m.labelIds.includes("TRASH"));
+  const shown = kept.length > 0 ? kept : parsedMessages;
+  const binned = parsedMessages.filter((m) => !shown.includes(m));
+  const lastMessage = shown[shown.length - 1]!;
+  const firstMessage = shown[0]!;
 
   const allLabelIds = new Set<string>();
-  for (const msg of parsedMessages) {
+  for (const msg of shown) {
     for (const lid of msg.labelIds) {
       allLabelIds.add(lid);
     }
   }
 
-  const isRead = parsedMessages.every((m) => m.isRead);
-  const isStarred = parsedMessages.some((m) => m.isStarred);
+  const isRead = shown.every((m) => m.isRead);
+  const isStarred = shown.some((m) => m.isStarred);
   const isImportant = allLabelIds.has("IMPORTANT");
-  const hasAttachments = parsedMessages.some((m) => m.hasAttachments);
+  const hasAttachments = shown.some((m) => m.hasAttachments);
 
   await upsertThread({
     id: thread.id,
@@ -74,7 +79,7 @@ async function processAndStoreThread(
     subject: firstMessage.subject,
     snippet: lastMessage.snippet,
     lastMessageAt: lastMessage.date,
-    messageCount: parsedMessages.length,
+    messageCount: shown.length,
     isRead,
     isStarred,
     isImportant,
@@ -87,7 +92,7 @@ async function processAndStoreThread(
     try {
       const { shouldKeepSentLabel, cachedOwnAddresses } = await import("@/services/gmail/sentPrune");
       const own = await cachedOwnAddresses(accountId);
-      if (!shouldKeepSentLabel(parsedMessages, own)) allLabelIds.delete("SENT");
+      if (!shouldKeepSentLabel(shown, own)) allLabelIds.delete("SENT");
     } catch (err) {
       console.warn("Could not check Sent placement:", err);
     }
@@ -180,6 +185,9 @@ async function processAndStoreThread(
       }),
     ));
   }));
+
+  await clearBinnedMessages(accountId, thread.id);
+  if (binned.length > 0) await binMessages(accountId, thread.id, binned.map((m) => m.id));
 
   // Rejoin conversations Gmail split — by the headers where they link, and by
   // subject plus a shared correspondent where they do not

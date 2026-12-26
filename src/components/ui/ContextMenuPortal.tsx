@@ -8,10 +8,9 @@ import { listedAccountIds, useAccountStore } from "@/stores/accountStore";
 import { getActiveLabel, navigateToLabel } from "@/router/navigate";
 import { useComposerStore } from "@/stores/composerStore";
 import { useLabelStore } from "@/stores/labelStore";
-import { archiveThread, trashThread, permanentDeleteThread, markThreadRead, starThread, spamThread, addThreadLabel, removeThreadLabel, runBulkAction, type BulkTarget } from "@/services/emailActions";
-import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
-import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
-import { getGmailClient } from "@/services/gmail/tokenManager";
+import { archiveThread, markThreadRead, starThread, spamThread, addThreadLabel, removeThreadLabel, runBulkAction, type BulkTarget } from "@/services/emailActions";
+import { pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
+import { deleteConversations, deleteOneMessage } from "@/services/deleteMail";
 import { snoozeThread } from "@/services/snooze/snoozeManager";
 import { getEnabledQuickStepsForAccount, type DbQuickStep } from "@/services/db/quickSteps";
 import { executeQuickStep } from "@/services/quickSteps/executor";
@@ -50,12 +49,13 @@ import { recipientHeadersFromMessages } from "@/utils/resolveFromAddress";
 import { latestIncomingMessage, resolveReplyRecipients } from "@/utils/replyRecipients";
 import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
 import { getMessagesForThread } from "@/services/db/messages";
-import { confirmDelete } from "@/utils/confirmDelete";
 import { createMailLink } from "@/utils/mailLink";
 import { notify, reportError } from "@/stores/toastStore";
 import { getIncompleteTaskCount, getTasksForThread, insertTask } from "@/services/db/tasks";
 import { extractTask } from "@/services/ai/taskExtraction";
 import { createListMessageLink } from "@/services/links/listMessageLink";
+import { ARCHIVE_NOTE, SNOOZE_NOTE, SPAM_NOTE, moveNote } from "@/utils/rowNote";
+import { undoable } from "@/services/undo";
 
 function buildQuote(msg: { from_name: string | null; from_address: string | null; date: string | number; body_html: string | null; body_text: string | null }): string {
   const date = formatDateTime(msg.date);
@@ -86,7 +86,7 @@ export function ContextMenuPortal() {
           onSnooze={async (until) => {
             for (const target of snoozeTarget.threads) {
               await snoozeThread(target.accountId, target.id, until);
-              useThreadStore.getState().removeThread(target.id);
+              useThreadStore.getState().beginThreadRemoval(target.id, SNOOZE_NOTE);
             }
             setSnoozeTarget(null);
           }}
@@ -127,7 +127,7 @@ export function ContextMenuPortal() {
           onSnooze={async (until) => {
             for (const target of snoozeTarget.threads) {
               await snoozeThread(target.accountId, target.id, until);
-              useThreadStore.getState().removeThread(target.id);
+              useThreadStore.getState().beginThreadRemoval(target.id, SNOOZE_NOTE);
             }
             setSnoozeTarget(null);
           }}
@@ -290,7 +290,6 @@ function ThreadMenu({
     threads.find((t) => t.id === id)?.accountId || threadAccountId;
 
   const isTrashView = activeLabel === "trash";
-  const isDraftsView = activeLabel === "drafts";
   const isSpamView = activeLabel === "spam";
 
   // For single thread: show current state. For multi: be generic
@@ -377,31 +376,16 @@ function ThreadMenu({
     targetIds.map((threadId) => ({ accountId: accountFor(threadId), threadId }));
 
   const handleArchive = async () => {
+    const undo = undoable(ARCHIVE_NOTE, targetIds.length);
     await runBulkAction(
       targets(),
-      ({ accountId, threadId }) => archiveThread(accountId, threadId, []),
-      { removes: true },
+      ({ accountId, threadId }) => archiveThread(accountId, threadId, [], undo),
+      { removes: ARCHIVE_NOTE },
     );
   };
 
-  const handleDelete = async () => {
-    if (!(await confirmDelete(targetIds.length, isTrashView))) return;
-    await runBulkAction(
-      targets(),
-      async ({ accountId, threadId }) => {
-        if (isTrashView) {
-          await permanentDeleteThread(accountId, threadId, []);
-          await deleteThreadFromDb(accountId, threadId);
-        } else if (isDraftsView) {
-          const client = await getGmailClient(accountId);
-          await deleteDraftsForThread(client, accountId, threadId);
-        } else {
-          await trashThread(accountId, threadId, []);
-        }
-      },
-      { removes: true },
-    );
-  };
+  const handleDelete = () => deleteConversations(targets());
+  const handleDeleteWhole = () => deleteConversations(targets(), { whole: true });
 
   const handleToggleRead = async () => {
     for (const id of targetIds) {
@@ -434,8 +418,9 @@ function ThreadMenu({
   };
 
   const handleSpam = async () => {
+    const undo = undoable(isSpamView ? moveNote("INBOX") : SPAM_NOTE, targetIds.length);
     for (const id of targetIds) {
-      await spamThread(accountFor(id), id, [], !isSpamView);
+      await spamThread(accountFor(id), id, [], !isSpamView, undo);
     }
   };
 
@@ -564,6 +549,12 @@ function ThreadMenu({
       danger: isTrashView,
       action: handleDelete,
     },
+    ...(isTrashView ? [] : [{
+      id: "delete-conversation",
+      label: isMulti ? "Delete Whole Conversations" : "Delete Whole Conversation",
+      icon: Trash2,
+      action: handleDeleteWhole,
+    } as ContextMenuItem]),
     {
       id: "toggle-read",
       label: isRead ? "Mark as Unread" : "Mark as Read",
@@ -849,6 +840,12 @@ function MessageMenu({
             },
           },
           { id: "sep-2", label: "", separator: true },
+          {
+            id: "delete-message",
+            label: "Delete This Email",
+            icon: Trash2,
+            action: () => deleteOneMessage(accountId, threadId, messageId),
+          },
           {
             id: "view-source",
             label: "View Source",

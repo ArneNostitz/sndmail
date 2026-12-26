@@ -147,7 +147,7 @@ describe("threads service - unified inbox queries", () => {
     const { sql, params } = lastSelect();
     expect(sql).toContain("COALESCE(");
     expect(sql).toContain("MAX(received.date)");
-    expect(sql).toContain("LOWER(TRIM(COALESCE(received.from_address, ''))) NOT IN ($3)");
+    expect(sql).toContain("NOT COALESCE(received.sent_by_me, LOWER(TRIM(COALESCE(received.from_address, ''))) IN ($3))");
     expect(sql).toContain("received.is_read_receipt = 0");
     expect(sql).toContain("t.last_message_at\n  ) DESC");
     expect(sql).toContain(") AS inbox_message_at");
@@ -160,7 +160,7 @@ describe("threads service - unified inbox queries", () => {
     expect(sql).toContain("LEFT JOIN messages pm ON pm.id = (");
     expect(sql).toContain("pm.account_id = t.account_id AND pm.thread_id = t.id");
     expect(sql).toContain("candidate.account_id = t.account_id AND candidate.thread_id = t.id");
-    expect(sql).toContain("LOWER(TRIM(COALESCE(candidate.from_address, ''))) NOT IN ($3)");
+    expect(sql).toContain("NOT COALESCE(candidate.sent_by_me, LOWER(TRIM(COALESCE(candidate.from_address, ''))) IN ($3))");
     expect(sql).toContain("candidate.is_read_receipt = 0");
     expect(sql).toContain("ORDER BY candidate.date DESC, candidate.id DESC");
     expect(sql).toContain("pm.snippet AS peer_snippet");
@@ -208,7 +208,7 @@ describe("threads service - unified inbox queries", () => {
     await getThreadsForCategoryAcrossAccounts(["a"], "Primary", 50, 0, ["me@x.com"]);
     const { sql, params } = lastSelect();
     expect(sql).toContain("MAX(received.date)");
-    expect(sql).toContain("NOT IN ($2)");
+    expect(sql).toContain("IN ($2))");
     expect(sql).toContain("AS inbox_message_at");
     expect(params).toEqual(["a", "me@x.com", 50, 0]);
   });
@@ -274,7 +274,7 @@ describe("threads service - naming the other party", () => {
     await getThreadsForAccounts(["a"], "INBOX", 50, 0, ["me@x.com", "alias@y.com"]);
     const { sql, params } = lastSelect();
     expect(sql).toContain("peer_address");
-    expect(sql).toContain("NOT IN ($3, $4)");
+    expect(sql).toContain("IN ($3, $4))");
     expect(sql).toContain("LIMIT $5 OFFSET $6");
     expect(params).toEqual(["a", "INBOX", "me@x.com", "alias@y.com", 50, 0]);
   });
@@ -291,7 +291,7 @@ describe("threads service - naming the other party", () => {
     const { sql, params } = lastSelect();
     expect(sql).toContain("t.account_id IN ($1, $2)");
     expect(sql).toContain("tc.category = $3");
-    expect(sql).toContain("NOT IN ($4)");
+    expect(sql).toContain("IN ($4))");
     expect(sql).toContain("LIMIT $5 OFFSET $6");
     expect(params).toEqual(["a", "b", "Promotions", "me@x.com", 25, 5]);
   });
@@ -299,7 +299,7 @@ describe("threads service - naming the other party", () => {
   it("numbers placeholders correctly for the Primary query", async () => {
     await getThreadsForCategoryAcrossAccounts(["a"], "Primary", 50, 0, ["me@x.com"]);
     const { sql, params } = lastSelect();
-    expect(sql).toContain("NOT IN ($2)");
+    expect(sql).toContain("IN ($2))");
     expect(sql).toContain("LIMIT $3 OFFSET $4");
     expect(params).toEqual(["a", "me@x.com", 50, 0]);
   });
@@ -417,7 +417,7 @@ describe("threads service - combined Inbox + Sent view", () => {
   it("numbers the peer parameters after the labels", async () => {
     await getThreadsForAccounts(["a"], ["INBOX", "SENT"], 50, 0, ["me@x.com"]);
     const { sql, params } = lastSelect();
-    expect(sql).toContain("NOT IN ($4)");
+    expect(sql).toContain("IN ($4))");
     expect(sql).toContain("LIMIT $5 OFFSET $6");
     expect(params).toEqual(["a", "INBOX", "SENT", "me@x.com", 50, 0]);
   });

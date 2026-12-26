@@ -42,7 +42,7 @@ export function AccountSwitcher({
 
   const activeAccount = accounts.find((a) => a.id === activeAccountId);
 
-  // Instant delivery, summarised for what the tooltip is about: one account,
+  // The push connection, summarised for what the tooltip is about: one account,
   // or every listed one when the inbox is unified
   const idleStatuses = useIdleStatusStore((s) => s.statuses);
   const idleSummary = useMemo(() => {
@@ -55,9 +55,9 @@ export function AccountSwitcher({
     if (states.length === 1) {
       return { state: states[0]!, label: describeIdleState(states[0]) };
     }
-    if (connected === states.length) return { state: "connected" as IdleState, label: "Instant delivery on" };
+    if (connected === states.length) return { state: "connected" as IdleState, label: describeIdleState("connected") };
     if (states.some((st) => st === "connecting")) return { state: "connecting" as IdleState, label: `Connecting… ${connected}/${states.length} live` };
-    if (connected > 0) return { state: "failed" as IdleState, label: `Instant delivery on ${connected}/${states.length}` };
+    if (connected > 0) return { state: "failed" as IdleState, label: `${connected} of ${states.length} mailboxes live` };
     return { state: states.includes("failed") ? "failed" as IdleState : "off" as IdleState, label: describeIdleState(states.includes("failed") ? "failed" : "off") };
   }, [idleStatuses, unifiedInbox, accounts, activeAccount]);
   // Unified only makes sense with more than one mailbox to unify

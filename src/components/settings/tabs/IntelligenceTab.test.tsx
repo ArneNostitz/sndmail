@@ -10,6 +10,7 @@ vi.mock("@/services/db/settings", () => ({
   getSecureSetting: vi.fn(async () => null),
   setSecureSetting: vi.fn(async () => {}),
 }));
+vi.mock("../SemanticSearchSettings", () => ({ SemanticSearchSettings: () => <div>local search</div> }));
 vi.mock("@/services/ai/providerManager", () => ({ clearProviderClients: vi.fn() }));
 
 import { useAccountStore } from "@/stores/accountStore";
@@ -45,12 +46,15 @@ describe("IntelligenceTab", () => {
     fireEvent.click(master);
 
     await waitFor(() => expect(setSetting).toHaveBeenCalledWith("ai_enabled", "false"));
+    // Nothing left to configure, and local search is not an AI provider feature
+    expect(screen.queryByText("AI Provider")).not.toBeInTheDocument();
+    expect(screen.getByText("local search")).toBeInTheDocument();
   });
 
   it("auto-archives a category", async () => {
     render(<IntelligenceTab />);
 
-    fireEvent.click(screen.getByRole("switch", { name: "Auto-archive Promotions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Promotions" }));
 
     await waitFor(() =>
       expect(setSetting).toHaveBeenCalledWith("auto_archive_categories", "Promotions"),

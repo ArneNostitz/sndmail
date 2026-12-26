@@ -1,19 +1,35 @@
 import type { FilterCriteria, FilterActions } from "../db/filters";
 import { getEnabledFiltersForAccount } from "../db/filters";
 import type { ParsedMessage } from "../gmail/messageParser";
-import { addThreadLabel, removeThreadLabel, markThreadRead, starThread } from "../emailActions";
+import { isFullAddress } from "@/utils/emailUtils";
+import {
+  addThreadLabel,
+  removeThreadLabel,
+  markThreadRead,
+  starThread,
+  moveImapThread,
+  archiveThread,
+  trashThread,
+} from "../emailActions";
+import { getAccount } from "../db/accounts";
+import { reportError } from "@/stores/toastStore";
 
 /**
  * Check if a parsed message matches the given filter criteria.
- * All set criteria must match (AND logic). Matching is case-insensitive substring.
+ * All set criteria must match (AND logic). Matching is case-insensitive substring,
+ * except that a complete address in From means exactly that sender: as a
+ * substring, bob@x.com also matched notbob@x.com.
  */
 export function messageMatchesFilter(
   message: ParsedMessage,
   criteria: FilterCriteria,
 ): boolean {
   if (criteria.from) {
+    if (isFullAddress(criteria.from)) {
+      if ((message.fromAddress ?? "").trim().toLowerCase() !== criteria.from.trim().toLowerCase()) return false;
+    }
     const fromStr = `${message.fromName ?? ""} ${message.fromAddress ?? ""}`.toLowerCase();
-    if (!fromStr.includes(criteria.from.toLowerCase())) return false;
+    if (!fromStr.includes(criteria.from.trim().toLowerCase())) return false;
   }
 
   if (criteria.to) {
@@ -81,8 +97,36 @@ export function computeFilterActions(actions: FilterActions): FilterResult {
 }
 
 /**
+ * IMAP has folders, not labels, so a message goes to exactly one place: Trash,
+ * else the rule's label (a folder), else the archive. Only `messageIds` (the
+ * new inbox mail) are touched, never the thread's copies in Sent.
+ */
+async function applyImapFilterResult(
+  accountId: string,
+  threadId: string,
+  messageIds: string[],
+  binned: Set<string>,
+  result: FilterResult,
+): Promise<void> {
+  // A refusal is reported by the action itself
+  // Flags first: a move gives the message a new UID
+  if (result.markRead) await markThreadRead(accountId, threadId, messageIds, true);
+  if (result.star) await starThread(accountId, threadId, messageIds, true);
+
+  const folderLabel = result.addLabelIds.find((id) => id !== "STARRED");
+  if (binned.size > 0) await trashThread(accountId, threadId, [...binned]);
+  const rest = messageIds.filter((id) => !binned.has(id));
+  if (rest.length === 0) return;
+  if (folderLabel) {
+    await moveImapThread(accountId, threadId, rest, folderLabel);
+  } else if (result.removeLabelIds.includes("INBOX")) {
+    await archiveThread(accountId, threadId, rest);
+  }
+}
+
+/**
  * Apply all enabled filters to a set of new messages for the given account.
- * Modifies threads via the Gmail API and updates local DB.
+ * Modifies threads through emailActions (Gmail or IMAP) and updates local DB.
  */
 export async function applyFiltersToMessages(
   accountId: string,
@@ -106,11 +150,17 @@ export async function applyFiltersToMessages(
 
   // Group actions by threadId so we can batch modifications
   const threadActions = new Map<string, FilterResult>();
+  // Deleting is per message: a rule about one sender must not take the replies
+  // of others in the same conversation
+  const trashIds = new Map<string, Set<string>>();
 
   for (const msg of messages) {
     for (const { criteria, actions } of parsedFilters) {
       if (messageMatchesFilter(msg, criteria)) {
-        const result = computeFilterActions(actions);
+        if (actions.trash) {
+          trashIds.set(msg.threadId, (trashIds.get(msg.threadId) ?? new Set()).add(msg.id));
+        }
+        const result = computeFilterActions({ ...actions, trash: false });
         const existing = threadActions.get(msg.threadId);
         if (existing) {
           // Merge results
@@ -126,6 +176,9 @@ export async function applyFiltersToMessages(
     }
   }
 
+  if (threadActions.size === 0) return;
+  const isImap = (await getAccount(accountId))?.provider === "imap";
+
   // Apply combined actions per thread in parallel
   await Promise.allSettled(
     [...threadActions].map(async ([threadId, result]) => {
@@ -133,6 +186,12 @@ export async function applyFiltersToMessages(
       const removeLabels = [...new Set(result.removeLabelIds)];
 
       try {
+        if (isImap) {
+          const messageIds = messages.filter((m) => m.threadId === threadId).map((m) => m.id);
+          await applyImapFilterResult(accountId, threadId, messageIds, trashIds.get(threadId) ?? new Set(), result);
+          return;
+        }
+
         // Apply label changes via provider
         for (const labelId of addLabels) {
           await addThreadLabel(accountId, threadId, labelId);
@@ -150,8 +209,11 @@ export async function applyFiltersToMessages(
         if (result.star) {
           await starThread(accountId, threadId, [], true);
         }
+
+        const binned = trashIds.get(threadId);
+        if (binned) await trashThread(accountId, threadId, [...binned]);
       } catch (err) {
-        console.error(`Failed to apply filter actions to thread ${threadId}:`, err);
+        reportError("Mail rule failed", err);
       }
     }),
   );

@@ -5,6 +5,8 @@ import { ActionBar } from "./ActionBar";
 import { getMessagesForThreads, type DbMessage } from "@/services/db/messages";
 import { useAccountStore } from "@/stores/accountStore";
 import { useUIStore } from "@/stores/uiStore";
+import { useShortcutStore } from "@/stores/shortcutStore";
+import { matchesKey } from "@/utils/shortcutKeys";
 import { useThreadStore, type Thread } from "@/stores/threadStore";
 import { getMergedThreadIds, unmergeThread } from "@/services/db/threads";
 import { useComposerStore } from "@/stores/composerStore";
@@ -21,6 +23,7 @@ import { ThreadSummary } from "./ThreadSummary";
 import { ChatThread } from "./ChatThread";
 import { PastConversations } from "./PastConversations";
 import { useOwnAddresses } from "@/hooks/useOwnAddresses";
+import { isSentByMe } from "@/services/accounts/sentByMe";
 import { useThreadSummary } from "@/hooks/useThreadSummary";
 import { latestIncomingMessage, resolveReplyRecipients } from "@/utils/replyRecipients";
 import { SmartReplySuggestions } from "./SmartReplySuggestions";
@@ -28,6 +31,13 @@ import { InlineReply } from "./InlineReply";
 import { ContactSidebar, DetailsPlaceholder } from "./ContactSidebar";
 import { ResizableDetailsPane } from "@/components/layout/ResizableDetailsPane";
 import { TaskSidebar } from "@/components/tasks/TaskSidebar";
+import { ThreadTasksSection } from "@/components/tasks/ThreadTasksSection";
+import { SubjectWithTodos } from "@/components/tasks/SubjectWithTodos";
+import { TodoLinkLines } from "@/components/tasks/TodoLinkLines";
+import { useThreadTodos } from "@/hooks/useThreadTodos";
+import { useRevealTodo } from "@/hooks/useRevealTodo";
+import { useTaskStore } from "@/stores/taskStore";
+import { SHOW_TODO_EVENT } from "@/services/tasks/taskSource";
 import { AiTaskExtractDialog } from "@/components/tasks/AiTaskExtractDialog";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { MessageSkeleton } from "@/components/ui/Skeleton";
@@ -40,6 +50,9 @@ import { recoverMissingBodies } from "@/services/threads/recoverMissingBodies";
 import { SpamBanner } from "./SpamBanner";
 import { reportError, notify } from "@/stores/toastStore";
 import { useMailLinkStore } from "@/stores/mailLinkStore";
+import { useLabelStore, userLabelsOf } from "@/stores/labelStore";
+import { useActiveLabel } from "@/hooks/useRouteNavigation";
+import { LabelChips } from "@/components/labels/LabelChips";
 
 import { Tooltip } from "@/components/ui/Tooltip";
 interface ThreadViewProps {
@@ -112,8 +125,19 @@ export function ThreadView({ thread }: ThreadViewProps) {
   // null = not yet loaded; defer iframe rendering until setting is known
   const [blockImages, setBlockImages] = useState<boolean | null>(null);
   const [allowlistedSenders, setAllowlistedSenders] = useState<Set<string>>(new Set());
+  const labelsByAccount = useLabelStore((s) => s.labelsByAccount);
+  const accountLabelsLoaded = !!threadAccountId && !!labelsByAccount[threadAccountId];
+  // A pop-out window has no sidebar to load them
+  useEffect(() => {
+    if (threadAccountId && !accountLabelsLoaded) void useLabelStore.getState().loadAccountLabels([threadAccountId]);
+  }, [threadAccountId, accountLabelsLoaded]);
+  const activeLabel = useActiveLabel();
+  const threadLabels = userLabelsOf(labelsByAccount, threadAccountId ?? "", thread.labelIds)
+    .filter((l) => l.id !== activeLabel);
   const [restoringFromSpam, setRestoringFromSpam] = useState(false);
   const isSpam = thread.labelIds.includes("SPAM");
+  // Trash shows the deleted part of a conversation, everywhere else the rest
+  const inTrashView = activeLabel === "trash";
 
   const handleNotSpam = async () => {
     if (!threadAccountId || restoringFromSpam) return;
@@ -157,9 +181,9 @@ export function ThreadView({ thread }: ThreadViewProps) {
     if (!threadAccountId) return;
     const merged = await getMergedThreadIds(threadAccountId, thread.id);
     setMergedIds(merged);
-    const all = await getMessagesForThreads(threadAccountId, [thread.id, ...merged]);
+    const all = await getMessagesForThreads(threadAccountId, [thread.id, ...merged], { trash: inTrashView });
     setMessages(all);
-  }, [threadAccountId, thread.id]);
+  }, [threadAccountId, thread.id, inTrashView]);
 
   useEffect(() => {
     if (!threadAccountId) return;
@@ -173,7 +197,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
     (async () => {
       try {
         const merged = await getMergedThreadIds(threadAccountId, thread.id);
-        const all = await getMessagesForThreads(threadAccountId, [thread.id, ...merged]);
+        const all = await getMessagesForThreads(threadAccountId, [thread.id, ...merged], { trash: inTrashView });
         if (!cancelled) { setMergedIds(merged); setMessages(all); }
       } catch (err) {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : String(err));
@@ -183,7 +207,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       }
     })();
     return () => { cancelled = true; clearTimeout(timeout); };
-  }, [threadAccountId, thread.id, loadAttempt, sentRefresh]);
+  }, [threadAccountId, thread.id, loadAttempt, sentRefresh, inTrashView]);
 
   // A sent reply is stored locally before this event fires, so reload directly
   // from SQLite and show it without waiting for the next provider sync.
@@ -213,7 +237,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       try {
         const recovered = await recoverMissingBodies(threadAccountId, messages);
         if (recovered && !cancelled) {
-          const refreshed = await getMessagesForThreads(threadAccountId, [thread.id, ...mergedIds]);
+          const refreshed = await getMessagesForThreads(threadAccountId, [thread.id, ...mergedIds], { trash: inTrashView });
           if (!cancelled) setMessages(refreshed);
         }
       } finally {
@@ -223,7 +247,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       console.warn("Could not recover missing email bodies:", error);
     });
     return () => { cancelled = true; };
-  }, [loading, threadAccountId, thread.id, messages, mergedIds]);
+  }, [loading, threadAccountId, thread.id, messages, mergedIds, inTrashView]);
 
   // Check per-sender allowlist (single batch query instead of N queries)
   useEffect(() => {
@@ -403,14 +427,15 @@ export function ThreadView({ thread }: ThreadViewProps) {
         target.tagName === "TEXTAREA" ||
         target.isContentEditable;
       if (isInputFocused) return;
+      const { keyMap } = useShortcutStore.getState();
 
-      if (e.key === "ArrowDown") {
+      if (matchesKey(keyMap["nav.msgNext"], e)) {
         e.preventDefault();
         setFocusedMsgIdx((prev) => {
           const next = prev + 1;
           return next < messages.length ? next : prev;
         });
-      } else if (e.key === "ArrowUp") {
+      } else if (matchesKey(keyMap["nav.msgPrev"], e)) {
         e.preventDefault();
         setFocusedMsgIdx((prev) => {
           const next = prev - 1;
@@ -432,7 +457,11 @@ export function ThreadView({ thread }: ThreadViewProps) {
   useEffect(() => {
     const handler = () => { reloadMessages().catch(console.error); };
     window.addEventListener("sndmail-threads-merged", handler);
-    return () => window.removeEventListener("sndmail-threads-merged", handler);
+    window.addEventListener("sndmail-messages-deleted", handler);
+    return () => {
+      window.removeEventListener("sndmail-threads-merged", handler);
+      window.removeEventListener("sndmail-messages-deleted", handler);
+    };
   }, [reloadMessages]);
 
   // Listen for "View Source" event from context menu
@@ -467,6 +496,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       threadId: msg.thread_id,
       accountId: msg.account_id,
       fromAddress: msg.from_address,
+      sentByMe: msg.sent_by_me,
       fromName: msg.from_name,
       replyTo: msg.reply_to,
       toAddresses: msg.to_addresses,
@@ -484,8 +514,30 @@ export function ThreadView({ thread }: ThreadViewProps) {
       threadId: msg.thread_id,
       text: request.text,
       contextMenu: request.contextMenu,
+      messageId: msg.id,
+      rfcMessageId: msg.message_id_header,
+      getAnchor: request.getAnchor,
     });
   }, [openMenu]);
+
+  // Tasks made from this conversation: marked in the text, listed beside it
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const todoThreadIds = useMemo(() => [thread.id, ...mergedIds], [thread.id, mergedIds]);
+  useThreadTodos(threadAccountId, todoThreadIds, messages);
+  const revealTask = useTaskStore((s) => s.revealTask);
+  const revealHere = !loading && !!revealTask && revealTask.thread_account_id === threadAccountId &&
+    !!revealTask.thread_id && todoThreadIds.includes(revealTask.thread_id);
+  useRevealTodo(rootRef, revealHere ? revealTask : null, () => useTaskStore.getState().requestReveal(null));
+
+  // A task just made, or its text clicked, needs a list open to be seen in
+  useEffect(() => {
+    const handler = () => {
+      const ui = useUIStore.getState();
+      if (!ui.contactSidebarVisible && !ui.taskSidebarVisible) ui.setContactSidebarVisible(true);
+    };
+    window.addEventListener(SHOW_TODO_EVENT, handler);
+    return () => window.removeEventListener(SHOW_TODO_EVENT, handler);
+  }, []);
 
   const handleExport = useCallback(async () => {
     if (messages.length === 0) return;
@@ -569,7 +621,8 @@ export function ThreadView({ thread }: ThreadViewProps) {
   const peerName = pinnedPeer?.name ?? (peerMessage ? peerMessage.from_name : null);
 
   return (
-    <div className="flex h-full w-full min-w-0 flex-1 @container relative">
+    <div ref={rootRef} className="flex h-full w-full min-w-0 flex-1 @container relative">
+      <TodoLinkLines rootRef={rootRef} />
       <div className="flex flex-col flex-1 min-w-0">
         {/* Unified action bar */}
         <ActionBar
@@ -623,15 +676,20 @@ export function ThreadView({ thread }: ThreadViewProps) {
         <div className="px-5 py-4 border-b border-border-secondary flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h1 className="text-xl font-semibold tracking-tight text-text-primary flex items-center gap-2">
-              {thread.subject ?? "(No subject)"}
+              <SubjectWithTodos
+                subject={thread.subject}
+                accountId={threadAccountId}
+                threadId={thread.id}
+              />
               {thread.isMuted && (
                 <Tooltip content="Muted"><span className="text-text-secondary shrink-0" >
                   <VolumeX size={16} />
                 </span></Tooltip>
               )}
             </h1>
-            <div className="text-xs text-text-tertiary mt-1">
-              {messages.length} message{messages.length !== 1 ? "s" : ""} in this thread
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-text-tertiary">
+              <span>{messages.length} message{messages.length !== 1 ? "s" : ""} in this thread</span>
+              <LabelChips labels={threadLabels} />
             </div>
           </div>
           {/* Summaries are made when asked for, never on open — see useThreadSummary */}
@@ -695,9 +753,9 @@ export function ThreadView({ thread }: ThreadViewProps) {
                   senderAllowlisted={msg.from_address ? allowlistedSenders.has(msg.from_address) : false}
                   isSpam={isSpam}
                   ownAddresses={ownAddresses}
-                  previousSentMessage={msg.from_address && ownAddresses.has(msg.from_address.toLowerCase())
+                  previousSentMessage={isSentByMe(msg, ownAddresses)
                     ? undefined
-                    : [...messages.slice(0, i)].reverse().find((candidate) => candidate.from_address && ownAddresses.has(candidate.from_address.toLowerCase()))}
+                    : [...messages.slice(0, i)].reverse().find((candidate) => isSentByMe(candidate, ownAddresses))}
                   isSearchMatch={searchMatch?.messageIds.has(msg.id)}
                   highlightTerms={bodySearchTerms}
                   onContextMenu={(e) => handleMessageContextMenu(e, msg)}
@@ -756,6 +814,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
             onClick={toggleContactSidebar}
           />
           <ResizableDetailsPane>
+            <ThreadTasksSection accountId={threadAccountId}>
             <ContactSidebar
               email={peerAddress}
               name={peerName}
@@ -764,12 +823,15 @@ export function ThreadView({ thread }: ThreadViewProps) {
               ownAddresses={ownAddresses}
               onClose={toggleContactSidebar}
             />
+            </ThreadTasksSection>
           </ResizableDetailsPane>
         </>
       )}
       {contactSidebarVisible && (!peerAddress || !threadAccountId) && (
         <ResizableDetailsPane>
-          <DetailsPlaceholder onClose={toggleContactSidebar} />
+          <ThreadTasksSection accountId={threadAccountId}>
+            <DetailsPlaceholder onClose={toggleContactSidebar} />
+          </ThreadTasksSection>
         </ResizableDetailsPane>
       )}
 

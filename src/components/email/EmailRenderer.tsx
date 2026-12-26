@@ -1,13 +1,22 @@
 import { useRef, useCallback, useLayoutEffect, useMemo, useState, useEffect } from "react";
 import { ImageOff } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { stripRemoteImages, hasBlockedImages } from "@/utils/imageBlocker";
+import { stripRemoteImages, hasRemoteImages } from "@/utils/imageBlocker";
 import { addToAllowlist } from "@/services/db/imageAllowlist";
 import { sanitizeHtml } from "@/utils/sanitize";
 import { linkifyPlainText } from "@/utils/linkify";
 import { useUIStore } from "@/stores/uiStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
+import { useTaskStore } from "@/stores/taskStore";
+import { SHOW_TODO_EVENT, todoMarksForMessage } from "@/services/tasks/taskSource";
+import {
+  TODO_MARK_ATTR,
+  applyTodoMarks,
+  captureTextAnchor,
+  clearTodoMarks,
+  type TextAnchor,
+} from "@/utils/textAnchor";
 import { reportError, notify } from "@/stores/toastStore";
 import { LinkConfirmDialog } from "./LinkConfirmDialog";
 import { EmailDataActionMenu } from "./EmailDataActionMenu";
@@ -32,12 +41,18 @@ import {
   registerEmailNavigationHandler,
 } from "@/services/links/emailNavigation";
 import { highlightSearchTerms } from "@/utils/searchHighlight";
-import { EMAIL_FRAME_CSP, EMAIL_FRAME_SANDBOX } from "@/utils/emailFramePolicy";
+import { fitEmailPadding } from "@/utils/emailBleed";
+import { EMAIL_FRAME_CSP, EMAIL_FRAME_CSP_BLOCKED, EMAIL_FRAME_SANDBOX } from "@/utils/emailFramePolicy";
 
 export interface EmailSelectionRequest {
   position: { x: number; y: number };
   text: string;
   contextMenu?: boolean;
+  /**
+   * Describes the selected text so it can be found again. A function because
+   * it reads the whole body, and this request is made on every step of a drag.
+   */
+  getAnchor?: () => TextAnchor | null;
 }
 
 /**
@@ -85,6 +100,8 @@ interface EmailRendererProps {
   highlightTerms?: readonly string[];
   /** Lets the surrounding message offer sndmail actions for selected email text. */
   onSelectionContextMenu?: (request: EmailSelectionRequest) => void;
+  /** Run the body across the message's own 1rem side padding, edge to edge. */
+  fullBleed?: boolean;
 }
 
 export function EmailRenderer({
@@ -99,6 +116,7 @@ export function EmailRenderer({
   scanResult,
   highlightTerms,
   onSelectionContextMenu,
+  fullBleed = false,
 }: EmailRendererProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const observerRef = useRef<ResizeObserver | null>(null);
@@ -122,6 +140,19 @@ export function EmailRenderer({
   useEffect(() => {
     selectionContextMenuRef.current = onSelectionContextMenu;
   }, [onSelectionContextMenu]);
+
+  // Tasks made from this message's text, marked in the body. In a ref for the
+  // same reason as the scan: a new task must not rewrite the document.
+  const threadTasks = useTaskStore((s) => s.threadTasks);
+  const todos = useMemo(
+    () => todoMarksForMessage(threadTasks, accountId, messageId),
+    [threadTasks, accountId, messageId],
+  );
+  const todosKey = todos.map((todo) => `${todo.id}:${todo.done}`).join();
+  const todosRef = useRef(todos);
+  useLayoutEffect(() => {
+    todosRef.current = todos;
+  }, [todos]);
 
   // Held in a ref so a scan arriving after render does not force the iframe
   // document to be rewritten (which would reset scroll position and images).
@@ -213,7 +244,7 @@ export function EmailRenderer({
 
   const blocked = useMemo(() => {
     if (!shouldBlock || !sanitizedBody) return false;
-    return hasBlockedImages(stripRemoteImages(sanitizedBody));
+    return hasRemoteImages(sanitizedBody);
   }, [shouldBlock, sanitizedBody]);
 
   const openExternal = useCallback((url: string) => {
@@ -284,8 +315,14 @@ export function EmailRenderer({
 
     const applyHeight = (activeDocument: Document) => {
       if (!activeDocument.body) return;
+      fitEmailPadding(activeDocument);
       const h = activeDocument.body.scrollHeight;
       if (h > 0) iframe.style.height = h + "px";
+    };
+
+    const anchorReader = (range: Range) => () => {
+      const body = iframe.contentDocument?.body;
+      return body ? captureTextAnchor(body, range) : null;
     };
 
     const showSelectionActions = (event?: Event): boolean => {
@@ -313,6 +350,7 @@ export function EmailRenderer({
         },
         text: selectedText,
         ...(event?.type === "contextmenu" ? { contextMenu: true } : {}),
+        ...(range ? { getAnchor: anchorReader(range.cloneRange()) } : {}),
       });
       return true;
     };
@@ -340,7 +378,27 @@ export function EmailRenderer({
       if (event.key !== "Escape") return;
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     };
+    const todoAt = (target: EventTarget | null): string | null =>
+      (target as Element | null)?.closest?.(`mark[${TODO_MARK_ATTR}]`)?.getAttribute(TODO_MARK_ATTR) ?? null;
+    let hoveredTodo: string | null = null;
+    const setHoveredTodo = (id: string | null) => {
+      if (id === hoveredTodo) return;
+      hoveredTodo = id;
+      useTaskStore.getState().setHoveredTaskId(id);
+    };
+    const handleMouseOver = (event: MouseEvent) => setHoveredTodo(todoAt(event.target));
+    const handleMouseOut = (event: MouseEvent) => setHoveredTodo(todoAt(event.relatedTarget));
+    const handleClick = (event: MouseEvent) => {
+      const id = todoAt(event.target);
+      // A link stays a link, and finishing a selection is not a click
+      if (!id || (event.target as Element).closest("a") || iframe.contentDocument?.getSelection()?.toString()) return;
+      useTaskStore.getState().setSelectedTaskId(id);
+      window.dispatchEvent(new CustomEvent(SHOW_TODO_EVENT));
+    };
     const unbindDocument = () => {
+      boundDocument?.removeEventListener("mouseover", handleMouseOver);
+      boundDocument?.removeEventListener("mouseout", handleMouseOut);
+      boundDocument?.removeEventListener("click", handleClick);
       boundDocument?.removeEventListener("contextmenu", handleSelectionContextMenu);
       boundDocument?.removeEventListener("mouseup", showSelectionActions);
       boundDocument?.removeEventListener("selectionchange", showSelectionActions);
@@ -358,6 +416,10 @@ export function EmailRenderer({
       activeDocument.addEventListener("selectionchange", showSelectionActions);
       activeDocument.addEventListener("mousedown", handlePointerDown);
       activeDocument.addEventListener("keydown", handleKeyDown);
+      activeDocument.addEventListener("mouseover", handleMouseOver);
+      activeDocument.addEventListener("mouseout", handleMouseOut);
+      activeDocument.addEventListener("click", handleClick);
+      clearTodoMarks(activeDocument.body);
       highlightSearchTerms(activeDocument.body, highlightTerms ?? []);
       decorateEmailData(activeDocument);
       const actions = instrumentEmailActions(activeDocument, rendererId);
@@ -366,6 +428,7 @@ export function EmailRenderer({
       } else if (!activeDocument.querySelector("[data-sndmail-action-id]")) {
         navigationActionsRef.current.clear();
       }
+      applyTodoMarks(activeDocument.body, todosRef.current);
       observerRef.current?.disconnect();
       const resizeObserver = new ResizeObserver(() => {
         cancelAnimationFrame(rafRef.current);
@@ -385,10 +448,11 @@ export function EmailRenderer({
     // HTML emails: always render on a light background since senders design for white/light
     const plainTextDark = isDark && isPlainText;
     const htmlDark = isDark && !isPlainText;
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--color-accent").trim() || "#6366f1";
     doc.write(`<!DOCTYPE html>
 <html>
 <head>
-  <meta http-equiv="Content-Security-Policy" content="${EMAIL_FRAME_CSP}">
+  <meta http-equiv="Content-Security-Policy" content="${shouldBlock ? EMAIL_FRAME_CSP_BLOCKED : EMAIL_FRAME_CSP}">
   <style>
     body {
       margin: 0;
@@ -445,6 +509,19 @@ export function EmailRenderer({
       border-radius: 2px;
       padding: 0 1px;
     }
+    mark[${TODO_MARK_ATTR}] {
+      background: color-mix(in srgb, ${accent} 14%, transparent);
+      box-shadow: inset 0 -2px 0 color-mix(in srgb, ${accent} 55%, transparent);
+      color: inherit;
+      cursor: pointer;
+    }
+    mark[${TODO_MARK_ATTR}][data-done] {
+      background: transparent;
+      box-shadow: inset 0 -1px 0 color-mix(in srgb, ${accent} 35%, transparent);
+    }
+    mark[${TODO_MARK_ATTR}][data-active] {
+      background: color-mix(in srgb, ${accent} 32%, transparent);
+    }
   </style>
 </head>
 <body>${bodyHtml}</body>
@@ -460,7 +537,20 @@ export function EmailRenderer({
       cancelAnimationFrame(rafRef.current);
       cancelAnimationFrame(bindRaf);
     };
-  }, [bodyHtml, isDark, isPlainText, rendererId, highlightKey]);
+  }, [bodyHtml, isDark, isPlainText, rendererId, highlightKey, shouldBlock]);
+
+  // A task made, finished or deleted while the message is open
+  const appliedTodosKeyRef = useRef(todosKey);
+  useEffect(() => {
+    if (appliedTodosKeyRef.current === todosKey) return;
+    appliedTodosKeyRef.current = todosKey;
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc?.body) return;
+    // Marking the selected text moves the selection's ends, which reads as a
+    // new selection and would offer to make the same task again
+    doc.getSelection()?.removeAllRanges();
+    applyTodoMarks(doc.body, todosRef.current);
+  }, [todosKey]);
 
   const handleLoadImages = useCallback(() => {
     setOverrideShow(true);
@@ -575,9 +665,12 @@ export function EmailRenderer({
         </div>
       )}
       <iframe
+        // A document keeps every CSP it was ever given, across doc.open() too:
+        // loading images needs a new frame, not a rewritten one
+        key={shouldBlock ? "blocked" : "open"}
         ref={iframeRef}
         sandbox={EMAIL_FRAME_SANDBOX}
-        className={`w-full border-0 ${isDark && !isPlainText ? "rounded-md" : ""}`}
+        className={`border-0 ${fullBleed ? "-mx-4 w-[calc(100%+2rem)] max-w-none" : `w-full ${isDark && !isPlainText ? "rounded-md" : ""}`}`}
         style={{ overflow: "hidden" }}
         title="Email content"
       />

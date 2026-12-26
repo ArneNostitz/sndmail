@@ -149,7 +149,6 @@ def main():
                 db.execute("DELETE FROM threads WHERE id='t-trash'")
                 db.execute("ALTER TABLE messages ADD COLUMN imap_uid INTEGER")
                 db.execute("ALTER TABLE messages ADD COLUMN imap_folder TEXT")
-                db.execute("ALTER TABLE messages ADD COLUMN auth_results TEXT")
                 db.execute("UPDATE accounts SET provider='imap', imap_host='127.0.0.1', imap_port=?, imap_security='none', imap_password='fixture-pass', auth_method='password', access_token=NULL, refresh_token=NULL WHERE id='a-fixture'", (server.server_address[1],))
             env = dict(os.environ, SNDMAIL_WORKER_FIXTURE="1", SNDMAIL_WORKER_DATA_DIR=str(data))
             process = subprocess.Popen([str(WORKER)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -187,7 +186,7 @@ def main():
                 until(lambda: count() == 1)
                 with sqlite3.connect(data / "sndmail.db") as db:
                     old_thread = db.execute("SELECT thread_id FROM messages WHERE imap_uid=1").fetchone()[0]
-                    db.execute("INSERT INTO pending_operations VALUES ('a-fixture', ?, 'pending')", (old_thread,))
+                    db.execute("INSERT INTO pending_operations VALUES ('a-fixture', ?, 'pending', NULL)", (old_thread,))
                 with State.lock:
                     State.uidvalidity = 2
                     State.messages = {1: (raw_message(99), "")}

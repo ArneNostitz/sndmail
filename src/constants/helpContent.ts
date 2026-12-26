@@ -681,6 +681,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         description:
           "Create rules in Settings > Mail Rules to match sender, subject, or content and apply labels, archive, trash, star, or mark as read. Criteria use case-insensitive AND matching, and actions from matching rules combine. The background helper downloads mail while sndmail is closed; filters and other heavier processing run after you open the app.",
         tips: [
+          { text: "For one sender: right-click their email and choose Make Rule... The address is filled in, so you only pick what happens to their new emails." },
           { text: "Create filters in Settings > Mail Rules." },
           { text: "Criteria: match by From, Subject, or Content (AND logic)." },
           { text: "Actions: apply label, archive, trash, star, mark as read. Trash takes only the matching email, not its conversation." },

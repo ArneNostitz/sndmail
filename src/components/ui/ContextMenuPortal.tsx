@@ -30,6 +30,7 @@ import {
   Ban,
   Tag,
   Tags,
+  Filter,
   FolderInput,
   ExternalLink,
   Pencil,
@@ -272,8 +273,8 @@ function peopleMenuItems(address: string | null | undefined): ContextMenuItem[] 
   ];
 }
 
-/** "Label This Sender", for anyone but the user. */
-function labelSenderItems(accountId: string | null, address: string | null | undefined, threadId: string): ContextMenuItem[] {
+/** "Label This Sender" and "Make Rule...", for anyone but the user. */
+function senderRuleItems(accountId: string | null, address: string | null | undefined, threadId: string): ContextMenuItem[] {
   const sender = address?.trim().toLowerCase();
   const { accounts } = useAccountStore.getState();
   if (!accountId || !sender || accounts.some((a) => a.email.toLowerCase() === sender)) return [];
@@ -283,6 +284,13 @@ function labelSenderItems(accountId: string | null, address: string | null | und
     icon: Tags,
     action: () => {
       window.dispatchEvent(new CustomEvent("sndmail-label-sender", { detail: { accountId, address: sender, threadId } }));
+    },
+  }, {
+    id: "make-rule",
+    label: "Make Rule...",
+    icon: Filter,
+    action: () => {
+      window.dispatchEvent(new CustomEvent("sndmail-make-rule", { detail: { accountId, address: sender } }));
     },
   }];
 }
@@ -622,7 +630,7 @@ function ThreadMenu({
         window.dispatchEvent(new CustomEvent("sndmail-label-threads", { detail: { threadIds: [...targetIds] } }));
       },
     },
-    ...(isMulti ? [] : labelSenderItems(threadAccountId, thread.fromAddress, threadId)),
+    ...(isMulti ? [] : senderRuleItems(threadAccountId, thread.fromAddress, threadId)),
     {
       id: "move-to-folder",
       label: "Move to Folder",
@@ -823,7 +831,7 @@ function MessageMenu({
     },
     { id: "sep-1", label: "", separator: true },
     ...peopleMenuItems(fromAddress),
-    ...labelSenderItems(accountId, fromAddress, threadId),
+    ...senderRuleItems(accountId, fromAddress, threadId),
     {
       id: "copy-text",
       label: "Copy Message Text",

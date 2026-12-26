@@ -75,6 +75,16 @@ describe("thread menu message links", () => {
     expect(useToastStore.getState().toasts[0]).toMatchObject({ kind: "success", title: "Message link copied" });
   });
 
+  it("offers a rule for the sender, in the row's account", () => {
+    const onMakeRule = vi.fn();
+    window.addEventListener("sndmail-make-rule", onMakeRule);
+    openThreadMenu();
+    render(<ContextMenuPortal />);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Make Rule..." }));
+    window.removeEventListener("sndmail-make-rule", onMakeRule);
+    expect(onMakeRule.mock.calls[0]![0].detail).toEqual({ accountId: "row-account", address: "friend@example.com" });
+  });
+
   it("copies the latest sent message outside Inbox", async () => {
     vi.mocked(getMessagesForThread).mockResolvedValue([
       messageFixture("incoming", 10, "friend@example.com"),

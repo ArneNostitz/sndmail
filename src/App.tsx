@@ -76,6 +76,7 @@ import { getIncompleteTaskCount } from "./services/db/tasks";
 import { useTaskStore } from "./stores/taskStore";
 import { ContextMenuPortal } from "./components/ui/ContextMenuPortal";
 import { LabelDialog } from "./components/labels/LabelDialog";
+import { MakeRuleDialog } from "./components/settings/MakeRuleDialog";
 import { MoveToFolderDialog } from "./components/email/MoveToFolderDialog";
 import { OfflineBanner } from "./components/ui/OfflineBanner";
 import { DeleteScopeDialog } from "./components/email/DeleteScopeDialog";
@@ -757,6 +758,7 @@ export default function App() {
       </ErrorBoundary>
       <ContextMenuPortal />
       <LabelDialog />
+      <MakeRuleDialog />
       <MoveToFolderDialog
         isOpen={moveToFolderState.open}
         threadIds={moveToFolderState.threadIds}

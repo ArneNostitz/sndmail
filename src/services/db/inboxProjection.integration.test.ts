@@ -15,7 +15,10 @@ vi.mock("@/services/db/connection", () => ({
 
 import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
 import {
+  getLabelsForThreadPage,
+  getThreadsByIds,
   getThreadsForAccounts,
+  NO_LIMIT,
   getThreadsForCategoryAcrossAccounts,
 } from "./threads";
 
@@ -29,9 +32,10 @@ const schema = `
   );
   CREATE TABLE messages (
     id TEXT, account_id TEXT, thread_id TEXT, from_name TEXT,
-    from_address TEXT, snippet TEXT, date INTEGER, is_read_receipt INTEGER DEFAULT 0
+    from_address TEXT, snippet TEXT, date INTEGER, is_read_receipt INTEGER DEFAULT 0, sent_by_me INTEGER
     , PRIMARY KEY (account_id, id)
   );
+  CREATE TABLE trashed_messages (account_id TEXT, message_id TEXT);
   CREATE TABLE thread_labels (account_id TEXT, thread_id TEXT, label_id TEXT);
   CREATE TABLE thread_categories (account_id TEXT, thread_id TEXT, category TEXT);
   CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT);
@@ -43,7 +47,7 @@ const schema = `
 `;
 
 beforeEach(() => {
-  db.exec("DROP TABLE IF EXISTS thread_categories; DROP TABLE IF EXISTS thread_labels; DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS threads; DROP TABLE IF EXISTS send_as_aliases; DROP TABLE IF EXISTS accounts;");
+  db.exec("DROP TABLE IF EXISTS trashed_messages; DROP TABLE IF EXISTS thread_categories; DROP TABLE IF EXISTS thread_labels; DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS threads; DROP TABLE IF EXISTS send_as_aliases; DROP TABLE IF EXISTS accounts;");
   db.exec(schema);
 });
 
@@ -62,6 +66,20 @@ function addMessage(account: string, thread: string, id: string, from: string, a
 }
 
 describe("real SQLite unified inbox projection", () => {
+  it("lists and looks up more conversations than SQLite takes parameters", async () => {
+    const total = 33_000;
+    db.exec("CREATE INDEX message_thread ON messages(account_id, thread_id); CREATE INDEX label_thread ON thread_labels(account_id, thread_id); BEGIN");
+    for (let i = 0; i < total; i++) {
+      addThread("a", `t${i}`, i);
+      addMessage("a", `t${i}`, `m${i}`, "peer@external.test", i, null);
+    }
+    db.exec("COMMIT");
+    const rows = await getThreadsForAccounts(["a"], "INBOX", NO_LIMIT, 0, ["own@company.test"]);
+    expect(rows).toHaveLength(total);
+    expect(await getThreadsByIds(["a"], rows.map((r) => r.id))).toHaveLength(total);
+    expect((await getLabelsForThreadPage(rows)).size).toBe(total);
+  }, 30_000);
+
   it("uses mailbox and verified alias as own addresses; reply does not change peer preview or inbox position", async () => {
     db.prepare("INSERT INTO accounts VALUES (?, ?)").run("a", "own@company.test");
     db.prepare(`INSERT INTO send_as_aliases (id, account_id, email, is_primary, is_default, treat_as_alias, verification_status, created_at)
@@ -111,6 +129,27 @@ describe("real SQLite unified inbox projection", () => {
     const sentRows = await getThreadsForAccounts(["a"], "SENT", 50, 0, reloadedOwn);
     expect(sentRows.map((row) => row.id)).toEqual(["replied"]);
     expect(sentRows[0]?.inbox_message_at).toBeUndefined();
+  });
+
+  it("goes by the recorded verdict, not the From address", async () => {
+    const own = ["me@matchmii.test"];
+    addThread("a", "login", 100);
+    // A server sent this in the user's name
+    addMessage("a", "login", "relayed", "me@matchmii.test", 100, "your login link");
+    db.prepare("UPDATE messages SET sent_by_me = 0 WHERE id = 'relayed'").run();
+    addThread("a", "customer", 300);
+    addMessage("a", "customer", "in", "customer@x.test", 200, "question");
+    // Sent by the user from an address nobody registered as an alias
+    addMessage("a", "customer", "out", "sales@matchmii.test", 300, "answer");
+    db.prepare("UPDATE messages SET sent_by_me = 1 WHERE id = 'out'").run();
+
+    const rows = await getThreadsForAccounts(["a"], "INBOX", 50, 0, own);
+    expect(rows.find((row) => row.id === "login")).toMatchObject({
+      peer_address: "me@matchmii.test", peer_snippet: "your login link", last_sent_by_me: 0,
+    });
+    expect(rows.find((row) => row.id === "customer")).toMatchObject({
+      peer_address: "customer@x.test", inbox_message_at: 200, last_sent_by_me: 1,
+    });
   });
 
   it("keeps equal-date peer fields from one deterministic message", async () => {

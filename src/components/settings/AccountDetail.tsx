@@ -4,10 +4,8 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { Spinner } from "@/components/ui/Spinner";
 import { reportError, notify } from "@/stores/toastStore";
 import { useAccountStore, type Account } from "@/stores/accountStore";
-import { useUIStore } from "@/stores/uiStore";
-import { useIdleStatusStore, describeIdleState, explainIdleFailure } from "@/stores/idleStatusStore";
 import { ACCOUNT_COLORS, accountColor } from "@/constants/accountColors";
-import { updateAccountColor, deleteAccount, getAccount } from "@/services/db/accounts";import { getSetting } from "@/services/db/settings";
+import { updateAccountColor, deleteAccount, getAccount } from "@/services/db/accounts";
 import { removeClient, reauthorizeAccount } from "@/services/gmail/tokenManager";
 import { resyncAccount } from "@/services/gmail/syncManager";
 import {
@@ -16,6 +14,7 @@ import {
   requestWorkerResync,
 } from "@/services/worker/workerClient";
 import { listRelayProfiles, updateRelayAccounts } from "@/services/worker/relaySharing";
+import { PushStatus } from "./PushStatus";
 import { SendAsAliasesSection } from "./SendAsAliasesSection";
 import { SignatureEditor } from "./SignatureEditor";
 import { LabelEditor } from "./LabelEditor";
@@ -27,7 +26,7 @@ export const PROVIDER_LABELS: Record<string, string> = {
   caldav: "CalDAV",
 };
 
-/** The relay grant created in Settings → Plugins ("Create Commonplace token"). */
+/** The relay grant created in Settings → Accounts → Commonplace. */
 const COMMONPLACE_PROFILE = "commonplace";
 
 /**
@@ -51,14 +50,14 @@ export function AccountDetail({ account, onBack }: { account: Account; onBack: (
     try {
       await reauthorizeAccount(account.id, account.email);
       setReauthStatus("done");
-      notify("success", `${account.email} re-authorised`, "Starting instant delivery with the new permissions.");
+      notify("success", `${account.email} re-authorised`, "Connecting with the new permissions.");
       // The new token carries the IMAP scope — use it now rather than
       // waiting for the next launch or a manual Reconnect
       try {
         const { reconnectAccount } = await import("@/services/imap/idleManager");
         await reconnectAccount(account.id);
       } catch (err) {
-        reportError(`Could not start instant delivery for ${account.email}`, err);
+        reportError(`Could not connect ${account.email}`, err);
       }
       setTimeout(() => setReauthStatus("idle"), 3000);
     } catch (err) {
@@ -119,6 +118,23 @@ export function AccountDetail({ account, onBack }: { account: Account; onBack: (
         <div className="text-xs text-text-tertiary truncate">{account.email}</div>
       </div>
 
+      <Section title="Status">
+        <AccountActions
+          account={account}
+          reauthStatus={reauthStatus}
+          resyncStatus={resyncStatus}
+          reconnecting={reconnecting}
+          setReconnecting={setReconnecting}
+          onReauthorize={() => void handleReauthorize()}
+          onResync={() => void handleResync()}
+          onRemove={() => void handleRemove()}
+        />
+      </Section>
+
+      <Section title="Color">
+        <AccountColorPicker accountId={account.id} selectedId={accountColor(account.color, colorIndex).id} />
+      </Section>
+
       {isMailAccount && <SendAsAliasesSection accountId={account.id} />}
 
       {isMailAccount && (
@@ -134,29 +150,12 @@ export function AccountDetail({ account, onBack }: { account: Account; onBack: (
       )}
 
       {isImap && (
-        <Section title="Calendar (CalDAV)">
+        <Section title="Calendar (CalDAV)" folded>
           <CalDavSettingsInline accountId={account.id} />
         </Section>
       )}
 
-      <AccountSharingSection accountId={account.id} />
-
-      <Section title="Identity">
-        <AccountColorPicker accountId={account.id} selectedId={accountColor(account.color, colorIndex).id} />
-      </Section>
-
-      <Section title="Account actions">
-        <AccountActions
-          account={account}
-          reauthStatus={reauthStatus}
-          resyncStatus={resyncStatus}
-          reconnecting={reconnecting}
-          setReconnecting={setReconnecting}
-          onReauthorize={() => void handleReauthorize()}
-          onResync={() => void handleResync()}
-          onRemove={() => void handleRemove()}
-        />
-      </Section>
+      {isMailAccount && <AccountSharingSection accountId={account.id} />}
     </div>
   );
 }
@@ -180,18 +179,14 @@ function AccountActions({
   onResync: () => void;
   onRemove: () => void;
 }) {
-  // The same setting the Instant delivery toggle writes; read it here so the
-  // status line shows only when a push connection is actually wanted.
-  const [imapIdle, setImapIdle] = useState(true);
-  useEffect(() => {
-    getSetting("imap_idle").then((value) => setImapIdle(value !== "false"));
-  }, []);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const isMailAccount = account.provider !== "caldav";
 
   return (
     <div className="space-y-3">
-      <IdleStatusLine accountId={account.id} imapIdle={imapIdle} />
+      {isMailAccount && <PushStatus accountId={account.id} explain />}
       <div className="flex items-center gap-3 flex-wrap">
-        {account.provider !== "caldav" && (
+        {isMailAccount && (
           <button
             onClick={async () => {
               setReconnecting(true);
@@ -209,11 +204,12 @@ function AccountActions({
             Reconnect
           </button>
         )}
+        {account.provider === "gmail_api" && (
         <Tooltip
           content={
             reauthStatus === "authorizing"
               ? "Waiting for the sign-in to finish in your browser. If the tab is gone, click again to start over."
-              : "Sign in again to grant new permissions — needed once for instant delivery and for managing send-as aliases."
+              : "Sign in again to grant new permissions — needed when Google refuses the connection or the send-as aliases."
           }
           placement="bottom"
         >
@@ -227,6 +223,7 @@ function AccountActions({
             {(reauthStatus === "idle") && "Re-authorize"}
           </button>
         </Tooltip>
+        )}
         <button
           onClick={onResync}
           disabled={resyncStatus === "syncing"}
@@ -235,57 +232,28 @@ function AccountActions({
           {resyncStatus === "syncing" && <><Spinner size={11} label="Resyncing" />Resyncing…</>}
           {resyncStatus === "done" && "Done!"}
           {resyncStatus === "error" && "Failed"}
-          {(resyncStatus === "idle") && "Resync"}
+          {(resyncStatus === "idle") && "Download mail again"}
         </button>
-        <button
-          onClick={onRemove}
-          className="text-xs text-danger hover:text-danger/80 transition-colors"
-        >
-          Remove
-        </button>
+        {confirmRemove ? (
+          <span className="flex items-center gap-2 text-xs text-text-secondary">
+            Remove this account and its mail from sndmail?
+            <button onClick={onRemove} className="text-danger hover:text-danger/80 transition-colors">
+              Remove
+            </button>
+            <button onClick={() => setConfirmRemove(false)} className="hover:text-text-primary transition-colors">
+              Cancel
+            </button>
+          </span>
+        ) : (
+          <button
+            onClick={() => setConfirmRemove(true)}
+            className="text-xs text-danger hover:text-danger/80 transition-colors"
+          >
+            Remove account
+          </button>
+        )}
       </div>
     </div>
-  );
-}
-
-function IdleStatusLine({ accountId, imapIdle }: { accountId: string; imapIdle: boolean }) {
-  const idleStatuses = useIdleStatusStore((s) => s.statuses);
-  const idleReasons = useIdleStatusStore((s) => s.reasons);
-  if (!imapIdle) return null;
-  const state = idleStatuses[accountId] ?? "off";
-  const reason = idleReasons[accountId];
-  const explanation =
-    state === "connected"
-      ? "The server is holding a connection open and will say the moment mail arrives."
-      : state === "connecting"
-        ? "Asking the server to hold a connection. Usually a few seconds."
-        : state === "failed"
-          ? explainIdleFailure(reason)
-          : "Not being watched. This account still syncs on the timer.";
-  return (
-    <Tooltip content={explanation} placement="bottom">
-      <div className="flex items-center gap-1.5 text-[0.6875rem] cursor-default w-fit">
-        {state === "connecting" ? (
-          <Spinner size={11} label="Connecting" className="text-accent" />
-        ) : (
-          <span
-            aria-hidden="true"
-            className={`inline-block w-2 h-2 rounded-full ${
-              state === "connected" ? "bg-success"
-              : state === "failed" ? "bg-warning"
-              : "bg-text-tertiary"
-            }`}
-          />
-        )}
-        <span className={
-          state === "connected" ? "text-success"
-          : state === "failed" ? "text-warning"
-          : "text-text-tertiary"
-        }>
-          {describeIdleState(state)}
-        </span>
-      </div>
-    </Tooltip>
   );
 }
 
@@ -325,12 +293,11 @@ export function AccountColorPicker({
 
 /**
  * Whether this mailbox is included in the Commonplace relay grant. The
- * bearer token is created once in Settings → Plugins; toggling here only
+ * bearer token is created once in Settings → Accounts; toggling here only
  * changes which accounts the grant covers, never the token. Clearing the
  * last account revokes the grant entirely.
  */
 function AccountSharingSection({ accountId }: { accountId: string }) {
-  const setSettingsTab = useUIStore((s) => s.setSettingsTab);
   const [granted, setGranted] = useState(false);
   const [profileExists, setProfileExists] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -374,15 +341,16 @@ function AccountSharingSection({ accountId }: { accountId: string }) {
     }
   };
 
+  // Nothing to decide here until a grant has been created under Accounts
+  if (!profileExists) return null;
+
   return (
     <Section title="Sharing">
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="text-sm text-text-secondary">Shared with Commonplace</div>
           <p className="text-xs text-text-tertiary mt-0.5">
-            {profileExists
-              ? "Include this mailbox in the local Commonplace relay grant. Toggling never changes the token, only which accounts it covers."
-              : "No Commonplace grant exists yet. Create the access token in Settings → Plugins first, then decide here which mailboxes it covers."}
+            Include this mailbox in the local Commonplace grant. The token stays the same.
           </p>
         </div>
         <div className="flex flex-col items-end gap-1.5 shrink-0">
@@ -390,19 +358,12 @@ function AccountSharingSection({ accountId }: { accountId: string }) {
             <input
               type="checkbox"
               checked={granted}
-              disabled={busy || !loaded || !profileExists}
+              disabled={busy || !loaded}
               onChange={(e) => void toggle(e.target.checked)}
               aria-label="Shared with Commonplace"
             />
             <span className="text-xs text-text-tertiary">{granted ? "Shared" : "Not shared"}</span>
           </label>
-          <button
-            type="button"
-            onClick={() => setSettingsTab("plugins")}
-            className="text-xs text-accent hover:text-accent-hover transition-colors"
-          >
-            Manage in Plugins
-          </button>
         </div>
       </div>
     </Section>

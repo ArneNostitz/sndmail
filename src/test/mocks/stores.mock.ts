@@ -11,8 +11,13 @@ export function createMockUIStoreState(overrides: Record<string, unknown> = {}) 
 export function createMockThreadStoreState(
   overrides: Record<string, unknown> = {},
 ) {
+  // The rows on screen are the loaded ones unless a test says otherwise
+  const threads = (overrides["threads"] ?? []) as { id: string }[];
   return {
-    threads: [],
+    threads,
+    visibleThreadIds: threads.map((t) => t.id),
+    threadMap: new Map(threads.map((t) => [t.id, t])),
+    cachedThreads: new Map(),
     updateThread: vi.fn(),
     removeThread: vi.fn(),
     beginThreadRemoval: vi.fn(),

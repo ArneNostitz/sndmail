@@ -1,9 +1,12 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { SearchBar } from "./SearchBar";
 import { useThreadStore } from "@/stores/threadStore";
-import { searchMessages } from "@/services/db/search";
+import { filterMessagesForSearch, searchMessages } from "@/services/db/search";
 
-vi.mock("@/services/db/search", () => ({ searchMessages: vi.fn() }));
+vi.mock("@/services/db/search", () => ({
+  searchMessages: vi.fn(),
+  filterMessagesForSearch: vi.fn(),
+}));
 const semanticState = vi.hoisted(() => ({ ready: false, search: vi.fn() }));
 vi.mock("@/services/search/semanticSearchRuntime", () => ({
   isSemanticSearchReady: () => semanticState.ready,
@@ -42,21 +45,44 @@ describe("SearchBar", () => {
     expect(screen.getByRole("button", { name: "Has attachments" })).toBeInTheDocument();
   });
 
-  it("shows the anchored search options on hover and while the field is focused", async () => {
+  const filters = () => screen.queryByRole("group", { name: "Search filters" });
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  // The delay, then the fade, which only starts once React has rendered
+  const fadeOut = async () => { await wait(1200); await wait(200); };
+
+  it("shows the options on hover and lets them go soon after", async () => {
     render(<SearchBar />);
-    const input = screen.getByRole("textbox");
-    const searchArea = input.parentElement!.parentElement!;
+    const searchArea = screen.getByRole("textbox").parentElement!.parentElement!;
 
     fireEvent.mouseEnter(searchArea);
-    expect(screen.getByRole("group", { name: "Search filters" })).toBeInTheDocument();
+    await wait(10_000);
+    expect(filters()).toBeInTheDocument();
     fireEvent.mouseLeave(searchArea);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2000);
-    });
-    expect(screen.queryByRole("group", { name: "Search filters" })).toBeNull();
+    await fadeOut();
+    expect(filters()).toBeNull();
+  });
 
+  it("fades the options after the last keystroke, until typing or hover brings them back", async () => {
+    vi.mocked(searchMessages).mockResolvedValue([]);
+    render(<SearchBar />);
+    const input = screen.getByRole("textbox");
     fireEvent.focus(input);
-    expect(screen.getByRole("group", { name: "Search filters" })).toBeInTheDocument();
+    expect(filters()).toBeNull();
+
+    fireEvent.change(input, { target: { value: "inv" } });
+    await wait(1000);
+    fireEvent.change(input, { target: { value: "invoice" } });
+    await wait(1000);
+    expect(filters()).toBeInTheDocument();
+    await fadeOut();
+    expect(filters()).toBeNull();
+
+    fireEvent.change(input, { target: { value: "invoices" } });
+    expect(filters()).toBeInTheDocument();
+    await fadeOut();
+    expect(filters()).toBeNull();
+    fireEvent.mouseEnter(input.parentElement!.parentElement!);
+    expect(filters()).toBeInTheDocument();
   });
 
   it("adds and removes preset operators without discarding the typed search", () => {
@@ -87,6 +113,7 @@ describe("SearchBar", () => {
         snippet: "Old provider snippet",
         match_excerpt: "The exact invoice line is here",
         date: 1,
+        thread_date: 1,
         rank: 0,
       },
     ]);
@@ -102,6 +129,7 @@ describe("SearchBar", () => {
     expect(useThreadStore.getState().searchMatches.get("t1")).toEqual({
       messageIds: new Set(["m1"]),
       excerpt: "The exact invoice line is here",
+      hit: expect.objectContaining({ fromAddress: expect.anything() }),
     });
   });
 
@@ -185,6 +213,7 @@ describe("SearchBar", () => {
         snippet: "Keyword snippet",
         match_excerpt: "Keyword excerpt",
         date: 1,
+        thread_date: 1,
         rank: 0,
       },
     ]);
@@ -202,23 +231,74 @@ describe("SearchBar", () => {
         },
       ],
     });
+    vi.mocked(filterMessagesForSearch).mockResolvedValue([
+      {
+        message_id: "m2",
+        account_id: "a",
+        thread_id: "t2",
+        subject: "Another subject",
+        from_name: null,
+        from_address: null,
+        snippet: null,
+        match_excerpt: null,
+        date: 2,
+        thread_date: 2,
+        rank: 0,
+      },
+    ]);
     render(<SearchBar />);
     fireEvent.change(screen.getByRole("textbox"), {
-      target: { value: "invoice" },
+      target: { value: "invoice is:unread" },
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(250);
     });
     expect(semanticState.search).toHaveBeenCalledWith("invoice", 100);
+    // The index cannot answer is:unread or the folder, so the hits go back
+    // through the mail database with the same filters.
+    expect(filterMessagesForSearch).toHaveBeenCalledWith(
+      ["m2"],
+      expect.objectContaining({ isUnread: true }),
+      "a",
+      expect.objectContaining({ labelIds: ["INBOX"], excludeSpamTrash: true }),
+    );
     const matches = useThreadStore.getState().searchMatches;
     expect(matches.get("t1")).toEqual({
       messageIds: new Set(["m1"]),
       excerpt: "Keyword excerpt",
+      hit: expect.objectContaining({ fromAddress: expect.anything() }),
     });
     expect(matches.get("t2")).toEqual({
       messageIds: new Set(["m2"]),
       excerpt: "Semantic excerpt",
+      hit: expect.objectContaining({ fromAddress: null }),
     });
+  });
+
+  it("shows keyword results while the semantic index is still loading", async () => {
+    vi.mocked(searchMessages).mockResolvedValue([
+      {
+        message_id: "m1",
+        account_id: "a",
+        thread_id: "t1",
+        subject: null,
+        from_name: null,
+        from_address: null,
+        snippet: null,
+        match_excerpt: null,
+        date: 1,
+        thread_date: 1,
+        rank: 0,
+      },
+    ]);
+    semanticState.ready = true;
+    semanticState.search.mockReturnValue(new Promise(() => {}));
+    render(<SearchBar />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "invoice" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(useThreadStore.getState().searchThreadIds).toEqual(new Set(["t1"]));
   });
 
   it("stays keyword-only when the semantic toggle is switched off", async () => {
@@ -270,6 +350,7 @@ describe("SearchBar", () => {
         snippet: "Keyword snippet",
         match_excerpt: "Keyword excerpt",
         date: 1,
+        thread_date: 1,
         rank: 0,
       },
     ]);
@@ -286,6 +367,7 @@ describe("SearchBar", () => {
     expect(useThreadStore.getState().searchMatches.get("t1")).toEqual({
       messageIds: new Set(["m1"]),
       excerpt: "Keyword excerpt",
+      hit: expect.objectContaining({ fromAddress: expect.anything() }),
     });
   });
 });

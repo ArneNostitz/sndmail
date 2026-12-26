@@ -1,6 +1,10 @@
 /**
  * Find the one-time code in a message.
  *
+ * The mail helper applies the same rules while the app is closed
+ * (`src-tauri/src/worker/mail/code.rs`). Change both, and add the case to the
+ * shared `otp_code_cases.json`.
+ *
  * The bar is deliberately high. A false positive is not a harmless miss: with
  * auto-copy on it silently replaces whatever the user had on their clipboard,
  * so an order number or a year must never be mistaken for a login code. A
@@ -114,8 +118,13 @@ function findInText(raw: string): OtpMatch | null {
     if (/^\d{5,8}$/.test(bare)) standalone.add(bare);
   }
 
-  // Collapse whitespace so a code split across a line break still reads as one
-  const text = raw.replace(/\s+/g, " ");
+  const lines = raw.split(/\r?\n/).map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
+  // A code split across a line break still reads as one. If that finds
+  // nothing, another number on the line above may have run into the code.
+  return findInLines(lines.join(" "), standalone) ?? findInLines(lines.join("\n"), standalone);
+}
+
+function findInLines(text: string, standalone: Set<string>): OtpMatch | null {
   const haystack = text.toLowerCase();
 
   type Best = { code: string; distance: number; context: string };

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { X, Loader2, Sparkles, Calendar, Flag } from "lucide-react";
 import { extractTask } from "@/services/ai/taskExtraction";
 import { insertTask, getIncompleteTaskCount } from "@/services/db/tasks";
+import { notifyTasksChanged } from "@/services/tasks/taskSource";
 import type { TaskPriority } from "@/services/db/tasks";
 import type { DbMessage } from "@/services/db/messages";
 import { useTaskStore } from "@/stores/taskStore";
@@ -80,6 +81,7 @@ export function AiTaskExtractDialog({
       const count = await getIncompleteTaskCount(accountId);
       useTaskStore.getState().setIncompleteCount(count);
 
+      notifyTasksChanged();
       onCreated?.(taskId);
       onClose();
     } catch (err) {

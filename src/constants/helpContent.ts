@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import {
+  Link2,
   Mail,
   PenLine,
   Search,
@@ -66,6 +67,7 @@ import {
   Download,
   MessagesSquare,
   History,
+  UsersRound,
 } from "lucide-react";
 
 // ---------- Types ----------
@@ -102,7 +104,7 @@ export interface ContextualTip {
 
 const VALID_SETTINGS_TABS = [
   "general", "notifications", "composing", "mail-rules", "people",
-  "accounts", "shortcuts", "ai", "semantic-search", "about",
+  "accounts", "shortcuts", "ai", "about",
 ] as const;
 
 export type SettingsTabId = (typeof VALID_SETTINGS_TABS)[number];
@@ -136,11 +138,11 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Initial sync",
         summary: "First sync downloads your email history.",
         description:
-          "When you add a new account, the app performs an initial sync that downloads your last year of email (configurable). This builds a local database for fast offline search and browsing. Depending on your inbox size, this can take a few minutes. You can use the app normally while it runs. After that, IMAP IDLE — Gmail included — tells sndmail the moment something changes; sndmail then fetches only the delta instead of polling every mailbox on a timer.",
+          "When you add a new account, the app performs an initial sync that downloads your last year of email (configurable). This builds a local database for fast offline search and browsing. Depending on your inbox size, this can take a few minutes. You can use the app normally while it runs. After that, the mail server — Gmail included — tells sndmail the moment something arrives. sndmail never checks on a schedule.",
         tips: [
-          { text: "Change the sync period (30 days to 1 year) in Settings > Accounts." },
+          { text: "Choose how much mail to keep (30 days to 1 year) in Settings > Accounts > Mail on this computer." },
           { text: "The app is fully usable during the initial sync." },
-          { text: "New mail — and login codes — arrive within seconds over IMAP IDLE, Gmail included. No server or setup needed." },
+          { text: "Each account in Settings > Accounts shows whether its server is pushing new mail. No setup needed." },
           { text: "Gmail: if sync history expires (~30 days offline), the app auto-falls back to a full sync." },
           { text: "IMAP: if folder UIDVALIDITY changes, the app resyncs that folder automatically." },
         ],
@@ -158,10 +160,10 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Enable both the Gmail API and Google Calendar API." },
           { text: "Choose 'Desktop application' when creating OAuth credentials." },
           { text: "Your Client ID is stored locally — never sent to external servers." },
-          { text: "Update your Client ID later in Settings > About." },
+          { text: "Update your Client ID later in Settings > Accounts > Google API." },
           { text: "IMAP accounts skip this step entirely — no Google Cloud project needed." },
         ],
-        relatedSettingsTab: "about",
+        relatedSettingsTab: "accounts",
       },
       {
         id: "imap-smtp-setup",
@@ -261,6 +263,23 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Both directions count — mail they sent you and mail you sent them." },
           { text: "\"Load earlier conversations\" fetches the next batch further back." },
           { text: "Collapse the whole section with the \"Earlier with ...\" header." },
+        ],
+      },
+      {
+        id: "people-thread",
+        icon: UsersRound,
+        title: "All emails from a sender or host",
+        summary: "Read everything someone sent you as one thread.",
+        description:
+          "Opens every email from a person, from everyone at a host such as acme.com, or from any mix of the two as one long thread, newest first and across all your mailboxes. Their emails start open and your own replies start folded. Trash and spam are left out.",
+        tips: [
+          { text: "Open it from the contact sidebar, from \"Earlier with ...\" under a thread, or by right-clicking an email." },
+          { text: "\"Unfold all\", \"Collapse all\" and \"Unfold sender\" set every email at once." },
+          { text: "Add another sender or host at the top to read them together." },
+          { text: "Click a subject to open that conversation and reply." },
+          { text: "Delete the person with the bin at the top or the Delete key: all their emails in the folder you are in go to Trash. The question names that folder. Your replies and other folders stay." },
+          { text: "⌥-click the bin to be asked whether your replies should go too." },
+          { text: "Press Esc to close it and go back to the thread you came from." },
         ],
       },
       {
@@ -421,11 +440,11 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Undo send",
         summary: "Brief window to cancel a sent email.",
         description:
-          "After you hit send, a toast notification appears with an \"Undo\" button. Click it to cancel the send before the email is actually delivered. You can set how long this window lasts — from 5 to 30 seconds. During the undo window, the email is queued locally but not yet sent to Gmail's servers. Once the window expires, the email is sent and cannot be recalled.",
+          "After you hit send, a toast counts down with a \"Cancel\" and a \"Send now\" button. Cancel stops the send and reopens the message in the composer. Every message has its own countdown, so you can send several in a row. You can set how long this window lasts — from 5 to 30 seconds. During the undo window, the email has not left your computer yet. Once the window expires, the email is sent and cannot be recalled.",
         tips: [
           { text: "Set the undo delay (5-30 seconds) in Settings > Composing." },
           { text: "The undo toast appears at the bottom of the screen after sending." },
-          { text: "Closing the app during the undo window will still send the email." },
+          { text: "Closing the window still sends the email. Quitting sndMail during the undo window does not." },
         ],
         relatedSettingsTab: "composing",
       },
@@ -435,12 +454,12 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Schedule send",
         summary: "Write now, send later at a chosen time.",
         description:
-          "Compose an email and schedule it to be sent at a specific date and time. This is useful for writing emails after hours, on weekends, or in different time zones without sending them immediately. Choose from quick presets (tomorrow morning, Monday morning) or pick a custom date and time. Scheduled emails appear in your Drafts until they're sent. You can cancel or reschedule them before the send time.",
+          "Compose an email and schedule it to be sent at a specific date and time. This is useful for writing emails after hours, on weekends, or in different time zones without sending them immediately. Choose from quick presets (tomorrow morning, Monday morning) or pick a custom date and time. Scheduled emails are listed in Settings > Composing until they're sent, where you can edit or delete them. sndMail has to be running at the send time; if it is not, the email goes out the next time you open it.",
         tips: [
           { text: "Click the dropdown arrow next to the Send button to schedule." },
           { text: "Quick presets: Tomorrow Morning (9am), Tomorrow Afternoon (1pm), Monday Morning." },
-          { text: "View and manage scheduled emails in Settings > Composing." },
-          { text: "Cancel a scheduled email any time before it sends." },
+          { text: "Edit reopens the email in the composer, so you can change it, send it now or pick a new time." },
+          { text: "An email that could not be sent stays in the list with the reason." },
         ],
       },
       {
@@ -481,7 +500,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         description:
           "Create multiple signatures for different contexts — work, personal, formal, casual. Signatures support rich text formatting (bold, links, images). Set one as default to auto-insert it in every new compose, or choose a different signature from the selector in the composer. Signatures are managed in Settings and persisted locally.",
         tips: [
-          { text: "Create signatures in Settings > Composing." },
+          { text: "Create signatures in Settings > Accounts: pick the account first." },
           { text: "Set a default signature that auto-inserts in new emails." },
           { text: "Switch signatures from the signature selector in the composer." },
           { text: "Supports rich text: bold, links, images, and more." },
@@ -547,7 +566,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         description:
           "Search uses Gmail-style operators for precise filtering. Combine multiple operators to find exactly what you need. All searches run against your local database using FTS5 full-text indexing, so results are instant. Operators can be combined freely — they use AND logic, so each additional operator narrows the results further.",
         tips: [
-          { text: "from:jane — emails from a specific sender" },
+          { text: "from:jane — sender name or address contains “jane”; from:jane@example.com — exactly that address" },
           { text: "to:team@ — emails sent to a specific address" },
           { text: "subject:quarterly report — match subject line" },
           { text: "has:attachment — only emails with attachments" },
@@ -566,16 +585,16 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Semantic search",
         summary: "Optional meaning-based matches layered on top of keyword search.",
         description:
-          "Keyword search stays the always-on base. Turn on semantic search in Settings > Semantic Search and sndmail runs a private local search engine inside the app itself: it downloads a small multilingual model once, indexes your downloaded mail in the background, and keeps itself up to date while the app is open. Once the index is ready, searches also find conversations by meaning — 'that mail about the hiking trip refund' works even when no keyword matches — and the extra results are merged into the normal result list, respecting the folder and account scope you picked. Everything runs locally; nothing is uploaded. Turning it off stops indexing and unloads the model from memory, and keyword search works exactly as before.",
+          "Keyword search stays the always-on base. Turn on semantic search in Settings > AI & Search and sndmail runs a private local search engine inside the app itself: it downloads a small multilingual model once, indexes your downloaded mail in the background, and keeps itself up to date while the app is open. Once the index is ready, searches also find conversations by meaning — 'that mail about the hiking trip refund' works even when no keyword matches — and the extra results are merged into the normal result list, respecting the folder and account scope you picked. Everything runs locally; nothing is uploaded. Turning it off stops indexing and unloads the model from memory, and keyword search works exactly as before.",
         tips: [
-          { text: "Enable it in Settings > Semantic Search, then download the model when prompted." },
+          { text: "Enable it in Settings > AI & Search, then download the model when prompted." },
           { text: "Semantic results are added on top of keyword results — never instead of them." },
           { text: "Turn semantic matches off per search with the Semantic button in the search filter popup." },
           { text: "Scope still applies: current folder, All mail (no Spam/Trash), or All folders." },
           { text: "The index only covers downloaded mail, and only searches with free text use it." },
           { text: "Disabling it stops all background processes; nothing runs while it is off." },
         ],
-        relatedSettingsTab: "semantic-search",
+        relatedSettingsTab: "ai",
       },
       {
         id: "command-palette",
@@ -597,7 +616,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Keyboard shortcuts",
         summary: "Navigate and act on email without the mouse.",
         description:
-          "Almost every action has a keyboard shortcut, inspired by Superhuman's keyboard-first design. Shortcuts are disabled when you're typing in an input field, text area, or rich text editor to avoid conflicts. The app supports two-key sequences (press g then another key within 1 second) for navigation commands. All shortcuts are fully customizable — rebind any key in Settings.",
+          "Almost every action has a keyboard shortcut, inspired by Superhuman's keyboard-first design. Shortcuts are disabled when you're typing in an input field, text area, or rich text editor to avoid conflicts. The app supports two-key sequences (press g then another key within 1 second) for navigation commands. In Settings you can start from the Gmail or Apple Mail preset, give an action several shortcuts, and change any key. A shortcut can only belong to one action.",
         tips: [
           { text: "View all shortcuts", shortcutId: "app.help" },
           { text: "Navigation: j/k (up/down), o (open), Escape (back)" },
@@ -605,9 +624,11 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Actions: e (archive), s (star), # (trash), r (reply)" },
           { text: "Two-key: g then i (Inbox), g then s (Starred), g then t (Sent)" },
           { text: "Ask Inbox (AI)", shortcutId: "app.askInbox" },
+          { text: "Search mail", shortcutId: "app.search" },
           { text: "Open settings", shortcutId: "app.settings" },
           { text: "Sync current folder", shortcutId: "app.syncFolder" },
-          { text: "Customize all shortcuts in Settings > Shortcuts." },
+          { text: "Switch to Gmail or Apple Mail keys in Settings > Shortcuts." },
+          { text: "Press + next to an action to add another shortcut for it." },
           { text: "Shortcuts are disabled in text inputs to prevent conflicts." },
         ],
         relatedSettingsTab: "shortcuts",
@@ -658,11 +679,12 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Filters & rules",
         summary: "Auto-sort incoming email by sender, subject, or content.",
         description:
-          "Create rules in Settings > Mail Rules to match sender, subject, or content and apply labels, archive, trash, star, or mark as read. Criteria use case-insensitive AND matching, and actions from matching rules combine. The background helper downloads mail while sndmail is closed; filters and other heavier processing run after you open the app.",
+          "Create rules in Settings > Mail Rules to match sender, subject, or content and add the email to Tasks, mark it as important, label, star, pin, snooze, archive or trash it, mark it as read, choose its category, or always notify you. Criteria use case-insensitive AND matching, and actions from matching rules combine. The background helper downloads mail while sndmail is closed; filters and other heavier processing run after you open the app.",
         tips: [
+          { text: "For one sender: right-click their email and choose Make Rule... The address is filled in, so you only pick what happens to their new emails." },
           { text: "Create filters in Settings > Mail Rules." },
           { text: "Criteria: match by From, Subject, or Content (AND logic)." },
-          { text: "Actions: apply label, archive, trash, star, mark as read." },
+          { text: "Add to Tasks makes one open task per conversation, linked to the email. Mark as important stars it, so it shows under Important in the inbox. Trash takes only the matching email, not its conversation." },
           { text: "Multiple matching filters merge their actions." },
           { text: "Messages synced while sndmail is closed are filtered when you open the app." },
         ],
@@ -722,13 +744,32 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Archive & Trash",
         summary: "Remove from inbox or delete permanently.",
         description:
-          "Archive removes a thread from your inbox but keeps it in All Mail — it's still searchable and accessible. Trash moves a thread to the Trash folder. Deleting a thread that's already in Trash permanently removes it from the database. This two-stage delete prevents accidental permanent deletions. Archived threads come back to your inbox if someone replies to them.",
+          "Archive removes a thread from your inbox but keeps it in All Mail — it's still searchable and accessible. Deleting moves mail to Trash, and deleting inside Trash removes it for good. How much a delete takes depends on what you picked: one email inside a conversation takes only that email, a row in a list filtered by sender takes only that sender's emails, and a row in an ordinary list takes the newest email, the one the row shows. Archived threads come back to your inbox if someone replies to them.",
         tips: [
           { text: "Archive", shortcutId: "action.archive" },
           { text: "Trash", shortcutId: "action.delete" },
           { text: "Also works with Delete or Backspace keys." },
-          { text: "Deleting from Trash permanently removes the thread." },
+          { text: "Undo: for 8 seconds after an archive, move, delete or spam report, click Undo at the bottom of the window or press the shortcut. It brings back a whole selection at once, and also works for deletes inside Trash.", shortcutId: "action.undo" },
+          { text: "Whole conversation: hold ⌥ while you press Delete or click the bin, or right-click and choose Delete Whole Conversation." },
+          { text: "The first delete asks what Delete should take. Tick Remember my selection to keep the answer, and change it later in Settings > Composing > Behavior." },
+          { text: "One email only: hover it in the conversation and click the bin, right-click it and choose Delete This Email, or select it and press Delete." },
+          { text: "Everything from one sender in the folder you are in: select one of their emails and ⌥-click the person icon next to the search box, which turns into a bin while you hold ⌥. With several emails selected it covers all their senders. It asks first and shows the count for each sender. Other folders, emails sent to them and replies from others stay." },
+          { text: "Deleting in Trash is permanent and always asks. It takes only what is in Trash, even if the rest of the conversation is elsewhere." },
           { text: "Archived threads return to inbox when new replies arrive." },
+        ],
+      },
+      {
+        id: "label-mail",
+        icon: Tag,
+        title: "Label emails and senders",
+        summary: "Add labels without moving the email.",
+        description:
+          "Press L to open the label list for the selected email. Type to find a label or create a new one, and press Enter to add it, or to remove one it already has. The email stays where it is. To label everything one person sends, right-click an email and choose Label This Sender: the label goes on their emails already in sndMail and on every new one. This adds a mail rule, which you can change under Settings, Mail Rules. Labels show in the email list and at the top of an open email, except the one whose folder you are in. Labels you change in Gmail itself show up here by themselves.",
+        tips: [
+          { text: "Open the label list", shortcutId: "action.label" },
+          { text: "Works with multi-selected threads." },
+          { text: "To stop labeling a sender, choose Label This Sender again and pick the ticked label." },
+          { text: "IMAP accounts have folders instead of labels, so use Move to folder there." },
         ],
       },
       {
@@ -752,11 +793,14 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Multi-select & batch actions",
         summary: "Select multiple threads for bulk operations.",
         description:
-          "Click threads to toggle their selection. Shift+click to select a range from the last selected thread to the clicked one. Once you have multiple threads selected, any action you take (archive, trash, star, label, etc.) applies to all of them at once. Keyboard shortcuts also work on your selection — press e to archive all selected threads, # to trash them, etc.",
+          "Cmd+click a thread (Ctrl+click on Windows and Linux) to select or unselect just that one. The open thread counts as selected. Shift+click selects a range from the last selected thread to the clicked one, and Shift+Up or Shift+Down grows or shrinks the selection row by row. A plain click clears the selection and opens that thread. Once you have multiple threads selected, any action you take (archive, trash, star, label, etc.) applies to all of them at once. Keyboard shortcuts also work on your selection — press e to archive all selected threads, # to trash them, etc.",
         tips: [
           { text: "Select all threads", shortcutId: "action.selectAll" },
+          { text: "Select all takes every conversation in the folder or search, however far you have scrolled." },
           { text: "Select range from current position", shortcutId: "action.selectFromHere" },
-          { text: "Click to toggle individual thread selection." },
+          { text: "Extend selection down", shortcutId: "action.selectNext" },
+          { text: "Extend selection up", shortcutId: "action.selectPrev" },
+          { text: "Cmd+click to select or unselect a single thread." },
           { text: "Shift+click to select a range of threads." },
           { text: "All keyboard actions (archive, trash, star) work on the selection." },
           { text: "Press Escape to clear the selection." },
@@ -819,7 +863,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Snooze",
         summary: "Temporarily hide a thread, resurface it later.",
         description:
-          "Snooze removes a thread from your inbox and brings it back at a date and time you choose. This lets you defer emails you can't handle right now without losing track of them. When the snooze time arrives, the thread reappears in your inbox as if it just arrived. Snoozed threads are visible in the Snoozed folder in the sidebar. Technically, snoozing removes the INBOX label and adds a SNOOZED label.",
+          "Snooze removes a thread from your inbox and brings it back at a date and time you choose. This lets you defer emails you can't handle right now without losing track of them. When the snooze time arrives, the thread reappears in your inbox as if it just arrived. Snoozed threads are visible in the Snoozed folder in the sidebar. A Gmail thread is also archived in Gmail until then, so it leaves the inbox on your other devices. Threads in IMAP accounts are snoozed on this computer only.",
         tips: [
           { text: "Click the snooze icon in the thread action bar." },
           { text: "Choose from presets (later today, tomorrow, next week) or pick a custom time." },
@@ -853,7 +897,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Categories: Primary, Updates, Promotions, Social, Newsletters." },
           { text: "New mail is categorized when sndmail is open to process it." },
           { text: "Rule-based categorization runs first; AI fills in the rest when configured." },
-          { text: "You can auto-archive non-Primary categories in Settings." },
+          { text: "Archive whole categories on arrival under Settings > AI & Search > Skip the inbox." },
         ],
         relatedSettingsTab: "general",
       },
@@ -886,10 +930,10 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         description:
           "The app supports three AI providers: Anthropic Claude, OpenAI GPT, and Google Gemini. You bring your own API key, which means your email data is sent directly to the provider's API — there's no middleman or third-party server involved. API keys are stored securely in your local database. AI features include thread summaries, smart replies, compose assistance, text transformation, and natural language inbox queries. You can enable or disable AI features globally, and choose which provider to use.",
         tips: [
-          { text: "Add your API key in Settings > AI." },
+          { text: "Add your API key in Settings > AI & Search." },
           { text: "Supported providers: Claude, OpenAI, and Gemini." },
           {
-            text: "Choose which model to use for each provider in Settings (e.g., Claude Haiku 4.5, GPT-4o Mini, Gemini 3.8 Flash).",
+            text: "Choose which model to use for each provider in Settings (e.g., Claude Haiku 4.5, GPT-6 Luna, Gemini 3.8 Flash).",
           },
           { text: "Your data goes directly to the provider API — no middleman." },
           { text: "API keys are stored securely in your local database." },
@@ -950,7 +994,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         description:
           "When you click Reply or Reply All, the editor is automatically populated with an AI-generated draft that matches your writing voice. The AI learns your style by analyzing your 15 most recent sent emails — it picks up your tone, greeting patterns, sign-off style, and typical phrasing. The style profile is cached per account so analysis only happens once. Drafts are also cached per thread and reply mode. You can regenerate the draft, clear it and start fresh, or simply edit it. If you start typing before the draft loads, the auto-populate is cancelled so you're never interrupted. Auto-drafts work for Reply and Reply All, not Forward.",
         tips: [
-          { text: "Toggle auto-drafts in Settings > AI > Auto-Draft Replies." },
+          { text: "Toggle auto-drafts in Settings > AI & Search." },
           { text: "Writing style is learned from your 15 most recent sent emails." },
           { text: "Click Regenerate to get a new draft for the same thread." },
           { text: "Click Clear to remove the draft and write from scratch." },
@@ -966,13 +1010,13 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Ask Inbox",
         summary: "Ask questions about your email in plain English.",
         description:
-          "Ask natural language questions about your inbox and get AI-powered answers. For example: \"What did John say about the Q3 deadline?\", \"Show me all receipts from last month\", or \"Summarize my unread emails from today.\" The AI searches your local email database, finds relevant threads, and generates a comprehensive answer with references to specific emails.",
+          "Ask natural language questions about your inbox and get AI-powered answers. For example: \"What did John say about the Q3 deadline?\", \"Show me all receipts from last month\", or \"Summarize my unread emails from today.\" sndmail searches every mailbox you have listed, by keyword and, when Semantic Search is on, by meaning, and the AI answers from the emails it finds. The numbers in the answer match the list of sources below it.",
         tips: [
           { text: "Open Ask Inbox from the search area or command palette." },
           { text: "Ask in plain English — no need for search operators." },
           { text: "Examples: \"What's the status of the Johnson deal?\"" },
           { text: "AI searches your local database for relevant emails." },
-          { text: "Answers include references to specific threads you can click to open." },
+          { text: "Click a source to open the email the answer refers to." },
         ],
       },
     ],
@@ -1188,16 +1232,30 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "AI task extraction",
         summary: "Press t to extract a task from the current email with AI.",
         description:
-          "When viewing an email thread, press t to have AI analyze the conversation and extract an actionable task. You can also highlight a specific instruction in an email and choose Make AI task; the selected text becomes the AI's focus and is retained on the linked task. The AI identifies the task title, description, suggested due date, and priority from the email content.",
+          "When viewing an email thread, press t to have AI analyze the conversation and extract an actionable task. You can also highlight a specific instruction in an email and choose Make AI task; the selected text becomes the AI's focus and stays marked in the email, joined to the task. The AI identifies the task title, description, suggested due date, and priority from the email content.",
         tips: [
           { text: "Extract task from email", shortcutId: "action.createTaskFromEmail" },
-          { text: "Also available in the command palette (Ctrl+K → 'Create Task from Email')." },
+          { text: "Also available in the command palette (⌘⇧P → 'Create Task from Email')." },
           { text: "Highlight an instruction in an email, then choose Make AI task to turn that exact request into a linked task." },
           { text: "Edit the extracted fields before creating the task." },
           { text: "The task links back to the original email thread." },
           { text: "Requires an active AI provider (Claude, GPT, or Gemini)." },
         ],
         relatedSettingsTab: "ai",
+      },
+      {
+        id: "tasks-from-selection",
+        icon: Link2,
+        title: "Tasks from selected text",
+        summary: "Turn any part of an email into a task that stays linked.",
+        description:
+          "Select text in an email, or its subject line, and choose Make task. The text stays marked in the email and the task appears in the sidebar beside it. Hover either one to see a line joining the two. Click the task to scroll to its text, even in a folded message. On the Tasks page, selecting the task opens the email in the sidebar at the same text.",
+        tips: [
+          { text: "Select text, then choose Make task, or Make AI task to have it worded for you." },
+          { text: "Hover a task or its marked text to see the line between them." },
+          { text: "Click marked text in the email to highlight its task." },
+          { text: "On the Tasks page, Open in inbox takes you to the text in its conversation." },
+        ],
       },
       {
         id: "task-sidebar",
@@ -1356,11 +1414,11 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "System tray, autostart & background mail",
         summary: "Control the app window and login-time mail sync.",
         description:
-          "Closing the window hides sndmail in the tray; choose Quit to close the main app. On macOS, the Background mail helper starts at login and keeps syncing after you quit sndmail. Toggle it in Settings > General; changing the setting relaunches the app to transfer sync ownership.",
+          "Closing the window hides sndmail in the tray; choose Quit to close the main app. On macOS, the Background mail helper starts at login and keeps syncing after you quit sndmail. Toggle it in Settings > Accounts; changing the setting relaunches the app to transfer sync ownership.",
         tips: [
           { text: "Right-click the tray icon to show the window, check mail, or quit sndmail." },
           { text: "Background mail helper is enabled by default on macOS and starts at login." },
-          { text: "The helper keeps syncing after the main app quits; disable it in Settings > General." },
+          { text: "The helper keeps syncing after the main app quits; disable it in Settings > Accounts." },
           { text: "Changing helper ownership relaunches sndmail." },
           { text: "Autostart launches the main app hidden; the background helper is separate." },
         ],
@@ -1372,13 +1430,13 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Background mail helper",
         summary: "Sync mail at login, even while sndmail is closed.",
         description:
-          "On macOS, the helper starts at login and syncs mail without opening the sndmail window. One quiet IMAP IDLE connection per mailbox — Gmail included — wakes it within seconds; a periodic catch-up checks for missed changes. Enable or disable the helper in Settings > General.",
+          "On macOS, the helper starts at login and syncs mail without opening the sndmail window. It holds one quiet connection per mailbox, Gmail included, and the server announces new mail on it. After sleep or a network change it reconnects and catches up by itself. Enable or disable the helper in Settings > Accounts.",
         tips: [
           { text: "The helper is enabled by default on macOS." },
           { text: "Changing the setting relaunches sndmail to transfer sync ownership." },
           { text: "If the helper is unavailable or disabled, the open app handles mail sync." },
         ],
-        relatedSettingsTab: "general",
+        relatedSettingsTab: "accounts",
       },
       {
         id: "commonplace-relay",
@@ -1386,14 +1444,14 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Commonplace mail relay",
         summary: "Grant Commonplace read access to your mailboxes.",
         description:
-          "Settings > Plugins > Commonplace creates a revocable grant for the mailboxes you pick. The default grant shares metadata only; reading message content and searching it require separate permission. Copy the token into Commonplace's credential storage when it appears, and revoke access from the same setting at any time.",
+          "Settings > Accounts > Commonplace creates a revocable grant for the mailboxes you pick. The default grant shares metadata only; reading message content and searching it require separate permission. Copy the token into Commonplace's credential storage when it appears, and revoke access from the same setting at any time.",
         tips: [
           { text: "Check every mailbox Commonplace may access." },
           { text: "The token is shown once; store it in Commonplace's credential storage." },
           { text: "Message content and search require separate permission." },
-          { text: "Revoke the grant in Settings > Plugins whenever you want." },
+          { text: "Revoke the grant in Settings > Accounts whenever you want." },
         ],
-        relatedSettingsTab: "plugins",
+        relatedSettingsTab: "accounts",
       },
       {
         id: "global-compose",

@@ -1,43 +1,49 @@
 //! One-time code detection and durable notification dedup for the headless
 //! worker. Fresh codes are copied immediately and remain available in the OS banner.
 
+use super::code::detect;
 use regex::Regex;
 use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteConnectOptions};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 const MAX_AGE_MS: i64 = 10 * 60 * 1000;
 
+/// Announces a fresh one-time code or sign-in link. Returns whether this mail is
+/// one, in which case it is not also announced as ordinary new mail.
 pub(super) async fn maybe_notify(
     db: &mut SqliteConnection,
     account: &str,
     thread: &str,
     message: &str,
     subject: Option<&str>,
-    body: Option<&str>,
+    body_text: Option<&str>,
     body_html: Option<&str>,
     date_ms: i64,
     sender: Option<&str>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let now = chrono::Utc::now().timestamp_millis();
     if date_ms <= 0 || date_ms > now + 60_000 || now - date_ms > MAX_AGE_MS {
-        return Ok(());
+        return Ok(false);
     }
     let enabled: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'otp_detection'")
         .fetch_optional(&mut *db).await.map_err(|e| format!("OTP setting: {e}"))?;
-    if enabled.as_deref() == Some("false") { return Ok(()); }
+    if enabled.as_deref() == Some("false") { return Ok(false); }
     let notifications_enabled: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'notifications_enabled'")
         .fetch_optional(&mut *db).await.map_err(|e| format!("OTP setting: {e}"))?;
     let notifications_enabled = notifications_enabled.as_deref() != Some("false");
+    let body = readable_body(body_text, body_html);
+    let body = body.as_deref();
     let code = subject.and_then(detect).or_else(|| body.and_then(detect));
     let sign_in_link = body_html.and_then(|html| detect_sign_in_link(html, subject, body));
-    if code.is_none() && sign_in_link.is_none() { return Ok(()); }
+    if code.is_none() && sign_in_link.is_none() { return Ok(false); }
     sqlx::query("INSERT OR IGNORE INTO worker_otp_notifications (account_id, message_id) VALUES (?, ?)")
         .bind(account).bind(message).execute(&mut *db).await.map_err(|e| format!("OTP dedup: {e}"))?;
     let delivered: i64 = sqlx::query("SELECT delivered FROM worker_otp_notifications WHERE account_id = ? AND message_id = ?")
         .bind(account).bind(message).fetch_one(&mut *db).await.map_err(|e| format!("OTP dedup: {e}"))?
         .get("delivered");
-    if delivered != 0 { return Ok(()); }
+    if delivered != 0 { return Ok(true); }
     let mut url = reqwest::Url::parse("sndmail://open").expect("fixed mail link base");
     url.query_pairs_mut().append_pair("account", account).append_pair("thread", thread).append_pair("message", message);
     dispatch(db, NotificationJob::Code {
@@ -45,7 +51,7 @@ pub(super) async fn maybe_notify(
         sender: sender.unwrap_or("Your mail").to_owned(),
         account: account.to_owned(), message: message.to_owned(), link: url.to_string(),
     }).await?;
-    Ok(())
+    Ok(true)
 }
 
 pub(super) async fn maybe_notify_mail(
@@ -54,22 +60,25 @@ pub(super) async fn maybe_notify_mail(
     thread: &str,
     message: &str,
     subject: Option<&str>,
-    body: Option<&str>,
     date_ms: i64,
     from_address: Option<&str>,
 ) -> Result<(), String> {
     let now = chrono::Utc::now().timestamp_millis();
     if date_ms <= 0 || date_ms > now + 60_000 || now - date_ms > MAX_AGE_MS { return Ok(()); }
-    if subject.and_then(detect).or_else(|| body.and_then(detect)).is_some() { return Ok(()); }
     let enabled: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'notifications_enabled'")
         .fetch_optional(&mut *db).await.map_err(|e| format!("mail notification setting: {e}"))?;
     if enabled.as_deref() == Some("false") { return Ok(()); }
     let accounts: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'notify_accounts'")
         .fetch_optional(&mut *db).await.map_err(|e| format!("mail notification setting: {e}"))?;
     if accounts.as_deref().is_some_and(|v| !v.split(',').any(|item| item.trim() == account)) { return Ok(()); }
+    // Unreadable rules must not hold up the mail itself
+    let asked = super::rules::ask_to_notify(db, account, message).await.unwrap_or_else(|error| {
+        log::warn!("{error}");
+        false
+    });
     let smart: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'smart_notifications'")
         .fetch_optional(&mut *db).await.map_err(|e| format!("mail notification setting: {e}"))?;
-    if smart.as_deref() != Some("false") {
+    if smart.as_deref() != Some("false") && !asked {
         let vip: bool = if let Some(from) = from_address {
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM notification_vips WHERE account_id = ? AND lower(email_address) = lower(?)")
                 .bind(account).bind(from).fetch_one(&mut *db).await.unwrap_or(0) > 0
@@ -77,7 +86,10 @@ pub(super) async fn maybe_notify_mail(
         if !vip {
             let category: Option<String> = sqlx::query_scalar("SELECT category FROM thread_categories WHERE account_id = ? AND thread_id = ?")
                 .bind(account).bind(thread).fetch_optional(&mut *db).await.unwrap_or(None);
-            let category = category.as_deref().unwrap_or("Primary");
+            let category = match category {
+                Some(category) => category,
+                None => category_by_rules(db, account, thread, message, from_address).await?.to_owned(),
+            };
             let allowed: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'notify_categories'")
                 .fetch_optional(&mut *db).await.map_err(|e| format!("mail notification setting: {e}"))?;
             let allowed = allowed.as_deref().unwrap_or("Primary");
@@ -99,9 +111,25 @@ pub(super) async fn maybe_notify_mail(
     Ok(())
 }
 
+async fn category_by_rules(
+    db: &mut SqliteConnection,
+    account: &str,
+    thread: &str,
+    message: &str,
+    from_address: Option<&str>,
+) -> Result<&'static str, String> {
+    let labels: Vec<String> = sqlx::query_scalar("SELECT label_id FROM thread_labels WHERE account_id = ? AND thread_id = ?")
+        .bind(account).bind(thread).fetch_all(&mut *db).await.map_err(|e| format!("mail category: {e}"))?;
+    let unsubscribable: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE account_id = ? AND id = ? AND COALESCE(list_unsubscribe, '') <> ''")
+        .bind(account).bind(message).fetch_one(&mut *db).await.map_err(|e| format!("mail category: {e}"))?;
+    Ok(super::category::by_rules(&labels, from_address, unsubscribable > 0))
+}
+
 enum NotificationJob {
     Code { code: Option<String>, sign_in_link: Option<String>, notifications_enabled: bool, sender: String, account: String, message: String, link: String },
     Mail { sender: String, subject: String, account: String, message: String, link: String },
+    /// Only look up whether macOS lets the helper show notifications.
+    Permission,
 }
 
 impl NotificationJob {
@@ -109,8 +137,22 @@ impl NotificationJob {
         match self {
             Self::Code { account, message, .. } => format!("code:{account}:{message}"),
             Self::Mail { account, message, .. } => format!("mail:{account}:{message}"),
+            Self::Permission => "permission".into(),
         }
     }
+}
+
+/// Record the current permission. It changes in System Settings, and the record
+/// is otherwise as old as the last notification.
+pub(super) async fn refresh_permission(db: &mut SqliteConnection) -> Result<(), String> {
+    dispatch(db, NotificationJob::Permission).await
+}
+
+async fn record_permission(db: &mut SqliteConnection, permission: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO worker_notification_status (id, phase, permission) VALUES (1, 'ready', ?) ON CONFLICT(id) DO UPDATE SET permission = excluded.permission, \
+            phase = CASE WHEN excluded.permission = 'authorized' AND error = 'permission_denied' THEN 'ready' ELSE phase END, \
+            error = CASE WHEN excluded.permission = 'authorized' AND error = 'permission_denied' THEN NULL ELSE error END, updated_at = unixepoch()")
+        .bind(permission).execute(db).await.map(|_| ())
 }
 
 pub(super) async fn retry_pending(db: &mut SqliteConnection) -> Result<(), String> {
@@ -126,13 +168,12 @@ pub(super) async fn retry_pending(db: &mut SqliteConnection) -> Result<(), Strin
             let subject: Option<String> = row.get("subject");
             let body_text: Option<String> = row.get("body_text");
             let body_html: Option<String> = row.get("body_html");
-            let body = body_text.as_deref().or(body_html.as_deref());
             let date: i64 = row.get("date");
             let from: Option<String> = row.get("from_address");
             if table == "worker_otp_notifications" {
-                maybe_notify(db, &account, &thread, &message, subject.as_deref(), body, body_html.as_deref(), date, from.as_deref()).await?;
+                maybe_notify(db, &account, &thread, &message, subject.as_deref(), body_text.as_deref(), body_html.as_deref(), date, from.as_deref()).await?;
             } else {
-                maybe_notify_mail(db, &account, &thread, &message, subject.as_deref(), body.as_deref(), date, from.as_deref()).await?;
+                maybe_notify_mail(db, &account, &thread, &message, subject.as_deref(), date, from.as_deref()).await?;
             }
         }
     }
@@ -171,12 +212,17 @@ fn delivery_queue() -> Result<&'static DeliveryQueue, String> {
     let held = in_flight.clone();
     std::thread::Builder::new().name("sndmail-notifications".into()).spawn(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return; };
+        // A banner that could not be shown is tried again after every sync. The
+        // code is copied only once, or it would replace what the user copied since.
+        let mut copied = HashSet::new();
         for (database, job) in receiver {
             let identity = job.identity();
             runtime.block_on(async {
                 let shown = match &job {
                     NotificationJob::Code { code, sign_in_link, notifications_enabled, sender, account, message, link } => {
-                        if let Some(code) = code { native::copy_code(code); }
+                        if let Some(code) = code {
+                            if copied.insert(identity.clone()) { native::copy_code(code); }
+                        }
                         if *notifications_enabled {
                             native::show(code.as_deref(), sign_in_link.as_deref(), sender, account, message, link).await
                         } else {
@@ -185,11 +231,16 @@ fn delivery_queue() -> Result<&'static DeliveryQueue, String> {
                     },
                     NotificationJob::Mail { sender, subject, account, message, link } =>
                         native::show_mail(sender, subject, account, message, link).await,
+                    NotificationJob::Permission => Ok(()),
                 };
                 let permission = native::authorization_status().await;
                 let options = SqliteConnectOptions::new().filename(database).create_if_missing(false)
                     .busy_timeout(std::time::Duration::from_secs(5));
                 if let Ok(mut connection) = SqliteConnection::connect_with(&options).await {
+                    if matches!(job, NotificationJob::Permission) {
+                        if permission != "timeout" { let _ = record_permission(&mut connection, permission).await; }
+                        return;
+                    }
                     let phase = if shown.is_ok() { "ready" } else { "error" };
                     let error = shown.as_ref().err().map(|e| notification_error_category(e));
                     let _ = sqlx::query("INSERT INTO worker_notification_status (id, phase, permission, error) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET phase=excluded.phase, permission=excluded.permission, error=excluded.error, updated_at=unixepoch()")
@@ -198,6 +249,7 @@ fn delivery_queue() -> Result<&'static DeliveryQueue, String> {
                         let (table, account, message) = match &job {
                             NotificationJob::Code { account, message, .. } => ("worker_otp_notifications", account, message),
                             NotificationJob::Mail { account, message, .. } => ("worker_mail_notifications", account, message),
+                            NotificationJob::Permission => return,
                         };
                         let statement = format!("UPDATE {table} SET delivered = 1 WHERE account_id = ? AND message_id = ?");
                         let _ = sqlx::query(&statement).bind(account).bind(message).execute(&mut connection).await;
@@ -224,50 +276,47 @@ fn notification_error_category(error: &str) -> &'static str {
     else { "delivery_unavailable" }
 }
 
-fn detect(text: &str) -> Option<String> {
-    static KEYWORD: OnceLock<Regex> = OnceLock::new();
-    static CODE: OnceLock<Regex> = OnceLock::new();
-    let keyword = KEYWORD.get_or_init(|| Regex::new(r"(?i)\b(?:one[ -]?time code|verification code|security code|login code|sign[ -]?in code|passcode|otp|2fa|two[ -]?factor|bestätigungscode|verifizierungscode|anmeldecode|einmalcode|code de vérification|código de verificación|codice di verifica)\b").expect("fixed OTP keywords"));
-    let code = CODE.get_or_init(|| Regex::new(r"\b(?:[0-9]{4,8}|[A-Z0-9]{6,8})\b").expect("fixed OTP code"));
-    for mention in keyword.find_iter(text) {
-        let mut start = mention.start().saturating_sub(60);
-        let mut end = (mention.end() + 60).min(text.len());
-        while !text.is_char_boundary(start) { start -= 1; }
-        while !text.is_char_boundary(end) { end += 1; }
-        let around = &text[start..end];
-        for candidate in code.find_iter(around) {
-            let value = candidate.as_str();
-            if value.bytes().all(|b| b.is_ascii_digit()) {
-                if value.bytes().all(|b| b == value.as_bytes()[0]) { continue; }
-                if value.len() == 4 && value.parse::<u16>().is_ok_and(|year| (1900..=2200).contains(&year)) { continue; }
-                return Some(value.to_owned());
-            }
-            if value.bytes().any(|b| b.is_ascii_digit()) && value.bytes().any(|b| b.is_ascii_alphabetic()) {
-                return Some(value.to_owned());
-            }
-        }
+/// The words of a mail. Without a text part they come from the HTML with its
+/// markup removed: a colour such as `#202124` next to "verification code" would
+/// otherwise be taken for the code, and so would the number in an `&#8203;`.
+fn readable_body<'a>(text: Option<&'a str>, html: Option<&str>) -> Option<Cow<'a, str>> {
+    match text {
+        Some(text) if !text.trim().is_empty() => Some(Cow::Borrowed(text)),
+        _ => html.map(|html| Cow::Owned(visible_text(html))),
     }
-    None
+}
+
+/// Keeps the lines the reader sees: a code standing alone on its own line is
+/// evidence that `detect` uses.
+fn visible_text(html: &str) -> String {
+    static HIDDEN: OnceLock<Regex> = OnceLock::new();
+    static BREAK: OnceLock<Regex> = OnceLock::new();
+    static TAG: OnceLock<Regex> = OnceLock::new();
+    static SPACE: OnceLock<Regex> = OnceLock::new();
+    let hidden = HIDDEN.get_or_init(|| Regex::new(r"(?is)<script\b.*?</script\s*>|<style\b.*?</style\s*>|<!--.*?-->").expect("fixed hidden html regex"));
+    let line_break = BREAK.get_or_init(|| Regex::new(r"(?is)</?(?:address|article|blockquote|br|center|div|dd|dl|dt|footer|h[1-6]|header|hr|li|main|ol|p|pre|section|table|tbody|td|tfoot|th|thead|tr|ul)\b[^>]*>").expect("fixed html block regex"));
+    let tag = TAG.get_or_init(|| Regex::new(r"(?s)<[^>]+>").expect("fixed html tag regex"));
+    let space = SPACE.get_or_init(|| Regex::new(r"(?:\s|&#?\w{1,10};)+").expect("fixed space regex"));
+    let without_hidden = hidden.replace_all(html, " ");
+    line_break.split(&without_hidden)
+        .map(|line| space.replace_all(&tag.replace_all(line, " "), " ").trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn detect_sign_in_link(html: &str, subject: Option<&str>, body_text: Option<&str>) -> Option<String> {
     static ANCHOR: OnceLock<Regex> = OnceLock::new();
     static TAG: OnceLock<Regex> = OnceLock::new();
-    static SCRIPT_STYLE: OnceLock<Regex> = OnceLock::new();
     static AUTH_CONTEXT: OnceLock<Regex> = OnceLock::new();
     static SIGN_IN_LABEL: OnceLock<Regex> = OnceLock::new();
     static NON_LOGIN_ACTION: OnceLock<Regex> = OnceLock::new();
     let anchor = ANCHOR.get_or_init(|| Regex::new(r#"(?is)<a\b[^>]*?href\s*=\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</a\s*>"#).expect("fixed anchor regex"));
     let tags = TAG.get_or_init(|| Regex::new(r"(?is)<[^>]+>").expect("fixed html tag regex"));
-    let script_style = SCRIPT_STYLE.get_or_init(|| Regex::new(r"(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)\s*>").unwrap());
     let auth_context = AUTH_CONTEXT.get_or_init(|| Regex::new(r"(?i)\b(?:magic\s+(?:(?:sign[ -]?in|log[ -]?in|login)\s+)?link|passwordless\s+(?:(?:sign[ -]?in|log[ -]?in|login)\s+)?link|(?:one[ -]?time|single[ -]?use)\s+(?:passwordless\s+)?(?:sign[ -]?in|log[ -]?in|login)\s+link|(?:sign[ -]?in|log[ -]?in|login)\s+(?:magic|passwordless)\s+link|einmalige[rnms]?\s+anmeldelink)\b").unwrap());
     let sign_in_label = SIGN_IN_LABEL.get_or_init(|| Regex::new(r"(?i)\b(?:sign\s+in|sign-in|signin|log\s+in|log-in|login|anmelden|einloggen)\b").unwrap());
     let non_login_action = NON_LOGIN_ACTION.get_or_init(|| Regex::new(r"(?i)\b(?:reset|activate|activation|confirm|confirmation|subscribe|subscription|purchase|register|registration|event|bestätig|bestaetig|aktivier|zurücksetzen|zuruecksetzen)\w*").unwrap());
-    let without_scripts = script_style.replace_all(html, " ");
-    let visible_html = tags.replace_all(&without_scripts, " ");
-    let body_without_scripts = script_style.replace_all(body_text.unwrap_or(""), " ");
-    let body_visible = tags.replace_all(&body_without_scripts, " ");
-    let context = format!("{} {} {}", subject.unwrap_or(""), body_visible, visible_html);
+    let context = format!("{} {} {}", subject.unwrap_or(""), visible_text(body_text.unwrap_or("")), visible_text(html));
     if !auth_context.is_match(&context) { return None; }
     for capture in anchor.captures_iter(html) {
         let raw_url = capture.get(1)?.as_str().trim();
@@ -572,11 +621,41 @@ mod native {
 
 #[cfg(test)]
 mod tests {
-    use super::{detect, detect_sign_in_link};
+    use super::{detect, detect_sign_in_link, readable_body};
     use serde::Deserialize;
 
     #[derive(Deserialize)]
     struct LinkCase { name: String, html: String, context: String, expected_url: Option<String> }
+
+    #[test]
+    fn reads_the_code_of_an_html_only_mail_not_its_colours() {
+        let html = r##"<style>.x{color:#202124}</style><p style="color:#202124">Your verification code</p><td bgcolor="#884422"><b>517&#8203;</b></td><td>482913</td>"##;
+        let body = readable_body(None, Some(html)).unwrap();
+        assert_eq!(detect(&body).as_deref(), Some("482913"));
+        assert_eq!(readable_body(Some("plain"), Some(html)).as_deref(), Some("plain"));
+    }
+
+    #[tokio::test]
+    async fn allowing_notifications_clears_the_refusal_on_record() {
+        use sqlx::{Connection, Row};
+        let mut db = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE worker_notification_status (id INTEGER PRIMARY KEY CHECK (id = 1), phase TEXT NOT NULL, permission TEXT NOT NULL, error TEXT, updated_at INTEGER NOT NULL DEFAULT (unixepoch()))")
+            .execute(&mut db).await.unwrap();
+        sqlx::query("INSERT INTO worker_notification_status (id, phase, permission, error) VALUES (1, 'error', 'denied', 'permission_denied')")
+            .execute(&mut db).await.unwrap();
+        for (permission, phase, error) in [("denied", "error", Some("permission_denied")), ("authorized", "ready", None)] {
+            super::record_permission(&mut db, permission).await.unwrap();
+            let row = sqlx::query("SELECT phase, permission, error FROM worker_notification_status").fetch_one(&mut db).await.unwrap();
+            assert_eq!((row.get::<&str, _>("permission"), row.get::<&str, _>("phase"), row.get::<Option<&str>, _>("error")), (permission, phase, error));
+        }
+    }
+
+    #[test]
+    fn reads_a_code_set_apart_in_an_html_only_mail() {
+        let html = "<p>Oder dieser\n Code</p><table><tr><td><b>221818</b></td></tr></table><p>Beides gilt 15 Minuten.</p>";
+        assert_eq!(detect(&readable_body(None, Some(html)).unwrap()).as_deref(), Some("221818"));
+        assert_eq!(detect(&readable_body(None, Some("<p>Use the code, ref <b>123456</b> was logged</p>")).unwrap()), None);
+    }
 
     #[test]
     fn finds_sign_in_code_but_not_order_number() {

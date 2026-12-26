@@ -19,10 +19,18 @@ use sqlx::{Row, SqlitePool};
 use crate::semantic_documents::{PassageDoc, SEMANTIC_VERSION};
 use crate::semantic_embed::DIMENSIONS;
 
-/// Minimum cosine similarity for a passage to count as a match. Mirrors the
-/// distance filter the old Typesense searcher applied; tune if semantic
-/// results are too sparse or too noisy.
+/// Hard floor for a passage to count as a match. On its own it filters next to
+/// nothing: e5 models put even unrelated texts at a cosine of about 0.7 and up,
+/// so what separates a match from the rest is its distance to the rest.
 const MIN_COSINE: f32 = 0.5;
+/// How far above the mailbox's average similarity to this query a passage has
+/// to stand, in standard deviations.
+const MIN_DEVIATIONS: f64 = 3.0;
+/// Too few passages to say what "average" is; only the other limits apply.
+const MIN_POPULATION: u64 = 200;
+/// How far a passage may trail the best one. The useful part of the e5 range is
+/// narrow, so a passage this far behind is about something else.
+const MAX_BEHIND_BEST: f32 = 0.06;
 /// Rows fetched per chunk while scanning vectors; keeps a single query's
 /// memory bounded on large indexes.
 const SCAN_CHUNK: i64 = 2_000;
@@ -263,6 +271,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         let limit = limit.clamp(1, 100);
         let query = normalize(query_vector)?;
         let mut scored: Vec<(String, f32)> = Vec::new();
+        let mut spread = Spread::default();
         let mut cursor: i64 = 0;
         loop {
             let rows = sqlx::query(
@@ -287,6 +296,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     .try_get("vec")
                     .map_err(|e| format!("Cannot scan the semantic index: {e}"))?;
                 if let Some(similarity) = cosine(&query, &blob) {
+                    spread.add(similarity);
                     if similarity >= MIN_COSINE {
                         scored.push((id, similarity));
                     }
@@ -297,6 +307,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             }
         }
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let best = scored.first().map_or(0.0, |(_, score)| *score);
+        let cutoff = spread.cutoff(best);
+        scored.retain(|(_, score)| *score >= cutoff);
         scored.truncate(limit);
         if scored.is_empty() {
             return Ok(Vec::new());
@@ -385,6 +398,34 @@ metadata, account_id, thread_id, message_id FROM passages WHERE id IN ({placehol
     }
 }
 
+/// Running mean and variance of a query's similarity to every passage.
+#[derive(Default)]
+struct Spread {
+    count: u64,
+    mean: f64,
+    squares: f64,
+}
+
+impl Spread {
+    fn add(&mut self, score: f32) {
+        let score = score as f64;
+        self.count += 1;
+        let delta = score - self.mean;
+        self.mean += delta / self.count as f64;
+        self.squares += delta * (score - self.mean);
+    }
+
+    /// The lowest score that still counts as a match for this query.
+    fn cutoff(&self, best: f32) -> f32 {
+        let near_best = (best - MAX_BEHIND_BEST).max(MIN_COSINE);
+        if self.count < MIN_POPULATION {
+            return near_best;
+        }
+        let deviation = (self.squares / self.count as f64).sqrt();
+        near_best.max((self.mean + MIN_DEVIATIONS * deviation) as f32)
+    }
+}
+
 /// Normalizes a vector defensively so a caller cannot skew scores.
 fn normalize(vector: &[f32]) -> Result<Vec<f32>, String> {
     if vector.len() != DIMENSIONS {
@@ -429,5 +470,44 @@ fn cosine(query: &[f32], blob: &[u8]) -> Option<f32> {
         Some(similarity)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spread(scores: &[f32]) -> Spread {
+        let mut spread = Spread::default();
+        for score in scores {
+            spread.add(*score);
+        }
+        spread
+    }
+
+    // Similarities shaped like e5's: unrelated mail fills 0.72 to 0.80.
+    fn unrelated(count: usize) -> Vec<f32> {
+        (0..count).map(|i| 0.72 + 0.08 * (i % 9) as f32 / 8.0).collect()
+    }
+
+    #[test]
+    fn unrelated_mail_stays_under_the_cutoff_of_a_real_match() {
+        let mut scores = unrelated(1000);
+        scores.extend([0.88, 0.90]);
+        let cutoff = spread(&scores).cutoff(0.90);
+        assert!(cutoff > 0.80, "cutoff {cutoff} lets unrelated mail through");
+        assert!(cutoff <= 0.88, "cutoff {cutoff} drops a match");
+    }
+
+    #[test]
+    fn a_query_about_nothing_in_the_mailbox_matches_nothing() {
+        let scores = unrelated(1000);
+        assert!(spread(&scores).cutoff(0.80) > 0.80);
+    }
+
+    #[test]
+    fn a_small_mailbox_is_only_held_to_the_best_match() {
+        let cutoff = spread(&[0.74, 0.75, 0.90]).cutoff(0.90);
+        assert!((cutoff - 0.84).abs() < 1e-6);
     }
 }

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
-import { useThreadStore, type Thread } from "./threadStore";
+import { ARCHIVE_NOTE, TRASH_NOTE } from "@/utils/rowNote";
+import { ROW_NOTE_MS, useThreadStore, type Thread } from "./threadStore";
 
 const mockThread: Thread = {
   id: "thread-1",
@@ -174,6 +175,67 @@ describe("threadStore", () => {
     });
   });
 
+  describe("picking rows with the keyboard and Cmd+click", () => {
+    const store = () => useThreadStore.getState();
+    const picked = () => [...store().selectedThreadIds].sort();
+    beforeEach(() => {
+      store().setVisibleThreadIds(["a", "b", "c", "d", "e"]);
+      store().selectThread("b");
+    });
+
+    it("extends from the open mail, and shrinks again on the way back", () => {
+      store().extendSelection(1);
+      store().extendSelection(1);
+      expect(picked()).toEqual(["b", "c", "d"]);
+      store().extendSelection(-1);
+      expect(picked()).toEqual(["b", "c"]);
+      store().extendSelection(-1);
+      store().extendSelection(-1);
+      expect(picked()).toEqual(["a", "b"]);
+      expect(store().selectedThreadId).toBe("b");
+    });
+
+    it("stops at the ends of the list", () => {
+      for (let i = 0; i < 9; i++) store().extendSelection(1);
+      expect(picked()).toEqual(["b", "c", "d", "e"]);
+    });
+
+    it("starts at the first row when no mail is open, or the open one is not listed", () => {
+      store().selectThread(null);
+      store().extendSelection(1);
+      expect(picked()).toEqual(["a"]);
+      store().selectThread("elsewhere");
+      store().extendSelection(1);
+      expect(picked()).toEqual(["a"]);
+      store().extendSelection(1);
+      expect(picked()).toEqual(["a", "b"]);
+    });
+
+    it("passes over a row that is fading out", () => {
+      useThreadStore.setState({ removingThreadIds: new Set(["c"]) });
+      store().extendSelection(1);
+      expect(picked()).toEqual(["b", "d"]);
+      useThreadStore.setState({ removingThreadIds: new Set() });
+    });
+
+    it("Cmd+click adds and removes one row, counting the open mail as selected", () => {
+      store().toggleThreadSelection("d");
+      expect(picked()).toEqual(["b", "d"]);
+      store().toggleThreadSelection("d");
+      expect(picked()).toEqual(["b"]);
+      store().toggleThreadSelection("d");
+      store().toggleThreadSelection("b");
+      expect(picked()).toEqual(["d"]);
+    });
+
+    it("keeps Cmd+clicked rows outside the range that Shift+arrow moves", () => {
+      store().toggleThreadSelection("d");
+      store().extendSelection(1);
+      store().extendSelection(-1);
+      expect(picked()).toEqual(["b", "d"]);
+    });
+  });
+
   describe("threadMap", () => {
     it("should build threadMap when setting threads", () => {
       useThreadStore.getState().setThreads([mockThread, mockThread2]);
@@ -279,6 +341,45 @@ describe("threadStore - animated removal", () => {
     expect(useThreadStore.getState().threads).toHaveLength(2);
   });
 
+  it("holds a row with a note long enough to read it", () => {
+    useThreadStore.getState().beginThreadRemoval("thread-1", ARCHIVE_NOTE);
+    // A second action on the leaving row changes neither its note nor its time
+    useThreadStore.getState().beginThreadRemoval("thread-1", TRASH_NOTE);
+
+    vi.advanceTimersByTime(ROW_NOTE_MS - 1);
+    expect(useThreadStore.getState().threads).toHaveLength(2);
+    expect(useThreadStore.getState().rowNotes.get("thread-1")).toBe(ARCHIVE_NOTE);
+
+    vi.advanceTimersByTime(1);
+    expect(useThreadStore.getState().threads).toHaveLength(1);
+    expect(useThreadStore.getState().rowNotes.size).toBe(0);
+  });
+
+  it("notes a row that stays without removing it", () => {
+    useThreadStore.getState().showRowNote("thread-1", TRASH_NOTE);
+    // The reload that brings the row's next email must not cut the note short
+    useThreadStore.getState().setThreads([mockThread]);
+    expect(useThreadStore.getState().rowNotes.get("thread-1")).toBe(TRASH_NOTE);
+    vi.runAllTimers();
+    expect(useThreadStore.getState().rowNotes.size).toBe(0);
+    expect(useThreadStore.getState().threads).toHaveLength(1);
+  });
+
+  it("keeps a row whose removal was called off", () => {
+    useThreadStore.getState().beginThreadRemoval("thread-1", ARCHIVE_NOTE);
+    useThreadStore.getState().cancelThreadRemoval(["thread-1"]);
+    expect(useThreadStore.getState().removingThreadIds.size).toBe(0);
+    vi.runAllTimers();
+    expect(useThreadStore.getState().threads).toHaveLength(2);
+  });
+
+  it("leaves rows on their way out of a new selection", () => {
+    useThreadStore.setState({ visibleThreadIds: ["thread-1", "thread-2"] });
+    useThreadStore.getState().beginThreadRemoval("thread-1", ARCHIVE_NOTE);
+    useThreadStore.getState().selectAll();
+    expect([...useThreadStore.getState().selectedThreadIds]).toEqual(["thread-2"]);
+  });
+
   it("clears pending removals when the list is replaced", () => {
     useThreadStore.getState().beginThreadRemoval("thread-1");
     // A reload mid-animation must not leave a row stuck faded out
@@ -328,5 +429,17 @@ describe("threadStore - detached thread cache", () => {
     useThreadStore.getState().setThreads([mockThread]);
 
     expect(useThreadStore.getState().cachedThreads.get("other-thread")).toEqual(other);
+  });
+
+  it("keeps a cached search hit in step and drops it from the search once removed", () => {
+    const hit = { ...mockThread, id: "hit", isRead: false };
+    useThreadStore.getState().cacheThread(hit);
+    useThreadStore.getState().setSearch("q", new Set(["hit", "thread-1"]));
+
+    useThreadStore.getState().updateThread("hit", { isRead: true });
+    expect(useThreadStore.getState().cachedThreads.get("hit")!.isRead).toBe(true);
+
+    useThreadStore.getState().removeThread("hit");
+    expect(useThreadStore.getState().searchThreadIds).toEqual(new Set(["thread-1"]));
   });
 });

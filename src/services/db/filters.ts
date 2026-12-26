@@ -1,4 +1,6 @@
 import { getDb, buildDynamicUpdate, boolToInt } from "./connection";
+import type { ThreadCategory } from "./threadCategories";
+import type { SnoozePresetId } from "@/services/snooze/presets";
 
 export interface FilterCriteria {
   from?: string;
@@ -16,6 +18,13 @@ export interface FilterActions {
   trash?: boolean;
   /** Always notify for a message this rule matches, whatever the filters say. */
   notify?: boolean;
+  /** Put the conversation in the tasks, linked to the email. */
+  addTask?: boolean;
+  /** Star it, which is what the inbox's Important view shows, and tell Gmail. */
+  important?: boolean;
+  pin?: boolean;
+  category?: ThreadCategory;
+  snooze?: SnoozePresetId;
 }
 
 export interface DbFilterRule {

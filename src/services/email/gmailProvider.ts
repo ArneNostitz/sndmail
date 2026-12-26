@@ -167,15 +167,22 @@ export class GmailApiProvider implements EmailProvider {
     await this.client.modifyThread(threadId, undefined, ["INBOX"]);
   }
 
-  async trash(threadId: string, _messageIds: string[]): Promise<void> {
-    await this.client.modifyThread(threadId, ["TRASH"], ["INBOX"]);
+  /** Exactly the named messages. Other mail in the conversation stays put. */
+  async trash(_threadId: string, messageIds: string[]): Promise<void> {
+    await this.client.modifyMessages(messageIds, ["TRASH"], ["INBOX"]);
   }
 
-  async permanentDelete(
-    threadId: string,
-    _messageIds: string[],
-  ): Promise<void> {
-    await this.client.deleteThread(threadId);
+  /**
+   * Nothing brings these back, so Gmail itself has the last word on what is in
+   * Trash: the local copy may be behind.
+   */
+  async permanentDelete(threadId: string, messageIds: string[]): Promise<void> {
+    const wanted = new Set(messageIds);
+    const thread = await this.client.getThread(threadId, "minimal");
+    const trashed = (thread.messages ?? [])
+      .filter((m) => wanted.has(m.id) && m.labelIds?.includes("TRASH"))
+      .map((m) => m.id);
+    await this.client.deleteMessages(trashed);
   }
 
   async markRead(

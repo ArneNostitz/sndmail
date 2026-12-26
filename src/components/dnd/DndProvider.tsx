@@ -9,6 +9,7 @@ import {
   type DragEndEvent,
 } from "@dnd-kit/core";
 import { useThreadStore } from "@/stores/threadStore";
+import { findThread } from "@/stores/threadLookup";
 import { useAccountStore } from "@/stores/accountStore";
 import { addThreadLabel, removeThreadLabel } from "@/services/emailActions";
 
@@ -94,11 +95,14 @@ export function DndProvider({ children }: DndProviderProps) {
 
     try {
       for (const threadId of dragData.threadIds) {
+        // A search or the unified inbox can hold mail from any mailbox
+        const accountId =
+          findThread(useThreadStore.getState(), threadId)?.accountId ?? activeAccountId;
         for (const labelId of change.addLabelIds) {
-          await addThreadLabel(activeAccountId, threadId, labelId);
+          await addThreadLabel(accountId, threadId, labelId);
         }
         for (const labelId of change.removeLabelIds) {
-          await removeThreadLabel(activeAccountId, threadId, labelId);
+          await removeThreadLabel(accountId, threadId, labelId);
         }
       }
       // Remove from current view

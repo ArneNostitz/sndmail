@@ -1,71 +1,53 @@
 import { getDb } from "../db/connection";
-import { withTransaction } from "../db/connection";
+import { getThreadLabelIds } from "../db/threads";
+import { endSnooze, executeEmailAction, type ActionResult } from "../emailActions";
 import { getCurrentUnixTimestamp } from "@/utils/timestamp";
 import { createBackgroundChecker } from "../backgroundCheckers";
 
 /**
- * Check for snoozed threads that should be un-snoozed (time has passed).
- * Moves them back to INBOX.
+ * Bring back the threads whose snooze time has passed, and repair the SNOOZED
+ * label: sync rewrites a thread's labels from the server, which has no such
+ * label.
  */
 async function checkSnoozedThreads(): Promise<void> {
   const db = await getDb();
-  const now = getCurrentUnixTimestamp();
-
-  // Find threads where snooze time has passed
-  const snoozed = await db.select<
-    { id: string; account_id: string }[]
-  >(
-    "SELECT id, account_id FROM threads WHERE is_snoozed = 1 AND snooze_until <= $1",
-    [now],
+  await db.execute(
+    "INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) SELECT account_id, id, 'SNOOZED' FROM threads WHERE is_snoozed = 1",
+  );
+  await db.execute(
+    "DELETE FROM thread_labels WHERE label_id = 'SNOOZED' AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.account_id = thread_labels.account_id AND t.id = thread_labels.thread_id AND t.is_snoozed = 1)",
   );
 
-  if (snoozed.length > 0) {
-    await withTransaction(async (txDb) => {
-      for (const thread of snoozed) {
-        // Un-snooze the thread
-        await txDb.execute(
-          "UPDATE threads SET is_snoozed = 0, snooze_until = NULL WHERE account_id = $1 AND id = $2",
-          [thread.account_id, thread.id],
-        );
+  const due = await db.select<{ id: string; account_id: string }[]>(
+    "SELECT id, account_id FROM threads WHERE is_snoozed = 1 AND snooze_until <= $1",
+    [getCurrentUnixTimestamp()],
+  );
+  if (due.length === 0) return;
 
-        // Re-add INBOX label
-        await txDb.execute(
-          "INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES ($1, $2, 'INBOX')",
-          [thread.account_id, thread.id],
-        );
-      }
-    });
-
-    // Notify the UI to refresh
-    window.dispatchEvent(new Event("sndmail-sync-done"));
+  for (const thread of due) {
+    const labels = await getThreadLabelIds(thread.account_id, thread.id);
+    // Binned since it was snoozed: it must not come back to the inbox
+    if (labels.includes("TRASH") || labels.includes("SPAM")) {
+      await endSnooze(thread.account_id, thread.id);
+    } else {
+      await executeEmailAction(thread.account_id, { type: "unsnooze", threadId: thread.id });
+    }
   }
+
+  // Notify the UI to refresh
+  window.dispatchEvent(new Event("sndmail-sync-done"));
 }
 
 /**
- * Snooze a thread: remove from INBOX, set snooze time.
+ * Snooze a thread until `snoozeUntil` (unix seconds). Gmail takes it out of the
+ * server's inbox too; a refusal is reported and the thread put back.
  */
-export async function snoozeThread(
+export function snoozeThread(
   accountId: string,
   threadId: string,
   snoozeUntil: number,
-): Promise<void> {
-  await withTransaction(async (db) => {
-    // Mark as snoozed in DB
-    await db.execute(
-      "UPDATE threads SET is_snoozed = 1, snooze_until = $1 WHERE account_id = $2 AND id = $3",
-      [snoozeUntil, accountId, threadId],
-    );
-
-    // Remove INBOX label, add SNOOZED
-    await db.execute(
-      "DELETE FROM thread_labels WHERE account_id = $1 AND thread_id = $2 AND label_id = 'INBOX'",
-      [accountId, threadId],
-    );
-    await db.execute(
-      "INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES ($1, $2, 'SNOOZED')",
-      [accountId, threadId],
-    );
-  });
+): Promise<ActionResult> {
+  return executeEmailAction(accountId, { type: "snooze", threadId, until: snoozeUntil });
 }
 
 const snoozeChecker = createBackgroundChecker("Snooze", checkSnoozedThreads);

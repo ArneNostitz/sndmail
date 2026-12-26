@@ -142,6 +142,33 @@ fn extract_envelope(raw: &[u8]) -> Result<lettre::address::Envelope, String> {
         .map_err(|e| format!("Envelope error: {}", e))
 }
 
+/// Remove the `Bcc` header, continuation lines included.
+///
+/// SMTP delivers the bytes as they are, so leaving it in shows every recipient
+/// who was copied in secret. The envelope still carries those addresses.
+fn strip_bcc(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut in_headers = true;
+    let mut skipping = false;
+    for line in raw.split_inclusive(|&b| b == b'\n') {
+        if in_headers {
+            if line == b"\r\n" || line == b"\n" {
+                in_headers = false;
+            } else {
+                let continuation = line[0] == b' ' || line[0] == b'\t';
+                if !continuation {
+                    skipping = line.len() >= 4 && line[..4].eq_ignore_ascii_case(b"bcc:");
+                }
+                if skipping {
+                    continue;
+                }
+            }
+        }
+        out.extend_from_slice(line);
+    }
+    out
+}
+
 /// Send a pre-built RFC 2822 email via SMTP.
 ///
 /// The `raw_email_base64url` parameter is the full email message encoded as
@@ -156,7 +183,7 @@ pub async fn send_raw_email(
     let transport = build_transport(config)?;
 
     transport
-        .send_raw(&envelope, &raw_bytes)
+        .send_raw(&envelope, &strip_bcc(&raw_bytes))
         .await
         .map(|_response| SmtpSendResult {
             success: true,
@@ -225,6 +252,21 @@ mod tests {
         let result = extract_envelope(raw);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("No recipients found"));
+    }
+
+    #[test]
+    fn test_strip_bcc_removes_folded_header() {
+        let raw = b"From: a@example.com\r\nBCC: x@example.com,\r\n y@example.com\r\nSubject: Hi\r\n there\r\n\r\nBody";
+        assert_eq!(
+            strip_bcc(raw),
+            b"From: a@example.com\r\nSubject: Hi\r\n there\r\n\r\nBody".to_vec()
+        );
+    }
+
+    #[test]
+    fn test_strip_bcc_leaves_the_body_alone() {
+        let raw = b"To: a@example.com\r\n\r\nBcc: quoted in the text\r\n\r\nBcc: again";
+        assert_eq!(strip_bcc(raw), raw.to_vec());
     }
 
     #[test]

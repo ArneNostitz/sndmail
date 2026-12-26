@@ -3,15 +3,14 @@ import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { menuSurface, menuRow, menuHover, menuFont } from "./menuStyles";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { useThreadStore } from "@/stores/threadStore";
+import { findThread } from "@/stores/threadLookup";
 import { useTaskStore } from "@/stores/taskStore";
 import { listedAccountIds, useAccountStore } from "@/stores/accountStore";
-import { getActiveLabel, navigateToLabel } from "@/router/navigate";
+import { canOpenPeople, getActiveLabel, navigateToPeople } from "@/router/navigate";
 import { useComposerStore } from "@/stores/composerStore";
-import { useLabelStore } from "@/stores/labelStore";
-import { archiveThread, trashThread, permanentDeleteThread, markThreadRead, starThread, spamThread, addThreadLabel, removeThreadLabel, runBulkAction, type BulkTarget } from "@/services/emailActions";
-import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
-import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
-import { getGmailClient } from "@/services/gmail/tokenManager";
+import { archiveThread, markThreadRead, starThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
+import { pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
+import { deleteConversations, deleteOneMessage } from "@/services/deleteMail";
 import { snoozeThread } from "@/services/snooze/snoozeManager";
 import { getEnabledQuickStepsForAccount, type DbQuickStep } from "@/services/db/quickSteps";
 import { executeQuickStep } from "@/services/quickSteps/executor";
@@ -30,6 +29,8 @@ import {
   Pin,
   Ban,
   Tag,
+  Tags,
+  Filter,
   FolderInput,
   ExternalLink,
   Pencil,
@@ -40,8 +41,10 @@ import {
   Code,
   RefreshCw,
   ListTodo,
+  Building2,
   Sparkles,
 } from "lucide-react";
+import { hostOf, parsePeopleEntry, PUBLIC_DOMAINS } from "@/utils/peopleScope";
 import { triggerSync } from "@/services/gmail/syncManager";
 import { useUIStore } from "@/stores/uiStore";
 import { setThreadCategory, ALL_CATEGORIES } from "@/services/db/threadCategories";
@@ -49,13 +52,17 @@ import { formatDateTime } from "@/utils/date";
 import { recipientHeadersFromMessages } from "@/utils/resolveFromAddress";
 import { latestIncomingMessage, resolveReplyRecipients } from "@/utils/replyRecipients";
 import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
+import { isSentByMe } from "@/services/accounts/sentByMe";
 import { getMessagesForThread } from "@/services/db/messages";
-import { confirmDelete } from "@/utils/confirmDelete";
 import { createMailLink } from "@/utils/mailLink";
 import { notify, reportError } from "@/stores/toastStore";
-import { getIncompleteTaskCount, getTasksForThread, insertTask } from "@/services/db/tasks";
+import { getIncompleteTaskCount, insertTask } from "@/services/db/tasks";
+import { SHOW_TODO_EVENT, notifyTasksChanged, taskFromSelection } from "@/services/tasks/taskSource";
+import type { TextAnchor } from "@/utils/textAnchor";
 import { extractTask } from "@/services/ai/taskExtraction";
 import { createListMessageLink } from "@/services/links/listMessageLink";
+import { ARCHIVE_NOTE, SNOOZE_NOTE, SPAM_NOTE, moveNote } from "@/utils/rowNote";
+import { undoable } from "@/services/undo";
 
 function buildQuote(msg: { from_name: string | null; from_address: string | null; date: string | number; body_html: string | null; body_text: string | null }): string {
   const date = formatDateTime(msg.date);
@@ -86,7 +93,7 @@ export function ContextMenuPortal() {
           onSnooze={async (until) => {
             for (const target of snoozeTarget.threads) {
               await snoozeThread(target.accountId, target.id, until);
-              useThreadStore.getState().removeThread(target.id);
+              useThreadStore.getState().beginThreadRemoval(target.id, SNOOZE_NOTE);
             }
             setSnoozeTarget(null);
           }}
@@ -127,7 +134,7 @@ export function ContextMenuPortal() {
           onSnooze={async (until) => {
             for (const target of snoozeTarget.threads) {
               await snoozeThread(target.accountId, target.id, until);
-              useThreadStore.getState().removeThread(target.id);
+              useThreadStore.getState().beginThreadRemoval(target.id, SNOOZE_NOTE);
             }
             setSnoozeTarget(null);
           }}
@@ -243,6 +250,51 @@ function SidebarNavMenu({
   return <ContextMenu items={items} position={position} onClose={onClose} />;
 }
 
+/** "All emails from …" entries for whoever sent this, by address and by host. */
+function peopleMenuItems(address: string | null | undefined): ContextMenuItem[] {
+  const sender = address ? parsePeopleEntry(address) : null;
+  if (!sender || !canOpenPeople()) return [];
+  const host = hostOf(sender);
+  return [
+    {
+      id: "all-from-sender",
+      label: `All Emails from ${sender}`,
+      icon: Mail,
+      action: () => navigateToPeople([sender]),
+    },
+    ...(host && !PUBLIC_DOMAINS.has(host)
+      ? [{
+          id: "all-from-host",
+          label: `All Emails from @${host}`,
+          icon: Building2,
+          action: () => navigateToPeople([host]),
+        }]
+      : []),
+  ];
+}
+
+/** "Label This Sender" and "Make Rule...", for anyone but the user. */
+function senderRuleItems(accountId: string | null, address: string | null | undefined, threadId: string): ContextMenuItem[] {
+  const sender = address?.trim().toLowerCase();
+  const { accounts } = useAccountStore.getState();
+  if (!accountId || !sender || accounts.some((a) => a.email.toLowerCase() === sender)) return [];
+  return [{
+    id: "label-sender",
+    label: "Label This Sender",
+    icon: Tags,
+    action: () => {
+      window.dispatchEvent(new CustomEvent("sndmail-label-sender", { detail: { accountId, address: sender, threadId } }));
+    },
+  }, {
+    id: "make-rule",
+    label: "Make Rule...",
+    icon: Filter,
+    action: () => {
+      window.dispatchEvent(new CustomEvent("sndmail-make-rule", { detail: { accountId, address: sender } }));
+    },
+  }];
+}
+
 function ThreadMenu({
   position,
   data,
@@ -255,11 +307,13 @@ function ThreadMenu({
   onSnooze: (target: { threads: { id: string; accountId: string }[] }) => void;
 }) {
   const threadId = data["threadId"] as string;
-  const threads = useThreadStore((s) => s.threads);
+  // Subscribed to both, so a search hit outside the loaded page is found too
+  const threadMap = useThreadStore((s) => s.threadMap);
+  const cachedThreads = useThreadStore((s) => s.cachedThreads);
+  const threadById = (id: string) => findThread({ threadMap, cachedThreads }, id);
   const selectedThreadIds = useThreadStore((s) => s.selectedThreadIds);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const activeLabel = getActiveLabel();
-  const labels = useLabelStore((s) => s.labels);
   const openComposer = useComposerStore((s) => s.openComposer);
   const [quickSteps, setQuickSteps] = useState<DbQuickStep[]>([]);
 
@@ -277,7 +331,7 @@ function ThreadMenu({
     : [threadId];
   const isMulti = targetIds.length > 1;
 
-  const thread = threads.find((t) => t.id === threadId);
+  const thread = threadById(threadId);
   const threadAccountId = thread?.accountId ?? activeAccountId;
   if (!thread || !threadAccountId) {
     return <ContextMenu items={[]} position={position} onClose={onClose} />;
@@ -287,10 +341,9 @@ function ThreadMenu({
   // whichever mailbox the sidebar happens to have selected. A multi-selection
   // can span accounts too.
   const accountFor = (id: string): string =>
-    threads.find((t) => t.id === id)?.accountId || threadAccountId;
+    threadById(id)?.accountId || threadAccountId;
 
   const isTrashView = activeLabel === "trash";
-  const isDraftsView = activeLabel === "drafts";
   const isSpamView = activeLabel === "spam";
 
   // For single thread: show current state. For multi: be generic
@@ -377,35 +430,20 @@ function ThreadMenu({
     targetIds.map((threadId) => ({ accountId: accountFor(threadId), threadId }));
 
   const handleArchive = async () => {
+    const undo = undoable(ARCHIVE_NOTE, targetIds.length);
     await runBulkAction(
       targets(),
-      ({ accountId, threadId }) => archiveThread(accountId, threadId, []),
-      { removes: true },
+      ({ accountId, threadId }) => archiveThread(accountId, threadId, [], undo),
+      { removes: ARCHIVE_NOTE },
     );
   };
 
-  const handleDelete = async () => {
-    if (!(await confirmDelete(targetIds.length, isTrashView))) return;
-    await runBulkAction(
-      targets(),
-      async ({ accountId, threadId }) => {
-        if (isTrashView) {
-          await permanentDeleteThread(accountId, threadId, []);
-          await deleteThreadFromDb(accountId, threadId);
-        } else if (isDraftsView) {
-          const client = await getGmailClient(accountId);
-          await deleteDraftsForThread(client, accountId, threadId);
-        } else {
-          await trashThread(accountId, threadId, []);
-        }
-      },
-      { removes: true },
-    );
-  };
+  const handleDelete = () => deleteConversations(targets());
+  const handleDeleteWhole = () => deleteConversations(targets(), { whole: true });
 
   const handleToggleRead = async () => {
     for (const id of targetIds) {
-      const t = threads.find((th) => th.id === id);
+      const t = threadById(id);
       if (!t) continue;
       await markThreadRead(accountFor(id), id, [], !t.isRead);
     }
@@ -413,7 +451,7 @@ function ThreadMenu({
 
   const handleToggleStar = async () => {
     for (const id of targetIds) {
-      const t = threads.find((th) => th.id === id);
+      const t = threadById(id);
       if (!t) continue;
       await starThread(accountFor(id), id, [], !t.isStarred);
     }
@@ -421,7 +459,7 @@ function ThreadMenu({
 
   const handleTogglePin = async () => {
     for (const id of targetIds) {
-      const t = threads.find((th) => th.id === id);
+      const t = threadById(id);
       if (!t) continue;
       const newPinned = !t.isPinned;
       useThreadStore.getState().updateThread(id, { isPinned: newPinned });
@@ -434,8 +472,9 @@ function ThreadMenu({
   };
 
   const handleSpam = async () => {
+    const undo = undoable(isSpamView ? moveNote("INBOX") : SPAM_NOTE, targetIds.length);
     for (const id of targetIds) {
-      await spamThread(accountFor(id), id, [], !isSpamView);
+      await spamThread(accountFor(id), id, [], !isSpamView, undo);
     }
   };
 
@@ -447,7 +486,7 @@ function ThreadMenu({
 
   const handleToggleMute = async () => {
     for (const id of targetIds) {
-      const t = threads.find((th) => th.id === id);
+      const t = threadById(id);
       if (!t) continue;
       const newMuted = !t.isMuted;
       if (newMuted) {
@@ -486,37 +525,6 @@ function ThreadMenu({
     }
   };
 
-  const handleToggleLabel = async (labelId: string) => {
-    for (const id of targetIds) {
-      const t = useThreadStore.getState().threads.find((th) => th.id === id);
-      if (!t) continue;
-      const hasLabel = t.labelIds.includes(labelId);
-      if (hasLabel) {
-        await removeThreadLabel(accountFor(id), id, labelId);
-        useThreadStore.getState().updateThread(id, {
-          labelIds: t.labelIds.filter((l) => l !== labelId),
-        });
-      } else {
-        await addThreadLabel(accountFor(id), id, labelId);
-        useThreadStore.getState().updateThread(id, {
-          labelIds: [...t.labelIds, labelId],
-        });
-      }
-    }
-  };
-
-  // Build label submenu items
-  const labelItems: ContextMenuItem[] = labels.map((label) => {
-    // For single thread, show checkmark if label is applied
-    const isApplied = !isMulti && thread.labelIds.includes(label.id);
-    return {
-      id: `label-${label.id}`,
-      label: label.name,
-      checked: isApplied,
-      action: () => handleToggleLabel(label.id),
-    };
-  });
-
   const items: ContextMenuItem[] = [
     {
       id: "reply",
@@ -543,6 +551,7 @@ function ThreadMenu({
       action: handleForward,
     },
     { id: "sep-1", label: "", separator: true },
+    ...(isMulti ? [] : peopleMenuItems(thread.fromAddress)),
     ...(!isMulti ? [{
       id: "copy-message-link",
       label: "Copy Message Link",
@@ -564,6 +573,12 @@ function ThreadMenu({
       danger: isTrashView,
       action: handleDelete,
     },
+    ...(isTrashView ? [] : [{
+      id: "delete-conversation",
+      label: isMulti ? "Delete Whole Conversations" : "Delete Whole Conversation",
+      icon: Trash2,
+      action: handleDeleteWhole,
+    } as ContextMenuItem]),
     {
       id: "toggle-read",
       label: isRead ? "Mark as Unread" : "Mark as Read",
@@ -606,14 +621,16 @@ function ThreadMenu({
       action: handleSpam,
     },
     { id: "sep-3", label: "", separator: true },
-    ...(labelItems.length > 0
-      ? [{
-          id: "apply-label",
-          label: "Apply Label",
-          icon: Tag,
-          children: labelItems,
-        }]
-      : []),
+    {
+      id: "label",
+      label: "Label",
+      icon: Tag,
+      shortcutId: "action.label",
+      action: () => {
+        window.dispatchEvent(new CustomEvent("sndmail-label-threads", { detail: { threadIds: [...targetIds] } }));
+      },
+    },
+    ...(isMulti ? [] : senderRuleItems(threadAccountId, thread.fromAddress, threadId)),
     {
       id: "move-to-folder",
       label: "Move to Folder",
@@ -709,6 +726,7 @@ function MessageMenu({
   const threadId = data["threadId"] as string;
   const accountId = data["accountId"] as string | null;
   const fromAddress = data["fromAddress"] as string | null;
+  const sentByMe = data["sentByMe"] as number | null | undefined;
   const fromName = data["fromName"] as string | null;
   const replyTo = data["replyTo"] as string | null;
   const toAddresses = data["toAddresses"] as string | null;
@@ -724,9 +742,7 @@ function MessageMenu({
     const own = accountId
       ? await collectOwnAddresses(useAccountStore.getState().accounts, [accountId])
       : [];
-    const selectedIsOwn = fromAddress
-      ? own.some((address) => address.toLowerCase() === fromAddress.toLowerCase())
-      : false;
+    const selectedIsOwn = isSentByMe({ from_address: fromAddress, sent_by_me: sentByMe }, new Set(own));
     const messages = selectedIsOwn && accountId ? await getMessagesForThread(accountId, threadId) : [];
     const incomingTarget = selectedIsOwn ? latestIncomingMessage(messages, own) : undefined;
     const target = incomingTarget ?? { from_address: fromAddress, reply_to: replyTo };
@@ -749,9 +765,7 @@ function MessageMenu({
     const own = accountId
       ? await collectOwnAddresses(useAccountStore.getState().accounts, [accountId])
       : [];
-    const selectedIsOwn = fromAddress
-      ? own.some((address) => address.toLowerCase() === fromAddress.toLowerCase())
-      : false;
+    const selectedIsOwn = isSentByMe({ from_address: fromAddress, sent_by_me: sentByMe }, new Set(own));
     const messages = selectedIsOwn && accountId ? await getMessagesForThread(accountId, threadId) : [];
     const incomingTarget = selectedIsOwn ? latestIncomingMessage(messages, own) : undefined;
     const target = incomingTarget ?? { from_address: fromAddress, reply_to: replyTo, to_addresses: toAddresses, cc_addresses: ccAddresses };
@@ -816,6 +830,8 @@ function MessageMenu({
       action: handleForward,
     },
     { id: "sep-1", label: "", separator: true },
+    ...peopleMenuItems(fromAddress),
+    ...senderRuleItems(accountId, fromAddress, threadId),
     {
       id: "copy-text",
       label: "Copy Message Text",
@@ -850,6 +866,12 @@ function MessageMenu({
           },
           { id: "sep-2", label: "", separator: true },
           {
+            id: "delete-message",
+            label: "Delete This Email",
+            icon: Trash2,
+            action: () => deleteOneMessage(accountId, threadId, messageId),
+          },
+          {
             id: "view-source",
             label: "View Source",
             icon: Code,
@@ -879,6 +901,9 @@ function TextSelectionMenu({
 }) {
   const accountId = data["accountId"] as string | null;
   const threadId = data["threadId"] as string | null;
+  const messageId = (data["messageId"] as string | undefined) ?? null;
+  const rfcMessageId = (data["rfcMessageId"] as string | null | undefined) ?? null;
+  const getAnchor = data["getAnchor"] as (() => TextAnchor | null) | undefined;
   const text = (data["text"] as string | undefined)?.trim() ?? "";
   const canMakeTask = !!accountId && !!threadId && !!text;
   const isContextMenu = data["contextMenu"] === true;
@@ -916,23 +941,30 @@ function TextSelectionMenu({
     description?: string | null;
     priority?: import("@/services/db/tasks").TaskPriority;
     dueDate?: number | null;
-  }) => {
+  }, anchor: TextAnchor | null) => {
     if (!accountId || !threadId) return;
     const taskId = await insertTask({
       accountId,
       threadId,
       threadAccountId: accountId,
       ...task,
+      ...(anchor
+        ? {
+            sourceMessageId: messageId,
+            sourceAnchor: JSON.stringify({ ...anchor, text, rfcMessageId }),
+          }
+        : {}),
     });
-    const [count, threadTasks] = await Promise.all([
-      getIncompleteTaskCount(accountId),
-      getTasksForThread(accountId, threadId),
-    ]);
-    useTaskStore.getState().setIncompleteCount(count);
-    useTaskStore.getState().setThreadTasks(threadTasks);
-    useTaskStore.getState().setSelectedTaskId(taskId);
-    window.dispatchEvent(new Event("snd-tasks-changed"));
-    navigateToLabel("tasks");
+    const store = useTaskStore.getState();
+    store.setIncompleteCount(await getIncompleteTaskCount(accountId));
+    store.setSelectedTaskId(taskId);
+    // The subject line is selected in this document; a body clears its own
+    window.getSelection()?.removeAllRanges();
+    // Stay with the email: the task appears beside it, joined to its text. No
+    // toast says so, because it would cover the very corner that shows it
+    notifyTasksChanged();
+    window.dispatchEvent(new CustomEvent(SHOW_TODO_EVENT));
+    if (anchor) store.flashTask(taskId, 2000);
     return taskId;
   };
 
@@ -940,8 +972,7 @@ function TextSelectionMenu({
     if (!canMakeTask || creating) return;
     setCreating("task");
     try {
-      await createLinkedTask({ title: text });
-      notify("success", "Task created", text);
+      await createLinkedTask(taskFromSelection(text), getAnchor?.() ?? null);
       onClose();
     } catch (error) {
       reportError("Could not create task", error);
@@ -953,6 +984,8 @@ function TextSelectionMenu({
     if (!canMakeTask || creating || !accountId || !threadId) return;
     setCreating("ai");
     try {
+      // Read now: the selection may be gone by the time the AI answers
+      const anchor = getAnchor?.() ?? null;
       const messages = await getMessagesForThread(accountId, threadId);
       const extracted = await extractTask(threadId, accountId, messages, text);
       await createLinkedTask({
@@ -963,8 +996,7 @@ function TextSelectionMenu({
           : text,
         priority: extracted.priority,
         dueDate: extracted.dueDate,
-      });
-      notify("success", "AI task created", extracted.title);
+      }, anchor);
       onClose();
     } catch (error) {
       reportError("Could not create AI task", error);

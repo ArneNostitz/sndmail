@@ -77,6 +77,33 @@ describe("GmailClient.request", () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
+  it("retries Google's 403 for a used up quota, and says so in one line", async () => {
+    vi.useFakeTimers();
+    const body = JSON.stringify({ error: { code: 403, message: "Quota exceeded for quota metric 'Total Query Cost' ... 'project_number:1'.", errors: [{ reason: "rateLimitExceeded" }] } });
+    const mockFetch = vi.fn(async () => new Response(body, { status: 403 }));
+    vi.stubGlobal("fetch", mockFetch);
+
+    const failure = expect(client.request("/threads/t1")).rejects.toThrow(
+      /^Gmail API error: 403 Too many requests to Gmail in the last minute \(rateLimitExceeded\)$/,
+    );
+    await vi.runAllTimersAsync();
+    await failure;
+    vi.useRealTimers();
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retry another 403, and keeps Google's reason", async () => {
+    const mockFetch = vi.fn(async () => new Response(
+      JSON.stringify({ error: { code: 403, message: "Insufficient Permission", errors: [{ reason: "insufficientPermissions" }] } }),
+      { status: 403 },
+    ));
+    vi.stubGlobal("fetch", mockFetch);
+    await expect(client.request("/threads/t1")).rejects.toThrow(
+      "Gmail API error: 403 Insufficient Permission (insufficientPermissions)",
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   it("should respect Retry-After header on 429", async () => {
     const mockFetch = vi.fn()
       .mockResolvedValueOnce(

@@ -13,11 +13,14 @@
  * way to call it. Do not add new callers.
  */
 import { GmailClient } from "./client";
+import { classifyGmailMessage } from "@/services/accounts/sentByMe";
+import { cachedOwnAddresses, pruneRelayedSentLabels } from "./sentPrune";
 import { reportError } from "@/stores/toastStore";
 import { parseGmailMessage, type ParsedMessage } from "./messageParser";
 import { upsertLabel } from "../db/labels";
 import { upsertThread, setThreadLabels } from "../db/threads";
 import { upsertMessage } from "../db/messages";
+import { binMessages, clearBinnedMessages } from "../db/trashedMessages";
 import { upsertAttachment } from "../db/attachments";
 import { updateAccountSyncState } from "../db/accounts";
 import { shouldNotifyForMessage, queueNewEmailNotification } from "../notifications/notificationManager";
@@ -53,20 +56,24 @@ async function processAndStoreThread(
   client?: GmailClient,
   autoArchiveCategories?: Set<string>,
 ): Promise<void> {
-  const lastMessage = parsedMessages[parsedMessages.length - 1]!;
-  const firstMessage = parsedMessages[0]!;
+  // Mail binned on its own says nothing about the conversation it left
+  const kept = parsedMessages.filter((m) => !m.labelIds.includes("TRASH"));
+  const shown = kept.length > 0 ? kept : parsedMessages;
+  const binned = parsedMessages.filter((m) => !shown.includes(m));
+  const lastMessage = shown[shown.length - 1]!;
+  const firstMessage = shown[0]!;
 
   const allLabelIds = new Set<string>();
-  for (const msg of parsedMessages) {
+  for (const msg of shown) {
     for (const lid of msg.labelIds) {
       allLabelIds.add(lid);
     }
   }
 
-  const isRead = parsedMessages.every((m) => m.isRead);
-  const isStarred = parsedMessages.some((m) => m.isStarred);
+  const isRead = shown.every((m) => m.isRead);
+  const isStarred = shown.some((m) => m.isStarred);
   const isImportant = allLabelIds.has("IMPORTANT");
-  const hasAttachments = parsedMessages.some((m) => m.hasAttachments);
+  const hasAttachments = shown.some((m) => m.hasAttachments);
 
   await upsertThread({
     id: thread.id,
@@ -74,7 +81,7 @@ async function processAndStoreThread(
     subject: firstMessage.subject,
     snippet: lastMessage.snippet,
     lastMessageAt: lastMessage.date,
-    messageCount: parsedMessages.length,
+    messageCount: shown.length,
     isRead,
     isStarred,
     isImportant,
@@ -82,16 +89,10 @@ async function processAndStoreThread(
   });
 
   // Gmail files anything the account transmitted as Sent, relayed app mail
-  // included. To the reader that mail arrived; Sent is for what they wrote.
-  if (allLabelIds.has("SENT") && allLabelIds.has("INBOX")) {
-    try {
-      const { shouldKeepSentLabel, cachedOwnAddresses } = await import("@/services/gmail/sentPrune");
-      const own = await cachedOwnAddresses(accountId);
-      if (!shouldKeepSentLabel(parsedMessages, own)) allLabelIds.delete("SENT");
-    } catch (err) {
-      console.warn("Could not check Sent placement:", err);
-    }
-  }
+  // included. Sent is for threads the user really wrote in.
+  const own = await cachedOwnAddresses(accountId);
+  const sentVerdicts = new Map(parsedMessages.map((m) => [m.id, classifyGmailMessage(m, own)]));
+  if (!shown.some((m) => sentVerdicts.get(m.id)?.sentByMe)) allLabelIds.delete("SENT");
 
   await setThreadLabels(accountId, thread.id, [...allLabelIds]);
 
@@ -164,6 +165,7 @@ async function processAndStoreThread(
       inReplyToHeader: parsed.inReplyToHeader,
       referencesHeader: parsed.referencesHeader,
       dispositionNotificationTo: parsed.dispositionNotificationTo,
+      ...sentVerdicts.get(parsed.id),
     });
 
     await Promise.all(parsed.attachments.map((att) =>
@@ -180,6 +182,9 @@ async function processAndStoreThread(
       }),
     ));
   }));
+
+  await clearBinnedMessages(accountId, thread.id);
+  if (binned.length > 0) await binMessages(accountId, thread.id, binned.map((m) => m.id));
 
   // Rejoin conversations Gmail split — by the headers where they link, and by
   // subject plus a shared correspondent where they do not
@@ -200,8 +205,7 @@ async function processAndStoreThread(
     // they need recognising from what did get stored
     await backfillStoredReadReceipts(accountId);
     // Threads stored before the Sent rule existed
-    const { pruneRelayedSentLabels, cachedOwnAddresses } = await import("@/services/gmail/sentPrune");
-    await pruneRelayedSentLabels(accountId, await cachedOwnAddresses(accountId));
+    await pruneRelayedSentLabels(accountId, own);
   } catch (err) {
     reportError("Could not process read receipts", err);
   }

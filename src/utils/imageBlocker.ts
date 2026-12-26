@@ -1,6 +1,7 @@
 /**
  * Utility functions for blocking/restoring remote images in email HTML.
- * Preserves data: and cid: URIs, only blocks http/https remote images.
+ * Preserves data: and cid: URIs. The blocking itself is enforced by the email
+ * frame's CSP (emailFramePolicy.ts), not by the rewriting here.
  */
 
 /**
@@ -33,9 +34,26 @@ export function restoreRemoteImages(html: string): string {
   );
 }
 
+const REMOTE_URL = /^\s*(?:https?:)?\/\//i;
+// A bare "//" after a comma is left out: it turns up inside base64 data URIs
+const REMOTE_SRCSET = /(?:^|,)\s*https?:\/\/|(?:^|,\s+)\s*\/\//i;
+const REMOTE_CSS = /(?:url\(|image-set\(|@import)\s*["']?\s*(?:https?:)?\/\//i;
+
 /**
- * Check if an HTML string contains any blocked images.
+ * Whether the HTML would fetch an image (or other media) from the network, i.e.
+ * whether there is something for "Load images" to reveal. Links do not count.
  */
-export function hasBlockedImages(html: string): boolean {
-  return /data-blocked-src\s*=\s*["']https?:\/\//i.test(html);
+export function hasRemoteImages(html: string): boolean {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  return Array.from(doc.querySelectorAll("*")).some((el) => {
+    const tag = el.localName;
+    const urls: (string | null)[] = [el.getAttribute("background")];
+    if (["img", "source", "video", "audio", "input"].includes(tag)) urls.push(el.getAttribute("src"));
+    if (tag === "video") urls.push(el.getAttribute("poster"));
+    if (tag === "image" || tag === "feImage") urls.push(el.getAttribute("href"), el.getAttribute("xlink:href"));
+    return urls.some((url) => REMOTE_URL.test(url ?? ""))
+      || REMOTE_SRCSET.test(el.getAttribute("srcset") ?? "")
+      || REMOTE_CSS.test(el.getAttribute("style") ?? "")
+      || (tag === "style" && REMOTE_CSS.test(el.textContent ?? ""));
+  });
 }

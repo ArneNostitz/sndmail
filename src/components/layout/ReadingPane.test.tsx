@@ -7,6 +7,7 @@ const route = vi.hoisted(() => ({ id: "broken", accountId: null as string | null
 vi.mock("@/hooks/useRouteNavigation", () => ({
   useSelectedThreadId: () => route.id,
   useLinkedAccountId: () => route.accountId,
+  usePeopleParam: () => "",
 }));
 vi.mock("../email/ThreadView", () => ({
   ThreadView: ({ thread }: { thread: Thread }) => {

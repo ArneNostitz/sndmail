@@ -15,8 +15,9 @@ import { useUIStore } from "@/stores/uiStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { getThreadsWithContact } from "@/services/db/threads";
 import { cacheThreadForOpening } from "@/services/threads/openThread";
-import { navigateToThread } from "@/router/navigate";
+import { canOpenPeople, navigateToPeople, navigateToThread } from "@/router/navigate";
 import { formatRelativeDate } from "@/utils/date";
+import { PUBLIC_DOMAINS } from "@/utils/peopleScope";
 import { formatFileSize, getFileIcon } from "@/utils/fileTypeHelpers";
 import { AuthBadge } from "./AuthBadge";
 import { ThreadFilesSection } from "./ThreadFilesSection";
@@ -342,6 +343,26 @@ export function ContactSidebar({ email, name, accountId, threadId, ownAddresses,
             <Star size={16} fill={isVip ? "currentColor" : "none"} />
           </button></Tooltip>
         </div>
+
+        {/* Everything they sent, as one thread */}
+        {canOpenPeople() && <div className="mb-4 space-y-1">
+          <button
+            onClick={() => navigateToPeople([email])}
+            className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text-secondary hover:text-text-primary hover:bg-bg-hover rounded transition-colors"
+          >
+            <Mail size={12} className="text-text-tertiary shrink-0" />
+            <span className="truncate">All emails from this sender</span>
+          </button>
+          {domain && !PUBLIC_DOMAINS.has(domain.toLowerCase()) && (
+            <button
+              onClick={() => navigateToPeople([domain])}
+              className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text-secondary hover:text-text-primary hover:bg-bg-hover rounded transition-colors"
+            >
+              <Building2 size={12} className="text-text-tertiary shrink-0" />
+              <span className="truncate">All emails from @{domain}</span>
+            </button>
+          )}
+        </div>}
 
         {/* Add / Edit Contact */}
         {!contact ? (

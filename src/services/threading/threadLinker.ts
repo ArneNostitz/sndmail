@@ -1,6 +1,7 @@
 import { getDb } from "@/services/db/connection";
 import { sentByMeSql } from "@/services/accounts/sentByMe";
 import { mergeThreads } from "@/services/db/threads";
+import { extractEmailAddresses, normalizeEmail } from "@/utils/emailUtils";
 
 /**
  * Rejoin conversations the provider split.
@@ -16,28 +17,36 @@ import { mergeThreads } from "@/services/db/threads";
  * thread with "Separate again", and a resync cannot lose anything.
  */
 
-/** A message that replies across a thread boundary. */
+/** A message that replies across a conversation boundary, and both conversations. */
 interface CrossLink {
-  child_thread: string;
-  parent_thread: string;
-  child_date: number;
-  parent_date: number;
+  child_root: string;
+  parent_root: string;
+}
+
+interface Conversation {
+  id: string;
+  last_message_at: number | null;
+  binned: number;
 }
 
 /**
  * Find and apply every header-proven join for one account.
  *
- * Returns how many threads were folded, so a caller can log it. Threads
- * already merged are skipped by the query, so this is safe to run each sync.
+ * Returns how many conversations were folded, so a caller can log it. Links
+ * inside one conversation are skipped by the query, so this is safe to run
+ * each sync. It follows the links of threads that are already merged too: a
+ * group mail that several people answer splits again and again, and the reply
+ * that ties two pieces together is often in a piece merged earlier. Leaving
+ * those out kept such a conversation in pieces for good.
+ *
+ * A thread the user separated stays on its own.
  */
 export async function linkSplitThreads(accountId: string): Promise<number> {
   const db = await getDb();
 
   const links = await db.select<CrossLink[]>(
-    `SELECT child.thread_id AS child_thread,
-            parent.thread_id AS parent_thread,
-            child_t.last_message_at AS child_date,
-            parent_t.last_message_at AS parent_date
+    `SELECT DISTINCT COALESCE(child_t.merged_into, child_t.id) AS child_root,
+            COALESCE(parent_t.merged_into, parent_t.id) AS parent_root
      FROM messages child
      JOIN messages parent
        ON parent.account_id = child.account_id
@@ -50,35 +59,34 @@ export async function linkSplitThreads(accountId: string): Promise<number> {
        AND child.in_reply_to_header IS NOT NULL
        AND child.in_reply_to_header <> ''
        AND child.thread_id <> parent.thread_id
-       AND child_t.merged_into IS NULL
-       AND parent_t.merged_into IS NULL`,
+       AND COALESCE(child_t.merged_into, child_t.id) <> COALESCE(parent_t.merged_into, parent_t.id)
+       AND COALESCE(child_t.merged_by, '') <> 'separated'
+       AND COALESCE(parent_t.merged_by, '') <> 'separated'`,
     [accountId],
   );
 
   if (links.length === 0) return 0;
 
-  // Fold into the thread that started earlier: a conversation is named by how
-  // it began, and this keeps the choice stable however the rows arrive.
-  const targetOf = new Map<string, string>();
-  for (const link of links) {
-    const [target, source] = link.parent_date <= link.child_date
-      ? [link.parent_thread, link.child_thread]
-      : [link.child_thread, link.parent_thread];
-    if (target === source) continue;
-    // Follow any join already decided in this pass, so three split threads
-    // collapse onto one rather than into a chain
-    targetOf.set(source, resolve(targetOf, target));
-  }
+  const roots = [...new Set(links.flatMap((link) => [link.child_root, link.parent_root]))];
+  const conversations = await db.select<Conversation[]>(
+    `SELECT t.id, t.last_message_at,
+            EXISTS (SELECT 1 FROM thread_labels tl WHERE tl.account_id = t.account_id
+                      AND tl.thread_id = t.id AND tl.label_id IN ('TRASH', 'SPAM')) AS binned
+     FROM threads t
+     WHERE t.account_id = $1 AND t.id IN (SELECT value FROM json_each($2))`,
+    [accountId, JSON.stringify(roots)],
+  );
+  // Fold into the one that started earlier: a conversation is named by how it
+  // began, and this keeps the choice stable however the rows arrive. An
+  // auto-reply lying in Trash must not name one that is still in use.
+  conversations.sort((a, b) =>
+    a.binned - b.binned
+    || (a.last_message_at ?? 0) - (b.last_message_at ?? 0)
+    || a.id.localeCompare(b.id));
 
   let merged = 0;
-  const bySource = new Map<string, string[]>();
-  for (const [source, target] of targetOf) {
-    const finalTarget = resolve(targetOf, target);
-    if (finalTarget === source) continue;
-    bySource.set(finalTarget, [...(bySource.get(finalTarget) ?? []), source]);
-  }
-
-  for (const [target, sources] of bySource) {
+  for (const [target, ...sources] of connected(conversations.map((c) => c.id), links)) {
+    if (!target || sources.length === 0) continue;
     try {
       await mergeThreads(accountId, target, sources, "header");
       merged += sources.length;
@@ -89,16 +97,19 @@ export async function linkSplitThreads(accountId: string): Promise<number> {
   return merged;
 }
 
-/** Walk the map to the thread nothing else points away from. */
-function resolve(targetOf: Map<string, string>, start: string): string {
-  const seen = new Set<string>([start]);
-  let current = start;
-  for (;;) {
-    const next = targetOf.get(current);
-    if (!next || seen.has(next)) return current;
-    seen.add(next);
-    current = next;
+/** The groups the links tie together, each in the order of `ids`. */
+function connected(ids: string[], links: CrossLink[]): string[][] {
+  const groupOf = new Map(ids.map((id) => [id, new Set([id])]));
+  for (const link of links) {
+    const a = groupOf.get(link.child_root);
+    const b = groupOf.get(link.parent_root);
+    if (!a || !b || a === b) continue;
+    for (const id of b) {
+      a.add(id);
+      groupOf.set(id, a);
+    }
   }
+  return [...new Set(groupOf.values())].map((group) => ids.filter((id) => group.has(id)));
 }
 
 /**
@@ -211,11 +222,85 @@ export async function linkThreadsBySubject(accountId: string): Promise<number> {
                AND NOT ${sentByMeSql("m", ownPlaceholders)}) AS foreign_count
      FROM threads t
      WHERE t.account_id = $1 AND t.merged_into IS NULL AND t.subject IS NOT NULL
+       AND COALESCE(t.merged_by, '') <> 'separated'
      ORDER BY t.last_message_at ASC`,
     [accountId, ...own],
   );
 
-  const groups = new Map<string, SubjectCandidate[]>();
+  return mergeBySubject(accountId, rows, (a, b) => qualifiesForSubjectMerge(a, b, ownSet));
+}
+
+/** How many people besides the user make a mail a group mail. */
+const GROUP_SIZE = 5;
+
+export interface GroupMailCandidate {
+  id: string;
+  subject: string | null;
+  last_message_at: number;
+  /** Everyone who wrote in it, comma-separated. */
+  authors: string | null;
+  /** Everyone it went to, as raw headers. */
+  recipients: string | null;
+}
+
+/**
+ * Whether two same-subject threads are one round of group mail.
+ *
+ * Somebody sends the same mail to the same people twice, and each copy gets
+ * its own answers. The user need not have written anything, so what tells it
+ * from a notification stream is the people: both went to the same group, the
+ * same person wrote in both, and in both somebody else answered.
+ */
+export function qualifiesForGroupMerge(
+  target: GroupMailCandidate,
+  candidate: GroupMailCandidate,
+  own: Set<string>,
+): boolean {
+  if (Math.abs(candidate.last_message_at - target.last_message_at) > SUBJECT_MATCH_WINDOW_MS) return false;
+  const people = (list: string | null) =>
+    new Set(extractEmailAddresses(list).map(normalizeEmail).filter((address) => !own.has(address)));
+  const [authorsA, authorsB] = [people(target.authors), people(candidate.authors)];
+  if (authorsA.size < 2 || authorsB.size < 2) return false;
+  if (![...authorsA].some((author) => authorsB.has(author))) return false;
+
+  const groupA = new Set([...authorsA, ...people(target.recipients)]);
+  const groupB = new Set([...authorsB, ...people(candidate.recipients)]);
+  const shared = [...groupA].filter((person) => groupB.has(person)).length;
+  return shared >= GROUP_SIZE && shared >= 0.75 * Math.max(groupA.size, groupB.size);
+}
+
+/** Join a group mail that was sent twice. See `qualifiesForGroupMerge`. */
+export async function linkGroupMail(accountId: string): Promise<number> {
+  const db = await getDb();
+  const own = new Set(await ownAddressesFor(accountId));
+  const recipients = "COALESCE(m.to_addresses, '') || ',' || COALESCE(m.cc_addresses, '')";
+  // Counting the @ first keeps all other mail from being sent over
+  const rows = await db.select<GroupMailCandidate[]>(
+    `SELECT t.id, t.subject, t.last_message_at,
+            GROUP_CONCAT(m.from_address) AS authors,
+            GROUP_CONCAT(${recipients}) AS recipients
+     FROM threads t
+     JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id AND m.is_read_receipt = 0
+     WHERE t.account_id = $1 AND t.merged_into IS NULL AND t.subject IS NOT NULL
+       AND COALESCE(t.merged_by, '') <> 'separated'
+       AND NOT EXISTS (SELECT 1 FROM thread_labels tl WHERE tl.account_id = t.account_id
+                         AND tl.thread_id = t.id AND tl.label_id IN ('TRASH', 'SPAM', 'DRAFT'))
+     GROUP BY t.id
+     HAVING COUNT(*) > 1
+        AND MAX(LENGTH(${recipients}) - LENGTH(REPLACE(${recipients}, '@', ''))) >= ${GROUP_SIZE}
+     ORDER BY t.last_message_at ASC`,
+    [accountId],
+  );
+  return mergeBySubject(accountId, rows, (a, b) => qualifiesForGroupMerge(a, b, own));
+}
+
+/** Fold each thread into the oldest one with its subject, where `qualifies` agrees. */
+async function mergeBySubject<T extends { id: string; subject: string | null }>(
+  accountId: string,
+  rows: T[],
+  qualifies: (target: T, candidate: T) => boolean,
+): Promise<number> {
+  const groups = new Map<string, T[]>();
   for (const row of rows) {
     const key = normalizeSubject(row.subject);
     if (key.length < 6 || GENERIC_SUBJECT.test(key)) continue;
@@ -223,13 +308,9 @@ export async function linkThreadsBySubject(accountId: string): Promise<number> {
   }
 
   let merged = 0;
-  for (const candidates of groups.values()) {
-    if (candidates.length < 2) continue;
-    const [target, ...rest] = candidates;
+  for (const [target, ...rest] of groups.values()) {
     if (!target) continue;
-
-    const sources = rest.filter((candidate) => qualifiesForSubjectMerge(target, candidate, ownSet));
-
+    const sources = rest.filter((candidate) => qualifies(target, candidate));
     if (sources.length === 0) continue;
     try {
       await mergeThreads(accountId, target.id, sources.map((s) => s.id), "subject");

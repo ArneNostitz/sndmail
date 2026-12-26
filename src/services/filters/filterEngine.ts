@@ -13,6 +13,14 @@ import {
 } from "../emailActions";
 import { getAccount } from "../db/accounts";
 import { reportError } from "@/stores/toastStore";
+import { pinThread } from "../db/threads";
+import { setThreadCategory } from "../db/threadCategories";
+import { getTasksForThread, insertTask } from "../db/tasks";
+import { notifyTasksChanged } from "../tasks/taskSource";
+import { snoozeThread } from "../snooze/snoozeManager";
+import { getSnoozePresets } from "../snooze/presets";
+import { useTaskStore } from "@/stores/taskStore";
+import { useThreadStore } from "@/stores/threadStore";
 
 /**
  * Check if a parsed message matches the given filter criteria.
@@ -61,6 +69,12 @@ export interface FilterResult {
   star: boolean;
   /** A rule asked for this one to be announced, whatever the filters say. */
   notify: boolean;
+  important?: boolean;
+  pin?: boolean;
+  category?: FilterActions["category"];
+  snooze?: FilterActions["snooze"];
+  /** The email a task is made from. */
+  taskFrom?: ParsedMessage;
 }
 
 /**
@@ -91,14 +105,50 @@ export function computeFilterActions(actions: FilterActions): FilterResult {
     addLabelIds,
     removeLabelIds,
     markRead: actions.markRead ?? false,
-    star: actions.star ?? false,
+    star: Boolean(actions.star || actions.important),
     notify: actions.notify ?? false,
+    ...(actions.important ? { important: true } : {}),
+    ...(actions.pin ? { pin: true } : {}),
+    ...(actions.category ? { category: actions.category } : {}),
+    ...(actions.snooze ? { snooze: actions.snooze } : {}),
   };
+}
+
+/** What a rule does in sndMail alone, without telling the server. */
+async function applyLocalFilterResult(accountId: string, threadId: string, result: FilterResult): Promise<void> {
+  if (result.category) await setThreadCategory(accountId, threadId, result.category, true);
+  if (result.pin) {
+    await pinThread(accountId, threadId);
+    useThreadStore.getState().updateThread(threadId, { isPinned: true });
+  }
+  if (result.taskFrom) await addTask(accountId, result.taskFrom);
+}
+
+/** One open task per conversation: a second email in it adds no second one. */
+async function addTask(accountId: string, message: ParsedMessage): Promise<void> {
+  const id = `rule:${accountId}:${message.id}`;
+  const tasks = await getTasksForThread(accountId, message.threadId);
+  if (tasks.some((task) => task.id === id || (!task.is_completed && task.kind !== "reminder"))) return;
+  await insertTask({
+    id,
+    accountId,
+    title: message.subject?.trim() || `Email from ${message.fromName || message.fromAddress || "unknown sender"}`,
+    threadId: message.threadId,
+    threadAccountId: accountId,
+  });
+  const store = useTaskStore.getState();
+  store.setIncompleteCount(store.incompleteCount + 1);
+  notifyTasksChanged();
+}
+
+async function snooze(accountId: string, threadId: string, preset: FilterActions["snooze"]): Promise<void> {
+  const until = getSnoozePresets().find(({ id }) => id === preset)?.timestamp;
+  if (until) await snoozeThread(accountId, threadId, until);
 }
 
 /**
  * IMAP has folders, not labels, so a message goes to exactly one place: Trash,
- * else the rule's label (a folder), else the archive. Only `messageIds` (the
+ * else the rule's label (a folder), else snoozed, else the archive. Only `messageIds` (the
  * new inbox mail) are touched, never the thread's copies in Sent.
  */
 async function applyImapFilterResult(
@@ -119,6 +169,8 @@ async function applyImapFilterResult(
   if (rest.length === 0) return;
   if (folderLabel) {
     await moveImapThread(accountId, threadId, rest, folderLabel);
+  } else if (result.snooze) {
+    await snooze(accountId, threadId, result.snooze);
   } else if (result.removeLabelIds.includes("INBOX")) {
     await archiveThread(accountId, threadId, rest);
   }
@@ -161,6 +213,7 @@ export async function applyFiltersToMessages(
           trashIds.set(msg.threadId, (trashIds.get(msg.threadId) ?? new Set()).add(msg.id));
         }
         const result = computeFilterActions({ ...actions, trash: false });
+        if (actions.addTask) result.taskFrom = msg;
         const existing = threadActions.get(msg.threadId);
         if (existing) {
           // Merge results
@@ -169,6 +222,11 @@ export async function applyFiltersToMessages(
           existing.markRead = existing.markRead || result.markRead;
           existing.notify = existing.notify || result.notify;
           existing.star = existing.star || result.star;
+          existing.important = existing.important || result.important;
+          existing.pin = existing.pin || result.pin;
+          existing.category = result.category ?? existing.category;
+          existing.snooze = result.snooze ?? existing.snooze;
+          existing.taskFrom = existing.taskFrom ?? result.taskFrom;
         } else {
           threadActions.set(msg.threadId, result);
         }
@@ -182,13 +240,17 @@ export async function applyFiltersToMessages(
   // Apply combined actions per thread in parallel
   await Promise.allSettled(
     [...threadActions].map(async ([threadId, result]) => {
-      const addLabels = [...new Set(result.addLabelIds)];
-      const removeLabels = [...new Set(result.removeLabelIds)];
+      const addLabels = [...new Set([...result.addLabelIds, ...(result.important ? ["IMPORTANT"] : [])])];
+      const binned = trashIds.get(threadId);
+      // Snoozing takes it out of the inbox itself and brings it back later
+      const snoozes = result.snooze && !binned;
+      const removeLabels = [...new Set(result.removeLabelIds)].filter((id) => !(snoozes && id === "INBOX"));
 
       try {
+        await applyLocalFilterResult(accountId, threadId, result);
         if (isImap) {
           const messageIds = messages.filter((m) => m.threadId === threadId).map((m) => m.id);
-          await applyImapFilterResult(accountId, threadId, messageIds, trashIds.get(threadId) ?? new Set(), result);
+          await applyImapFilterResult(accountId, threadId, messageIds, binned ?? new Set(), result);
           return;
         }
 
@@ -210,7 +272,7 @@ export async function applyFiltersToMessages(
           await starThread(accountId, threadId, [], true);
         }
 
-        const binned = trashIds.get(threadId);
+        if (snoozes) await snooze(accountId, threadId, result.snooze);
         if (binned) await trashThread(accountId, threadId, [...binned]);
       } catch (err) {
         reportError("Mail rule failed", err);

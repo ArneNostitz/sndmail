@@ -25,7 +25,7 @@ describe("MakeRuleDialog", () => {
     open();
     expect(screen.getByPlaceholderText("From contains...")).toHaveValue("bob@x.com");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "Label_1" } });
+    fireEvent.change(await screen.findByLabelText("Apply label"), { target: { value: "Label_1" } });
     fireEvent.click(screen.getByLabelText("Archive"));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(insertFilter).toHaveBeenCalledWith({
@@ -34,6 +34,17 @@ describe("MakeRuleDialog", () => {
     expect(getLabelsForAccount).toHaveBeenCalledWith("b");
     await waitFor(() => expect(screen.queryByText("Make rule")).toBeNull());
     expect(useToastStore.getState().toasts[0]).toMatchObject({ kind: "success", title: "Rule saved for bob@x.com" });
+  });
+
+  it("offers what else can be done to an email", async () => {
+    open();
+    for (const name of ["Add to Tasks", "Mark as important", "Pin to top"]) fireEvent.click(screen.getByLabelText(name));
+    fireEvent.change(screen.getByLabelText("Category"), { target: { value: "Updates" } });
+    fireEvent.change(screen.getByLabelText("Snooze until"), { target: { value: "weekend" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(insertFilter).toHaveBeenCalledWith(expect.objectContaining({
+      actions: { addTask: true, important: true, pin: true, category: "Updates", snooze: "weekend" },
+    })));
   });
 
   it("stays open with an error when saving fails", async () => {

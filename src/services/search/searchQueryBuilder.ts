@@ -27,7 +27,9 @@ export interface SearchScope {
 }
 
 // A thread the user merged into another has no row of its own in any list, so
-// a hit inside it belongs to the thread it was merged into.
+// a hit inside it belongs to the thread it was merged into. The parts can
+// lie in different folders, so a hit is in those of its own thread as well, and
+// only its own thread says whether it is in Trash or Spam.
 const VISIBLE_THREAD = "COALESCE(own_thread.merged_into, m.thread_id)";
 
 /**
@@ -101,12 +103,12 @@ export function buildSearchQuery(
       return `$${paramIdx++}`;
     });
     whereClauses.push(
-      `EXISTS (SELECT 1 FROM thread_labels scoped WHERE scoped.account_id=m.account_id AND scoped.thread_id=${VISIBLE_THREAD} AND scoped.label_id IN (${placeholders.join(",")}))`,
+      `EXISTS (SELECT 1 FROM thread_labels scoped WHERE scoped.account_id=m.account_id AND scoped.thread_id IN (m.thread_id, ${VISIBLE_THREAD}) AND scoped.label_id IN (${placeholders.join(",")}))`,
     );
   }
   if (scope.excludeSpamTrash) {
     whereClauses.push(
-      `NOT EXISTS (SELECT 1 FROM thread_labels excluded WHERE excluded.account_id=m.account_id AND excluded.thread_id=${VISIBLE_THREAD} AND excluded.label_id IN ('SPAM','TRASH'))`,
+      `NOT EXISTS (SELECT 1 FROM thread_labels excluded WHERE excluded.account_id=m.account_id AND excluded.thread_id=m.thread_id AND excluded.label_id IN ('SPAM','TRASH'))`,
       notBinnedSql("m"),
     );
   }
@@ -193,7 +195,7 @@ export function buildSearchQuery(
   // label: operator
   if (parsed.label) {
     whereClauses.push(
-      `EXISTS (SELECT 1 FROM thread_labels tl JOIN labels l ON l.account_id = tl.account_id AND l.id = tl.label_id WHERE tl.account_id = m.account_id AND tl.thread_id = ${VISIBLE_THREAD} AND LOWER(l.name) = LOWER($${paramIdx}))`,
+      `EXISTS (SELECT 1 FROM thread_labels tl JOIN labels l ON l.account_id = tl.account_id AND l.id = tl.label_id WHERE tl.account_id = m.account_id AND tl.thread_id IN (m.thread_id, ${VISIBLE_THREAD}) AND LOWER(l.name) = LOWER($${paramIdx}))`,
     );
     params.push(parsed.label);
     paramIdx++;

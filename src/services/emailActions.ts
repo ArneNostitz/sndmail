@@ -26,7 +26,7 @@ import { classifyError } from "@/utils/networkErrors";
 import { reportError } from "@/stores/toastStore";
 import { getDb } from "@/services/db/connection";
 import { upsertMessage } from "@/services/db/messages";
-import { upsertThread, setThreadLabels, getThreadLabelIds } from "@/services/db/threads";
+import { upsertThread, setThreadLabels, getThreadLabelIds, getOtherParts } from "@/services/db/threads";
 import {
   ARCHIVE_NOTE,
   DELETE_NOTE,
@@ -900,17 +900,28 @@ export async function executeQueuedAction(
 // Convenience wrappers
 // ---------------------------------------------------------------------------
 
-export function archiveThread(
+/**
+ * Archive a conversation. Without `messageIds` that is all of it: a part that
+ * stayed in the inbox would take the row's place the moment this one leaves.
+ */
+export async function archiveThread(
   accountId: string,
   threadId: string,
   messageIds: string[],
   undo?: UndoGroup,
 ): Promise<ActionResult> {
-  return executeEmailAction(accountId, {
-    type: "archive",
-    threadId,
-    messageIds,
-  }, undo);
+  const archive = (id: string) =>
+    executeEmailAction(accountId, { type: "archive", threadId: id, messageIds }, undo);
+  const others = async () => {
+    if (messageIds.length > 0) return;
+    const parts = await getOtherParts(accountId, threadId, { label: "INBOX" });
+    await Promise.all(parts.map((part) => archive(part.id)));
+  };
+  const [result] = await Promise.all([
+    archive(threadId),
+    others().catch((err) => console.warn("Could not archive the rest of the conversation:", err)),
+  ]);
+  return result;
 }
 
 export function trashThread(

@@ -47,6 +47,7 @@ vi.mock("@/services/db/threads", () => ({
   upsertThread: vi.fn(() => Promise.resolve()),
   setThreadLabels: vi.fn(() => Promise.resolve()),
   getThreadLabelIds: vi.fn(() => Promise.resolve(["INBOX"])),
+  getOtherParts: vi.fn(() => Promise.resolve([])),
 }));
 vi.mock("@/services/db/accounts", () => ({ getAccount: vi.fn(() => Promise.resolve(null)) }));
 
@@ -136,6 +137,14 @@ describe("emailActions", () => {
       expect(result.queued).toBeUndefined();
       expect(mockRemoveThread).toHaveBeenCalledWith("t1", NOTE);
       expect(mockProvider.archive).toHaveBeenCalledWith("t1", ["m1"]);
+    });
+
+    it("archives the other inbox parts of a merged conversation along with it", async () => {
+      const { getOtherParts } = await import("@/services/db/threads");
+      vi.mocked(getOtherParts).mockResolvedValueOnce([{ id: "t2", is_read: 1 }]);
+      await archiveThread("acct-1", "t1", []);
+      expect(getOtherParts).toHaveBeenCalledWith("acct-1", "t1", { label: "INBOX" });
+      expect(mockProvider.archive.mock.calls.map(([id]) => id).sort()).toEqual(["t1", "t2"]);
     });
 
     it("trashes a thread via provider", async () => {

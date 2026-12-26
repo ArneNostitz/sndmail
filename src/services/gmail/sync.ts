@@ -189,9 +189,10 @@ async function processAndStoreThread(
   // Rejoin conversations Gmail split — by the headers where they link, and by
   // subject plus a shared correspondent where they do not
   try {
-    const { linkSplitThreads, linkThreadsBySubject } = await import("@/services/threading/threadLinker");
+    const { linkGroupMail, linkSplitThreads, linkThreadsBySubject } = await import("@/services/threading/threadLinker");
     await linkSplitThreads(accountId);
     await linkThreadsBySubject(accountId);
+    await linkGroupMail(accountId);
   } catch (err) {
     reportError("Could not link split conversations", err);
   }

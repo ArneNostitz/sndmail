@@ -281,7 +281,7 @@ impl SemanticSearchManager {
     fn new(app: &tauri::AppHandle) -> Self {
         let data = app.path().app_data_dir().ok();
         let root = data.as_ref().map(|p| p.join("semantic-search")).unwrap_or_default();
-        let supported = cfg!(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "aarch64", target_arch = "x86_64")))
+        let supported = cfg!(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "aarch64", target_arch = "x86_64"), not(all(target_os = "macos", target_arch = "x86_64"))))
             && data.is_some();
         #[cfg(target_os = "macos")]
         let discovery = app.path().home_dir().ok().map(|p| p.join("Library/Application Support/universal-search/sndmail-runtime.json"));

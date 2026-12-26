@@ -17,6 +17,10 @@ mod net;
 mod notifications;
 mod oauth;
 mod semantic_documents;
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+mod semantic_embed;
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+#[path = "semantic_embed_unavailable.rs"]
 mod semantic_embed;
 mod semantic_search;
 mod semantic_vectors;

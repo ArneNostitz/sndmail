@@ -149,6 +149,8 @@ describe("deleting everything from a sender", () => {
     it("stays while hits remain, and leaves a newer search alone", async () => {
       search(["talk"]);
       await deleteAllFromSender(HELLO, ["a"]);
+      vi.advanceTimersByTime(200);
+      search(["talk"]); // the search ran again and still finds something
       vi.advanceTimersByTime(10_000);
       expect(query()).toBe(`from:${HELLO}`);
 

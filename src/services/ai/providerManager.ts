@@ -6,20 +6,18 @@ import { createClaudeProvider, clearClaudeProvider } from "./providers/claudePro
 import { createOpenAIProvider, clearOpenAIProvider } from "./providers/openaiProvider";
 import { createGeminiProvider, clearGeminiProvider } from "./providers/geminiProvider";
 import { createOllamaProvider, clearOllamaProvider } from "./providers/ollamaProvider";
-import { createCopilotProvider, clearCopilotProvider } from "./providers/copilotProvider";
 
 const API_KEY_SETTINGS: Record<Exclude<AiProvider, "ollama">, string> = {
   claude: "claude_api_key",
   openai: "openai_api_key",
   gemini: "gemini_api_key",
-  copilot: "copilot_api_key",
 };
 
 let cachedProvider: { name: AiProvider; key: string; client: AiProviderClient } | null = null;
 
 export async function getActiveProviderName(): Promise<AiProvider> {
   const setting = await getSetting("ai_provider");
-  if (setting === "openai" || setting === "gemini" || setting === "ollama" || setting === "copilot") return setting;
+  if (setting === "openai" || setting === "gemini" || setting === "ollama") return setting;
   return "claude";
 }
 
@@ -27,8 +25,8 @@ export async function getActiveProvider(): Promise<AiProviderClient> {
   const providerName = await getActiveProviderName();
 
   if (providerName === "ollama") {
-    const serverUrl = (await getSetting("ollama_server_url")) ?? "http://localhost:11434";
-    const model = (await getSetting("ollama_model")) ?? "llama3.2";
+    const serverUrl = (await getSetting("ollama_server_url")) || "http://localhost:11434";
+    const model = (await getSetting("ollama_model")) || DEFAULT_MODELS.ollama;
     const cacheKey = `${serverUrl}|${model}`;
 
     if (cachedProvider && cachedProvider.name === "ollama" && cachedProvider.key === cacheKey) {
@@ -67,9 +65,6 @@ export async function getActiveProvider(): Promise<AiProviderClient> {
     case "gemini":
       client = createGeminiProvider(apiKey, model);
       break;
-    case "copilot":
-      client = createCopilotProvider(apiKey, model);
-      break;
   }
 
   cachedProvider = { name: providerName, key: cacheKey, client };
@@ -82,10 +77,8 @@ export async function isAiAvailable(): Promise<boolean> {
     if (enabled === "false") return false;
     const providerName = await getActiveProviderName();
 
-    if (providerName === "ollama") {
-      const serverUrl = await getSetting("ollama_server_url");
-      return !!serverUrl;
-    }
+    // No key to check, and the server URL has a working default
+    if (providerName === "ollama") return true;
 
     const keySetting = API_KEY_SETTINGS[providerName];
     const key = await getSecureSetting(keySetting);
@@ -101,5 +94,4 @@ export function clearProviderClients(): void {
   clearOpenAIProvider();
   clearGeminiProvider();
   clearOllamaProvider();
-  clearCopilotProvider();
 }

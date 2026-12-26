@@ -2,6 +2,7 @@ import { useCallback, useRef } from "react";
 import { EmailList } from "./EmailList";
 import { ReadingPane } from "./ReadingPane";
 import { useUIStore } from "@/stores/uiStore";
+import { usePeopleParam } from "@/hooks/useRouteNavigation";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 
 function ResizableEmailLayout() {
@@ -70,6 +71,7 @@ function ResizableEmailLayout() {
 }
 
 export function MailLayout() {
+  const people = usePeopleParam();
   const readingPanePosition = useUIStore((s) => s.readingPanePosition);
 
   if (readingPanePosition === "right") {
@@ -77,6 +79,15 @@ export function MailLayout() {
       <ErrorBoundary name="EmailLayout">
         <ResizableEmailLayout />
       </ErrorBoundary>
+    );
+  }
+
+  // With the pane off there is nowhere beside the list to show it
+  if (people && readingPanePosition === "hidden") {
+    return (
+      <div className="workspace-canvas flex flex-1 min-w-0">
+        <ReadingPane />
+      </div>
     );
   }
 

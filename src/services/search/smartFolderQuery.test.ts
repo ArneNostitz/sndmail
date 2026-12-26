@@ -6,15 +6,16 @@ import {
   mapSmartFolderRows,
   type SmartFolderRow,
 } from "./smartFolderQuery";
-import { getThreadLabelIds, getThreadById } from "@/services/db/threads";
+import { getLabelsForThreadPage, getThreadsByIds } from "@/services/db/threads";
 
 vi.mock("@/services/db/threads", () => ({
-  getThreadLabelIds: vi.fn(),
-  getThreadById: vi.fn(),
+  getLabelsForThreadPage: vi.fn(),
+  getThreadsByIds: vi.fn(),
 }));
 
-const mockGetThreadLabelIds = vi.mocked(getThreadLabelIds);
-const mockGetThreadById = vi.mocked(getThreadById);
+const mockGetThreadsByIds = vi.mocked(getThreadsByIds);
+const mockLabels = (labels: string[]) =>
+  vi.mocked(getLabelsForThreadPage).mockResolvedValue(new Map([[JSON.stringify(["acc-1", "thread-1"]), labels]]));
 
 describe("resolveQueryTokens", () => {
   beforeEach(() => {
@@ -151,12 +152,12 @@ describe("mapSmartFolderRows", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockGetThreadLabelIds.mockResolvedValue(["INBOX"]);
-    mockGetThreadById.mockResolvedValue(undefined);
+    mockLabels(["INBOX"]);
+    mockGetThreadsByIds.mockResolvedValue([]);
   });
 
   it("maps thread properties from DB thread data (read thread)", async () => {
-    mockGetThreadById.mockResolvedValue({
+    mockGetThreadsByIds.mockResolvedValue([{
       id: "thread-1",
       account_id: "acc-1",
       subject: "Test subject",
@@ -173,7 +174,7 @@ describe("mapSmartFolderRows", () => {
       is_muted: 0,
       from_name: "Alice",
       from_address: "alice@example.com",
-    });
+    }]);
 
     const result = await mapSmartFolderRows([makeRow()]);
 
@@ -187,7 +188,7 @@ describe("mapSmartFolderRows", () => {
   });
 
   it("maps unread thread correctly", async () => {
-    mockGetThreadById.mockResolvedValue({
+    mockGetThreadsByIds.mockResolvedValue([{
       id: "thread-1",
       account_id: "acc-1",
       subject: "Test subject",
@@ -204,7 +205,7 @@ describe("mapSmartFolderRows", () => {
       is_muted: 1,
       from_name: "Bob",
       from_address: "bob@example.com",
-    });
+    }]);
 
     const result = await mapSmartFolderRows([makeRow()]);
 
@@ -216,7 +217,7 @@ describe("mapSmartFolderRows", () => {
   });
 
   it("defaults to safe values when thread not found in DB", async () => {
-    mockGetThreadById.mockResolvedValue(undefined);
+    mockGetThreadsByIds.mockResolvedValue([]);
 
     const result = await mapSmartFolderRows([makeRow()]);
 
@@ -242,8 +243,8 @@ describe("mapSmartFolderRows", () => {
     expect(result[1]!.id).toBe("thread-2");
   });
 
-  it("includes label IDs from getThreadLabelIds", async () => {
-    mockGetThreadLabelIds.mockResolvedValue(["INBOX", "Label_1"]);
+  it("includes the conversation's labels", async () => {
+    mockLabels(["INBOX", "Label_1"]);
 
     const result = await mapSmartFolderRows([makeRow()]);
 

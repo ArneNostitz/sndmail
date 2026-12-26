@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const uiState = {
   inboxViewMode: "unified",
   settingsOpen: false,
+  readingPanePosition: "right",
   toggleSidebar: vi.fn(),
   toggleSettings: vi.fn(() => {
     uiState.settingsOpen = !uiState.settingsOpen;
@@ -14,8 +15,13 @@ const uiState = {
 vi.mock("@/stores/uiStore", () => ({
   useUIStore: { getState: () => uiState },
 }));
+const row = (id: string) => ({ id, accountId: `acc-${id}`, isStarred: false });
 const threadState = {
-  threads: [],
+  threads: [] as ReturnType<typeof row>[],
+  visibleThreadIds: [] as string[],
+  threadMap: new Map<string, ReturnType<typeof row>>(),
+  cachedThreads: new Map<string, ReturnType<typeof row>>(),
+  searchThreadIds: null,
   selectedThreadIds: new Set(),
   removeThread: vi.fn(),
   removeThreads: vi.fn(),
@@ -23,6 +29,7 @@ const threadState = {
   clearMultiSelect: vi.fn(),
   selectAll: vi.fn(),
   selectAllFromHere: vi.fn(),
+  extendSelection: vi.fn(),
 };
 vi.mock("@/stores/threadStore", () => ({
   useThreadStore: { getState: () => threadState },
@@ -32,16 +39,23 @@ const composerState = {
   openComposer: vi.fn(),
   closeComposer: vi.fn(),
 };
-const defaultKeyMap = {
-  "app.askInbox": "i",
-  "app.commandPalette": "/",
-  "app.toggleSidebar": "Ctrl+Shift+E",
-  "app.settings": "Ctrl+,",
-  "app.help": "?",
-  "action.selectAll": "Ctrl+A",
-  "action.archive": "e",
-  "action.summarizeThread": "z",
-  "nav.escape": "Escape",
+const defaultKeyMap: Record<string, string[]> = {
+  "app.askInbox": ["i"],
+  "app.commandPalette": ["Ctrl+Shift+P"],
+  "app.search": ["Ctrl+K"],
+  "app.toggleSidebar": ["Ctrl+Shift+E"],
+  "app.settings": ["Ctrl+,"],
+  "app.help": ["?"],
+  "action.selectAll": ["Ctrl+A"],
+  "action.archive": ["e"],
+  "action.delete": ["#", "Backspace"],
+  "action.summarizeThread": ["z"],
+  "nav.escape": ["Escape"],
+  "action.star": ["s"],
+  "nav.msgNext": ["ArrowDown"],
+  "nav.msgPrev": ["ArrowUp"],
+  "action.selectNext": ["Shift+ArrowDown"],
+  "action.selectPrev": ["Shift+ArrowUp"],
 };
 let shortcutKeyMap = { ...defaultKeyMap };
 vi.mock("@/stores/composerStore", () => ({
@@ -60,12 +74,20 @@ vi.mock("@/stores/shortcutStore", () => ({
 vi.mock("@/stores/contextMenuStore", () => ({
   useContextMenuStore: { getState: () => ({ menuType: null, closeMenu: vi.fn() }) },
 }));
+const deletePeople = vi.hoisted(() => vi.fn());
+vi.mock("@/services/deleteMail", async (original) => ({
+  ...(await original<typeof import("@/services/deleteMail")>()),
+  deletePeople,
+}));
+const route = vi.hoisted(() => ({ selected: null as string | null, people: false }));
 vi.mock("@/router/navigate", () => ({
   navigateToLabel: vi.fn(),
   navigateToThread: vi.fn(),
   navigateBack: vi.fn(),
   getActiveLabel: () => "inbox",
-  getSelectedThreadId: () => null,
+  getSelectedThreadId: () => route.selected,
+  isPeopleOpen: () => route.people,
+  openPeople: () => (route.people ? ["sam@acme.com"] : []),
 }));
 vi.mock("@/services/emailActions", () => ({
   archiveThread: vi.fn(),
@@ -90,6 +112,9 @@ vi.mock("@/services/gmail/syncManager", () => ({ triggerSync: vi.fn() }));
 
 import { renderHook } from "@testing-library/react";
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
+import { SUMMARIZE_THREAD_EVENT } from "./useThreadSummary";
+import { navigateBack, navigateToThread } from "@/router/navigate";
+import { starThread } from "@/services/emailActions";
 
 describe("useKeyboardShortcuts", () => {
   beforeEach(() => {
@@ -97,6 +122,52 @@ describe("useKeyboardShortcuts", () => {
     uiState.settingsOpen = false;
     composerState.isOpen = false;
     shortcutKeyMap = { ...defaultKeyMap };
+  });
+
+  it("does not act on the conversation a people thread covers", () => {
+    const listener = vi.fn();
+    window.addEventListener(SUMMARIZE_THREAD_EVENT, listener);
+    route.selected = "t1";
+    route.people = true;
+    try {
+      const { unmount } = renderHook(() => useKeyboardShortcuts());
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
+      expect(listener).not.toHaveBeenCalled();
+      route.people = false;
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
+      expect(listener).toHaveBeenCalled();
+      unmount();
+    } finally {
+      route.selected = null;
+      route.people = false;
+      window.removeEventListener(SUMMARIZE_THREAD_EVENT, listener);
+    }
+  });
+
+  it("deletes the person when a people thread is open, with replies on offer for ⌥", () => {
+    route.selected = "t1";
+    route.people = true;
+    try {
+      renderHook(() => useKeyboardShortcuts());
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+      expect(deletePeople).toHaveBeenLastCalledWith(["sam@acme.com"], { offerReplies: false });
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", altKey: true, bubbles: true }));
+      expect(deletePeople).toHaveBeenLastCalledWith(["sam@acme.com"], { offerReplies: true });
+    } finally {
+      route.selected = null;
+      route.people = false;
+    }
+  });
+
+  it("closes a people thread on Escape even with no conversation under it", () => {
+    route.people = true;
+    try {
+      renderHook(() => useKeyboardShortcuts());
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(navigateBack).toHaveBeenCalled();
+    } finally {
+      route.people = false;
+    }
   });
 
   it("dispatches sndmail-toggle-ask-inbox when 'i' is pressed", () => {
@@ -115,7 +186,7 @@ describe("useKeyboardShortcuts", () => {
   });
 
   it("dispatches an action rebound to Cmd+Shift+letter", () => {
-    shortcutKeyMap = { ...defaultKeyMap, "app.askInbox": "Cmd+Shift+I" };
+    shortcutKeyMap = { ...defaultKeyMap, "app.askInbox": ["Cmd+Shift+I"] };
     renderHook(() => useKeyboardShortcuts());
 
     const listener = vi.fn();
@@ -132,8 +203,51 @@ describe("useKeyboardShortcuts", () => {
     window.removeEventListener("sndmail-toggle-ask-inbox", listener);
   });
 
+  it("opens the command palette on Cmd+Shift+P", () => {
+    renderHook(() => useKeyboardShortcuts());
+    const listener = vi.fn();
+    window.addEventListener("sndmail-toggle-command-palette", listener);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", metaKey: true, shiftKey: true, bubbles: true }));
+    expect(listener).toHaveBeenCalledTimes(1);
+    window.removeEventListener("sndmail-toggle-command-palette", listener);
+  });
+
+  describe("search shortcut", () => {
+    let input: HTMLInputElement;
+    beforeEach(() => {
+      input = document.createElement("input");
+      input.setAttribute("aria-label", "Search mail");
+      document.body.append(input);
+    });
+    afterEach(() => input.remove());
+    const pressCmdK = () =>
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
+
+    it("focuses the search field on Cmd+K", () => {
+      renderHook(() => useKeyboardShortcuts());
+      pressCmdK();
+      expect(document.activeElement).toBe(input);
+    });
+
+    it("follows a rebinding", () => {
+      shortcutKeyMap = { ...defaultKeyMap, "app.search": ["Cmd+J"] };
+      renderHook(() => useKeyboardShortcuts());
+      pressCmdK();
+      expect(document.activeElement).not.toBe(input);
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", metaKey: true, bubbles: true }));
+      expect(document.activeElement).toBe(input);
+    });
+
+    it("leaves the keyboard with an open composer", () => {
+      composerState.isOpen = true;
+      renderHook(() => useKeyboardShortcuts());
+      pressCmdK();
+      expect(document.activeElement).not.toBe(input);
+    });
+  });
+
   it("dispatches an action rebound to an Alt combination", () => {
-    shortcutKeyMap = { ...defaultKeyMap, "app.askInbox": "Alt+I" };
+    shortcutKeyMap = { ...defaultKeyMap, "app.askInbox": ["Alt+I"] };
     renderHook(() => useKeyboardShortcuts());
 
     const listener = vi.fn();
@@ -147,21 +261,6 @@ describe("useKeyboardShortcuts", () => {
 
     expect(listener).toHaveBeenCalledTimes(1);
     window.removeEventListener("sndmail-toggle-ask-inbox", listener);
-  });
-
-  it("dispatches sndmail-toggle-command-palette when '/' is pressed", () => {
-    renderHook(() => useKeyboardShortcuts());
-
-    const listener = vi.fn();
-    window.addEventListener("sndmail-toggle-command-palette", listener);
-
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "/", bubbles: true }),
-    );
-
-    expect(listener).toHaveBeenCalledTimes(1);
-
-    window.removeEventListener("sndmail-toggle-command-palette", listener);
   });
 
   it("dispatches sndmail-toggle-shortcuts-help when '?' is pressed", () => {
@@ -305,5 +404,107 @@ describe("useKeyboardShortcuts", () => {
     );
 
     expect(composerState.closeComposer).toHaveBeenCalledTimes(1);
+  });
+
+  describe("in a search or a filtered list", () => {
+    beforeEach(() => {
+      // The mailbox page behind the search shares one mail with the results
+      threadState.threads = ["inbox-1", "hit-2", "inbox-3"].map(row);
+      threadState.threadMap = new Map(threadState.threads.map((t) => [t.id, t]));
+      threadState.cachedThreads = new Map(["hit-1", "hit-2", "hit-3"].map((id) => [id, row(id)]));
+      threadState.visibleThreadIds = ["hit-1", "hit-2", "hit-3"];
+    });
+    afterEach(() => {
+      threadState.threads = [];
+      threadState.threadMap = new Map();
+      threadState.cachedThreads = new Map();
+      threadState.visibleThreadIds = [];
+      route.selected = null;
+    });
+
+    const press = (key: string) => {
+      renderHook(() => useKeyboardShortcuts());
+      window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    };
+
+    it.each([
+      ["ArrowDown", "hit-2", "hit-3"],
+      ["ArrowUp", "hit-2", "hit-1"],
+      ["ArrowDown", "hit-3", "hit-3"],
+      ["ArrowDown", "inbox-1", "hit-1"],
+    ])("%s from %s opens %s", (key, from, to) => {
+      route.selected = from;
+      press(key);
+      expect(navigateToThread).toHaveBeenCalledWith(to);
+    });
+
+    it("acts on a hit through the mailbox it belongs to", () => {
+      route.selected = "hit-3";
+      press("s");
+      expect(starThread).toHaveBeenCalledWith("acc-hit-3", "hit-3", [], true);
+    });
+  });
+
+  describe("several keys and presets", () => {
+    const press = (key: string, init: KeyboardEventInit = {}, target: EventTarget = window) =>
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+
+    it("runs an action from each of its keys", () => {
+      shortcutKeyMap = { "action.compose": ["c", "Ctrl+N"] };
+      renderHook(() => useKeyboardShortcuts());
+      press("c");
+      press("n", { metaKey: true });
+      expect(composerState.openComposer).toHaveBeenCalledTimes(2);
+    });
+
+    it("runs a two-key shortcut with any first key", () => {
+      shortcutKeyMap = { "action.selectAll": ["* then a"] };
+      renderHook(() => useKeyboardShortcuts());
+      press("a");
+      expect(threadState.selectAll).not.toHaveBeenCalled();
+      press("*", { shiftKey: true });
+      press("a");
+      expect(threadState.selectAll).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not close the composer on a letter that also means back", () => {
+      shortcutKeyMap = { "nav.escape": ["Escape", "u"] };
+      composerState.isOpen = true;
+      renderHook(() => useKeyboardShortcuts());
+      press("u");
+      expect(composerState.closeComposer).not.toHaveBeenCalled();
+      press("Escape");
+      expect(composerState.closeComposer).toHaveBeenCalledTimes(1);
+    });
+
+    it("lets a capital letter be typed when it is an app shortcut", () => {
+      shortcutKeyMap = { "app.toggleSidebar": ["Shift+S"] };
+      renderHook(() => useKeyboardShortcuts());
+      const input = document.body.appendChild(document.createElement("input"));
+      press("S", { shiftKey: true }, input);
+      expect(uiState.toggleSidebar).not.toHaveBeenCalled();
+      press("S", { shiftKey: true });
+      expect(uiState.toggleSidebar).toHaveBeenCalledTimes(1);
+      input.remove();
+    });
+
+    it("leaves Enter to a focused button", () => {
+      shortcutKeyMap = { "action.compose": ["Enter"] };
+      renderHook(() => useKeyboardShortcuts());
+      const button = document.body.appendChild(document.createElement("button"));
+      press("Enter", {}, button);
+      expect(composerState.openComposer).not.toHaveBeenCalled();
+      button.remove();
+    });
+  });
+
+  it("moves the end of the selection with Shift+arrow", () => {
+    renderHook(() => useKeyboardShortcuts());
+
+    for (const key of ["ArrowDown", "ArrowUp"]) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey: true, bubbles: true }));
+    }
+
+    expect(threadState.extendSelection.mock.calls).toEqual([[1], [-1]]);
   });
 });

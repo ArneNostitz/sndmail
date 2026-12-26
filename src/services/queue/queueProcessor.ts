@@ -3,17 +3,25 @@ import { useUIStore } from "@/stores/uiStore";
 import {
   getPendingOperations,
   updateOperationStatus,
-  deleteOperation,
+  finishOperation,
   incrementRetry,
   getPendingOpsCount,
+  claimOperation,
+  recoverInterruptedOperations,
   compactQueue,
 } from "../db/pendingOperations";
+import { wakeBackgroundWorker } from "@/services/worker/workerClient";
 import { executeQueuedAction } from "../emailActions";
 import { classifyError } from "@/utils/networkErrors";
+import { reportError } from "@/stores/toastStore";
 
 const BATCH_SIZE = 50;
 
 let checker: BackgroundChecker | null = null;
+let recovered = false;
+
+/** Failed operations, with Retry and Clear, are listed under Accounts. */
+const openFailedOperations = { label: "View", run: () => useUIStore.getState().openSettings("accounts") };
 
 async function processQueue(): Promise<void> {
   // Skip if offline
@@ -29,30 +37,35 @@ async function processQueue(): Promise<void> {
     return;
   }
 
+  let carriedOut = false;
   for (const op of ops) {
-    try {
-      // Mark as executing
-      await updateOperationStatus(op.id, "executing");
+    // Runs overlap: the timer, coming back online, and a slow upload that is
+    // still going. Without the claim each of them sent the same mail again.
+    if (!(await claimOperation(op.id))) continue;
 
-      // Parse params and execute
+    try {
       const params = JSON.parse(op.params) as Record<string, unknown>;
       await executeQueuedAction(op.account_id, op.operation_type, params);
-
-      // Success — delete from queue
-      await deleteOperation(op.id);
     } catch (err) {
       const classified = classifyError(err);
-
+      let willRetry = false;
       if (classified.isRetryable) {
-        // Increment retry with exponential backoff
-        await updateOperationStatus(op.id, "pending", classified.message);
-        await incrementRetry(op.id);
+        willRetry = await incrementRetry(op.id, classified.message);
       } else {
-        // Permanent failure
         await updateOperationStatus(op.id, "failed", classified.message);
       }
+      if (!willRetry && op.operation_type === "sendMessage") {
+        reportError("Email not sent", err, openFailedOperations);
+      }
+      continue;
     }
+
+    // Outside the try: it was carried out, so a failure here must not retry it
+    await finishOperation(op.id);
+    carriedOut = true;
   }
+  // Sync left these conversations alone in the meantime
+  if (carriedOut) void wakeBackgroundWorker().catch(() => {});
 
   await updatePendingCount();
 }
@@ -62,9 +75,28 @@ async function updatePendingCount(): Promise<void> {
   useUIStore.getState().setPendingOpsCount(count);
 }
 
+/**
+ * Only before this session's first run: after that an operation marked as
+ * executing really is.
+ */
+async function recoverThenProcess(): Promise<void> {
+  if (!recovered) {
+    const interruptedSends = await recoverInterruptedOperations();
+    recovered = true;
+    if (interruptedSends > 0) {
+      reportError(
+        "An email may not have been sent",
+        "sndMail closed while sending it. Check your Sent folder before you retry it.",
+        openFailedOperations,
+      );
+    }
+  }
+  await processQueue();
+}
+
 export function startQueueProcessor(): void {
   if (checker) return;
-  checker = createBackgroundChecker("QueueProcessor", processQueue, 30_000);
+  checker = createBackgroundChecker("QueueProcessor", recoverThenProcess, 30_000);
   checker.start();
 }
 

@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import {
   Circle,
   CheckCircle2,
@@ -10,6 +10,8 @@ import {
   Link2,
   BellRing,
 } from "lucide-react";
+import { useTaskStore } from "@/stores/taskStore";
+import { parseTextAnchor } from "@/utils/textAnchor";
 import type { DbTask, TaskPriority } from "@/services/db/tasks";
 import { DateTimePickerDialog } from "@/components/ui/DateTimePickerDialog";
 
@@ -84,6 +86,19 @@ export function TaskItem({
     }
   })();
 
+  // The words in the email this came from, unless the title already says them
+  const source = useMemo(() => parseTextAnchor(task.source_anchor), [task.source_anchor]);
+  const quote = source && source.text !== task.title ? source.text : null;
+  const setHoveredTaskId = useTaskStore((s) => s.setHoveredTaskId);
+  const linkHover = source
+    ? {
+        onMouseEnter: () => setHoveredTaskId(task.id),
+        onMouseLeave: () => setHoveredTaskId(null),
+        onFocus: () => setHoveredTaskId(task.id),
+        onBlur: () => setHoveredTaskId(null),
+      }
+    : {};
+
   const hasSubtasks = subtasks && subtasks.length > 0;
   const completedSubtasks = subtasks?.filter((s) => s.is_completed).length ?? 0;
   const hasRecurrence = !!task.recurrence_rule;
@@ -102,6 +117,8 @@ export function TaskItem({
     <div>
       <div
         onClick={() => onSelect?.(task.id)}
+        {...linkHover}
+        data-todo-row={source ? task.id : undefined}
         className={`task-row group flex items-start gap-2 px-3 py-2.5 rounded-xl cursor-pointer transition-all duration-200 ${
           isSelected ? "bg-accent/10 border border-accent/20 shadow-[0_6px_18px_rgba(79,70,229,0.08)]" : "hover:bg-white/60 dark:hover:bg-white/5 border border-transparent"
         } ${task.is_completed ? "opacity-60" : ""}`}
@@ -122,7 +139,7 @@ export function TaskItem({
               <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${PRIORITY_DOT_COLORS[task.priority]}`} />
             )}
             <span
-              className={`text-sm truncate ${
+              className={`min-w-0 text-sm line-clamp-2 break-words ${
                 task.is_completed ? "line-through text-text-tertiary" : "text-text-primary"
               }`}
             >
@@ -134,6 +151,12 @@ export function TaskItem({
               <BellRing size={11} className="shrink-0 text-accent" aria-label="Follow-up reminder" />
             )}
           </div>
+
+          {!compact && quote && (
+            <p className="mt-0.5 line-clamp-2 border-l-2 border-accent/40 pl-2 text-xs text-text-tertiary">
+              {quote}
+            </p>
+          )}
 
           {!compact && (
             <div className="flex items-center gap-2 mt-1 flex-wrap">

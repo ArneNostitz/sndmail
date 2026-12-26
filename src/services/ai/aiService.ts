@@ -1,6 +1,7 @@
 import { getActiveProvider } from "./providerManager";
+import { callAi, callAiForHtml } from "./callAi";
+import { asEmailContent, conversationBasis, formatThreadForPrompt } from "./threadPrompt";
 import { getAiCache, setAiCache } from "@/services/db/aiCache";
-import { AiError, isTemporaryProviderUnavailableMessage } from "./errors";
 import type { DbMessage } from "@/services/db/messages";
 import {
   SUMMARIZE_PROMPT,
@@ -16,38 +17,8 @@ import {
   EXTRACT_TASK_PROMPT,
 } from "./prompts";
 
-async function callAi(systemPrompt: string, userContent: string): Promise<string> {
-  try {
-    const provider = await getActiveProvider();
-    return await provider.complete({ systemPrompt, userContent });
-  } catch (err) {
-    if (err instanceof AiError) throw err;
-    const message = err instanceof Error ? err.message : String(err);
-    if (isTemporaryProviderUnavailableMessage(message)) {
-      throw new AiError("TEMPORARY_UNAVAILABLE", "AI provider is temporarily unavailable");
-    }
-    if (message.includes("401") || message.includes("authentication")) {
-      throw new AiError("AUTH_ERROR", "Invalid API key");
-    }
-    if (message.includes("429") || message.includes("rate")) {
-      throw new AiError("RATE_LIMITED", "Rate limited — please try again shortly");
-    }
-    throw new AiError("NETWORK_ERROR", message);
-  }
-}
-
-function formatMessageForSummary(msg: DbMessage): string {
-  const from = msg.from_name
-    ? `${msg.from_name} <${msg.from_address}>`
-    : (msg.from_address ?? "Unknown");
-  const date = new Date(msg.date).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-  const body = (msg.body_text ?? msg.snippet ?? "").trim();
-  return `<email_content>From: ${from}\nDate: ${date}\n\n${body}</email_content>`;
-}
+/** Characters of conversation sent along with a request. */
+const THREAD_BUDGET = 6000;
 
 export async function summarizeThread(
   threadId: string,
@@ -55,32 +26,30 @@ export async function summarizeThread(
   messages: DbMessage[],
 ): Promise<string> {
   // Check cache first
-  const cached = await getAiCache(accountId, threadId, "summary");
+  const basis = conversationBasis(messages);
+  const cached = await getAiCache(accountId, threadId, "summary", basis);
   if (cached) return cached;
 
-  const subject = messages[0]?.subject ?? "No subject";
-  const formatted = messages.map(formatMessageForSummary).join("\n---\n");
-  const combined = `Subject: ${subject}\n\n${formatted}`.slice(0, 6000);
-  const summary = await callAi(SUMMARIZE_PROMPT, combined);
+  const summary = await callAi(SUMMARIZE_PROMPT, formatThreadForPrompt(messages, THREAD_BUDGET));
 
   // Cache the result
-  await setAiCache(accountId, threadId, "summary", summary);
+  await setAiCache(accountId, threadId, "summary", basis, summary);
   return summary;
 }
 
 export async function composeFromPrompt(instructions: string): Promise<string> {
-  return callAi(COMPOSE_PROMPT, instructions);
+  return callAiForHtml(COMPOSE_PROMPT, instructions);
 }
 
 export async function generateReply(
-  messagesText: string[],
+  messages: DbMessage[],
   instructions?: string,
 ): Promise<string> {
-  const combined = messagesText.join("\n---\n").slice(0, 4000);
-  const userContent = instructions
-    ? `<email_content>${combined}</email_content>\n\nInstructions: ${instructions}`
-    : `<email_content>${combined}</email_content>`;
-  return callAi(REPLY_PROMPT, userContent);
+  const thread = formatThreadForPrompt(messages, THREAD_BUDGET);
+  return callAiForHtml(
+    REPLY_PROMPT,
+    instructions ? `${thread}\n\nInstructions: ${instructions}` : thread,
+  );
 }
 
 export type TransformType = "improve" | "shorten" | "formalize";
@@ -94,7 +63,7 @@ export async function transformText(
     shorten: SHORTEN_PROMPT,
     formalize: FORMALIZE_PROMPT,
   };
-  return callAi(prompts[type], text);
+  return callAiForHtml(prompts[type], text);
 }
 
 export async function generateSmartReplies(
@@ -103,7 +72,8 @@ export async function generateSmartReplies(
   messages: DbMessage[],
 ): Promise<string[]> {
   // Check cache first
-  const cached = await getAiCache(accountId, threadId, "smart_replies");
+  const basis = conversationBasis(messages);
+  const cached = await getAiCache(accountId, threadId, "smart_replies", basis);
   if (cached) {
     try {
       return JSON.parse(cached) as string[];
@@ -112,16 +82,14 @@ export async function generateSmartReplies(
     }
   }
 
-  const formatted = messages.map(formatMessageForSummary).join("\n---\n");
-  const combined = formatted.slice(0, 4000);
-  const result = await callAi(SMART_REPLY_PROMPT, `<email_content>${combined}</email_content>`);
+  const result = await callAi(SMART_REPLY_PROMPT, formatThreadForPrompt(messages, THREAD_BUDGET));
 
   // Parse JSON array from response
   let replies: string[];
   try {
     // Extract JSON array from the response (handle potential markdown wrapping)
-    // Use non-greedy match to avoid capturing extra content
-    const jsonMatch = result.match(/\[[\s\S]*?\]/);
+    // Up to the last bracket: a reply may contain one itself
+    const jsonMatch = result.match(/\[[\s\S]*\]/);
     replies = jsonMatch ? JSON.parse(jsonMatch[0]) as string[] : [result];
   } catch {
     // If parsing fails, split by newlines as fallback
@@ -142,16 +110,15 @@ export async function generateSmartReplies(
   replies = replies.slice(0, 3);
 
   // Cache the result
-  await setAiCache(accountId, threadId, "smart_replies", JSON.stringify(replies));
+  await setAiCache(accountId, threadId, "smart_replies", basis, JSON.stringify(replies));
   return replies;
 }
 
 export async function askInbox(
   question: string,
-  _accountId: string,
   context: string,
 ): Promise<string> {
-  const userContent = `<email_content>${context}</email_content>\n\nQuestion: ${question}`;
+  const userContent = `${asEmailContent(context)}\n\nToday is ${new Date().toDateString()}.\nQuestion: ${question}`;
   return callAi(ASK_INBOX_PROMPT, userContent);
 }
 
@@ -161,7 +128,7 @@ export async function categorizeThreads(
   threads: { id: string; subject: string; snippet: string; fromAddress: string }[],
 ): Promise<Map<string, string>> {
   const input = threads
-    .map((t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`)
+    .map((t) => asEmailContent(`ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}`))
     .join("\n");
 
   const validThreadIds = new Set(threads.map((t) => t.id));
@@ -194,7 +161,7 @@ export async function classifyThreadsBySmartLabels(
     .join("\n");
 
   const threadData = threads
-    .map((t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`)
+    .map((t) => asEmailContent(`ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}`))
     .join("\n");
 
   const userContent = `Label definitions:\n${labelDefs}\n\nThreads:\n${threadData}`;
@@ -233,15 +200,10 @@ export async function extractTaskFromThread(
   messages: DbMessage[],
   selectedText?: string,
 ): Promise<string> {
-  const subject = messages[0]?.subject ?? "No subject";
-  const formatted = messages.map(formatMessageForSummary).join("\n---\n");
   const selected = selectedText?.trim()
     ? `\n\n<selected_text>${selectedText.trim()}</selected_text>\nUse the selected text as the task's primary instruction or evidence.`
     : "";
-  const emailBudget = Math.max(0, 6000 - selected.length);
-  const combined = `<email_content>Subject: ${subject}\n\n${formatted}</email_content>`
-    .slice(0, emailBudget) + selected;
-  return callAi(EXTRACT_TASK_PROMPT, combined);
+  return callAi(EXTRACT_TASK_PROMPT, formatThreadForPrompt(messages, THREAD_BUDGET) + selected);
 }
 
 export async function testConnection(): Promise<boolean> {

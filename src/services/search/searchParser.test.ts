@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseSearchQuery, hasSearchOperators } from "./searchParser";
+import { parseSearchQuery, hasSearchOperators, completeAddresses, searchedSenders, senderQuery } from "./searchParser";
 
 describe("parseSearchQuery", () => {
   it("parses plain text with no operators", () => {
@@ -48,14 +48,14 @@ describe("parseSearchQuery", () => {
     const result = parseSearchQuery("before:2024/01/15");
     expect(result.before).toBeDefined();
     const date = new Date(2024, 0, 15);
-    expect(result.before).toBe(Math.floor(date.getTime() / 1000));
+    expect(result.before).toBe(date.getTime());
   });
 
   it("parses after: date with dashes", () => {
     const result = parseSearchQuery("after:2024-06-01");
     expect(result.after).toBeDefined();
     const date = new Date(2024, 5, 1);
-    expect(result.after).toBe(Math.floor(date.getTime() / 1000));
+    expect(result.after).toBe(date.getTime());
   });
 
   it("parses label: operator", () => {
@@ -125,5 +125,20 @@ describe("hasSearchOperators", () => {
   it("returns false for plain text", () => {
     expect(hasSearchOperators("hello world")).toBe(false);
     expect(hasSearchOperators("just searching")).toBe(false);
+  });
+});
+
+describe("lists of senders", () => {
+  it("reads complete addresses and leaves fragments to the loose search", () => {
+    expect(completeAddresses("B@x.com,a@y.com,b@x.com")).toEqual(["b@x.com", "a@y.com"]);
+    expect(completeAddresses("a@y.com,jane")).toEqual([]);
+    expect(completeAddresses(undefined)).toEqual([]);
+  });
+
+  it("recognises a search for senders alone", () => {
+    expect(senderQuery(["b@x.com", "A@y.com", "b@x.com"])).toBe("from:a@y.com,b@x.com");
+    expect(searchedSenders("from:a@y.com,b@x.com")).toEqual(["a@y.com", "b@x.com"]);
+    expect(searchedSenders("from:a@y.com is:unread")).toEqual([]);
+    expect(searchedSenders("from:jane")).toEqual([]);
   });
 });

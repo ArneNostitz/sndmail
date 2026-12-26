@@ -9,6 +9,8 @@ vi.mock("@/services/db/settings", () => ({
   }),
 }));
 
+vi.mock("../ScheduledEmailsSection", () => ({ ScheduledEmailsSection: () => null }));
+
 import { useUIStore } from "@/stores/uiStore";
 import { setSetting } from "@/services/db/settings";
 import { ComposingTab } from "./ComposingTab";
@@ -38,10 +40,12 @@ describe("ComposingTab", () => {
     expect(useUIStore.getState().sendAndArchive).toBe(true);
   });
 
-  it("keeps signatures and templates in the composing tab", () => {
+  it("keeps templates here and points to Accounts for signatures", () => {
+    useUIStore.setState({ settingsTab: "composing" });
     render(<ComposingTab />);
 
-    expect(screen.getByText("Signatures")).toBeInTheDocument();
     expect(screen.getByText("Templates")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open Accounts" }));
+    expect(useUIStore.getState().settingsTab).toBe("accounts");
   });
 });

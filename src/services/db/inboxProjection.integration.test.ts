@@ -10,13 +10,23 @@ vi.mock("@/services/db/connection", () => ({
       const named = Object.fromEntries(params.map((value, index) => [`$${index + 1}`, value]));
       return db.prepare(sql).all(named as never) as T;
     },
+    execute: async (sql: string, params: unknown[] = []) => {
+      const named = Object.fromEntries(params.map((value, index) => [`$${index + 1}`, value]));
+      return db.prepare(sql).run(named as never);
+    },
   }),
 }));
 
 import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
 import {
+  getLabelsForThreadPage,
+  getThreadsByIds,
   getThreadsForAccounts,
+  NO_LIMIT,
   getThreadsForCategoryAcrossAccounts,
+  getOtherParts,
+  mergeThreads,
+  separateConversation,
 } from "./threads";
 
 const schema = `
@@ -24,14 +34,16 @@ const schema = `
     id TEXT, account_id TEXT, subject TEXT, snippet TEXT, last_message_at INTEGER,
     message_count INTEGER, is_read INTEGER, is_starred INTEGER, is_important INTEGER,
     has_attachments INTEGER, is_snoozed INTEGER, snooze_until INTEGER,
-    is_pinned INTEGER DEFAULT 0, is_muted INTEGER DEFAULT 0, merged_into TEXT,
+    is_pinned INTEGER DEFAULT 0, is_muted INTEGER DEFAULT 0, merged_into TEXT, merged_by TEXT,
     PRIMARY KEY (account_id, id)
   );
+  CREATE INDEX idx_threads_merged_into ON threads(account_id, merged_into);
   CREATE TABLE messages (
     id TEXT, account_id TEXT, thread_id TEXT, from_name TEXT,
-    from_address TEXT, snippet TEXT, date INTEGER, is_read_receipt INTEGER DEFAULT 0
+    from_address TEXT, snippet TEXT, date INTEGER, is_read_receipt INTEGER DEFAULT 0, sent_by_me INTEGER
     , PRIMARY KEY (account_id, id)
   );
+  CREATE TABLE trashed_messages (account_id TEXT, message_id TEXT);
   CREATE TABLE thread_labels (account_id TEXT, thread_id TEXT, label_id TEXT);
   CREATE TABLE thread_categories (account_id TEXT, thread_id TEXT, category TEXT);
   CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT);
@@ -43,7 +55,7 @@ const schema = `
 `;
 
 beforeEach(() => {
-  db.exec("DROP TABLE IF EXISTS thread_categories; DROP TABLE IF EXISTS thread_labels; DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS threads; DROP TABLE IF EXISTS send_as_aliases; DROP TABLE IF EXISTS accounts;");
+  db.exec("DROP TABLE IF EXISTS trashed_messages; DROP TABLE IF EXISTS thread_categories; DROP TABLE IF EXISTS thread_labels; DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS threads; DROP TABLE IF EXISTS send_as_aliases; DROP TABLE IF EXISTS accounts;");
   db.exec(schema);
 });
 
@@ -62,6 +74,20 @@ function addMessage(account: string, thread: string, id: string, from: string, a
 }
 
 describe("real SQLite unified inbox projection", () => {
+  it("lists and looks up more conversations than SQLite takes parameters", async () => {
+    const total = 33_000;
+    db.exec("CREATE INDEX message_thread ON messages(account_id, thread_id); CREATE INDEX label_thread ON thread_labels(account_id, thread_id); BEGIN");
+    for (let i = 0; i < total; i++) {
+      addThread("a", `t${i}`, i);
+      addMessage("a", `t${i}`, `m${i}`, "peer@external.test", i, null);
+    }
+    db.exec("COMMIT");
+    const rows = await getThreadsForAccounts(["a"], "INBOX", NO_LIMIT, 0, ["own@company.test"]);
+    expect(rows).toHaveLength(total);
+    expect(await getThreadsByIds(["a"], rows.map((r) => r.id))).toHaveLength(total);
+    expect((await getLabelsForThreadPage(rows)).size).toBe(total);
+  }, 30_000);
+
   it("uses mailbox and verified alias as own addresses; reply does not change peer preview or inbox position", async () => {
     db.prepare("INSERT INTO accounts VALUES (?, ?)").run("a", "own@company.test");
     db.prepare(`INSERT INTO send_as_aliases (id, account_id, email, is_primary, is_default, treat_as_alias, verification_status, created_at)
@@ -111,6 +137,27 @@ describe("real SQLite unified inbox projection", () => {
     const sentRows = await getThreadsForAccounts(["a"], "SENT", 50, 0, reloadedOwn);
     expect(sentRows.map((row) => row.id)).toEqual(["replied"]);
     expect(sentRows[0]?.inbox_message_at).toBeUndefined();
+  });
+
+  it("goes by the recorded verdict, not the From address", async () => {
+    const own = ["me@matchmii.test"];
+    addThread("a", "login", 100);
+    // A server sent this in the user's name
+    addMessage("a", "login", "relayed", "me@matchmii.test", 100, "your login link");
+    db.prepare("UPDATE messages SET sent_by_me = 0 WHERE id = 'relayed'").run();
+    addThread("a", "customer", 300);
+    addMessage("a", "customer", "in", "customer@x.test", 200, "question");
+    // Sent by the user from an address nobody registered as an alias
+    addMessage("a", "customer", "out", "sales@matchmii.test", 300, "answer");
+    db.prepare("UPDATE messages SET sent_by_me = 1 WHERE id = 'out'").run();
+
+    const rows = await getThreadsForAccounts(["a"], "INBOX", 50, 0, own);
+    expect(rows.find((row) => row.id === "login")).toMatchObject({
+      peer_address: "me@matchmii.test", peer_snippet: "your login link", last_sent_by_me: 0,
+    });
+    expect(rows.find((row) => row.id === "customer")).toMatchObject({
+      peer_address: "customer@x.test", inbox_message_at: 200, last_sent_by_me: 1,
+    });
   });
 
   it("keeps equal-date peer fields from one deterministic message", async () => {
@@ -169,5 +216,53 @@ describe("real SQLite unified inbox projection", () => {
     addMessage("a", "category", "incoming", "peer@external.test", 10, "category peer");
     const [row] = await getThreadsForCategoryAcrossAccounts(["a"], "Primary", 50, 0, ["own@company.test"]);
     expect(row).toMatchObject({ peer_snippet: "category peer", peer_message_at: 10, inbox_message_at: 10 });
+  });
+
+  /** One conversation in three pieces: archived and labelled, newest in the inbox, auto-reply in Trash. */
+  function addMergedConversation() {
+    addThread("a", "first", 100, "Label_1");
+    addThread("a", "newest", 300);
+    addThread("a", "auto-reply", 400, "TRASH");
+    for (const [id, at] of [["first", 100], ["newest", 300], ["auto-reply", 400]] as const) {
+      addMessage("a", id, `m-${id}`, "peer@external.test", at, id);
+    }
+    db.exec("UPDATE threads SET merged_into = 'auto-reply', merged_by = 'header' WHERE id <> 'auto-reply'");
+  }
+
+  it("shows a merged conversation once in every folder one of its parts is in", async () => {
+    addMergedConversation();
+    const listed = async (label?: string) => (await getThreadsForAccounts(["a"], label)).map((r) => r.id);
+    expect(await listed("INBOX")).toEqual(["newest"]);
+    expect(await listed("Label_1")).toEqual(["first"]);
+    expect(await listed("TRASH")).toEqual(["auto-reply"]);
+    expect(await listed()).toEqual(["newest"]);
+    expect((await getThreadsForCategoryAcrossAccounts(["a"], "Primary")).map((r) => r.id)).toEqual(["newest"]);
+
+    db.exec("INSERT INTO thread_labels VALUES ('a', 'first', 'INBOX')");
+    expect(await listed("INBOX")).toEqual(["newest"]);
+  });
+
+  it("finds the rest of a conversation from any of its parts, without what is in Trash", async () => {
+    addMergedConversation();
+    const parts = async (id: string, options = {}) =>
+      (await getOtherParts("a", id, options)).map((part) => part.id).sort();
+    expect(await parts("newest")).toEqual(["first"]);
+    expect(await parts("first", { label: "INBOX" })).toEqual(["newest"]);
+    expect(await parts("newest", { binned: true })).toEqual(["auto-reply", "first"]);
+  });
+
+  it("merges into the conversation a part belongs to, and takes it apart again", async () => {
+    addMergedConversation();
+    addThread("a", "late", 500);
+    addThread("a", "late-reply", 600);
+    await mergeThreads("a", "late", ["late-reply"]);
+    await mergeThreads("a", "newest", ["late-reply"]);
+    const roots = () => db.prepare("SELECT id, merged_into FROM threads ORDER BY id").all()
+      .map((row) => `${row.id}>${row.merged_into ?? ""}`);
+    expect(roots()).toEqual([
+      "auto-reply>", "first>auto-reply", "late>auto-reply", "late-reply>auto-reply", "newest>auto-reply",
+    ]);
+    await separateConversation("a", "first");
+    expect(roots().every((row) => row.endsWith(">"))).toBe(true);
   });
 });

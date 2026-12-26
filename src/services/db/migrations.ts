@@ -869,6 +869,61 @@ export const MIGRATIONS = [
       UPDATE threads SET merged_into = NULL, merged_by = NULL WHERE merged_by = 'subject';
     `,
   },
+  {
+    version: 33,
+    description: "Record which messages the user really sent",
+    sql: `
+      -- The From header cannot say who sent a mail: servers send in the user's
+      -- name, and one address can both send and receive. in_sent records
+      -- whether the message was in the Sent folder (0 no, 1 yes, 2 in Sent and
+      -- Inbox, 3 sent from this app) and sent_by_me the verdict. NULL means
+      -- not known yet and readers fall back to comparing addresses.
+      ALTER TABLE messages ADD COLUMN in_sent INTEGER;
+      ALTER TABLE messages ADD COLUMN sent_by_me INTEGER;
+      -- Both columns sit behind the message bodies, so reading them from the
+      -- row walks every overflow page. The list asks for them per message.
+      CREATE INDEX IF NOT EXISTS idx_messages_sender_side
+        ON messages(account_id, thread_id, date, id, is_read_receipt, sent_by_me, from_address);
+      CREATE INDEX IF NOT EXISTS idx_messages_in_sent
+        ON messages(account_id, in_sent);
+    `,
+  },
+  {
+    version: 34,
+    description: "Tasks remember the text of the email they were made from",
+    sql: `
+      -- A task knew its conversation but not the words behind it. The message
+      -- and a description of the selected text (JSON, see utils/textAnchor.ts)
+      -- let the email mark the text and draw a line to its task.
+      ALTER TABLE tasks ADD COLUMN source_message_id TEXT;
+      ALTER TABLE tasks ADD COLUMN source_anchor TEXT;
+    `,
+  },
+  {
+    version: 35,
+    description: "Scheduled mail keeps its sender, receipt request and failure reason",
+    sql: `
+      -- Everything scheduled went out from the account's own address, whatever
+      -- the composer had picked, and a failure left no trace.
+      ALTER TABLE scheduled_emails ADD COLUMN from_email TEXT;
+      ALTER TABLE scheduled_emails ADD COLUMN request_read_receipt INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE scheduled_emails ADD COLUMN error_message TEXT;
+    `,
+  },
+  {
+    version: 36,
+    description: "Single messages can be in Trash",
+    sql: `
+      -- Labels belong to a conversation, so deleting one mail took the whole
+      -- conversation with it. This names the messages binned on their own.
+      CREATE TABLE IF NOT EXISTS trashed_messages (
+        account_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        PRIMARY KEY (account_id, message_id),
+        FOREIGN KEY (account_id, message_id) REFERENCES messages(account_id, id) ON DELETE CASCADE
+      ) WITHOUT ROWID;
+    `,
+  },
 ];
 
 /**

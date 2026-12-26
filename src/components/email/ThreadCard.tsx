@@ -6,15 +6,17 @@ import { useUIStore } from "@/stores/uiStore";
 import { useActiveLabel } from "@/hooks/useRouteNavigation";
 import { formatThreadListDate } from "@/utils/date";
 import { useTimeFormat } from "@/hooks/useTimeFormat";
-import { Paperclip, Star, Check, Pin, BellRing, VolumeX, CheckSquare, Reply } from "lucide-react";
+import { Archive, Ban, Clock, FolderInput, Trash2, Paperclip, Star, Check, Pin, BellRing, VolumeX, CheckSquare, Reply } from "lucide-react";
 import { SenderAvatar } from "./SenderAvatar";
 import type { DragData } from "@/components/dnd/DndProvider";
-import { useLabelStore } from "@/stores/labelStore";
+import { useLabelStore, userLabelsOf } from "@/stores/labelStore";
+import { LabelChips } from "@/components/labels/LabelChips";
 import { useAccountStore } from "@/stores/accountStore";
 import { accountColor } from "@/constants/accountColors";
 import { threadFolder, type ThreadFolderId } from "@/utils/threadFolder";
 import { HighlightedText } from "@/components/search/HighlightedText";
 import { Tooltip } from "@/components/ui/Tooltip";
+import type { RowNote, RowNoteKind } from "@/utils/rowNote";
 
 // A search result names where it lives. Trash and Spam shout: acting on a
 // hit there is not the same as acting on one in the inbox.
@@ -30,6 +32,33 @@ const CATEGORY_COLORS: Record<string, string> = {
   Social: "bg-bg-tertiary text-text-secondary",
   Newsletters: "bg-bg-tertiary text-text-secondary",
 };
+
+const NOTE_ICONS: Record<RowNoteKind, typeof Archive> = {
+  archive: Archive,
+  trash: Trash2,
+  delete: Trash2,
+  spam: Ban,
+  move: FolderInput,
+  snooze: Clock,
+};
+
+/** Covers the row with what is happening to the mail; the row shows through. */
+function RowNoteBadge({ note }: { note: RowNote }) {
+  const Icon = NOTE_ICONS[note.kind];
+  const harsh = note.kind === "trash" || note.kind === "delete" || note.kind === "spam";
+  return (
+    <span data-testid="row-note" className="row-note absolute inset-0 flex items-center justify-center rounded-lg">
+      <span
+        className={`flex max-w-[90%] items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium text-white shadow-sm ${
+          harsh ? "bg-red-600" : "bg-accent"
+        }`}
+      >
+        <Icon size={13} className="shrink-0" />
+        <span className="truncate">{note.text}</span>
+      </span>
+    </span>
+  );
+}
 
 interface ThreadCardProps {
   thread: Thread;
@@ -50,6 +79,7 @@ interface ThreadCardProps {
 export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick, onContextMenu, category, showCategoryBadge, hasFollowUp, hasTask, showFolder, searchExcerpt, highlightTerms }: ThreadCardProps) {
   const isMultiSelected = useThreadStore((s) => s.selectedThreadIds.has(thread.id));
   const isRemoving = useThreadStore((s) => s.removingThreadIds.has(thread.id));
+  const note = useThreadStore((s) => s.rowNotes.get(thread.id));
   const hasMultiSelect = useThreadStore((s) => s.selectedThreadIds.size > 0);
   const toggleThreadSelection = useThreadStore((s) => s.toggleThreadSelection);
   const selectThreadRange = useThreadStore((s) => s.selectThreadRange);
@@ -64,16 +94,22 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
   // Repaint when the 12/24-hour preference changes
   useTimeFormat();
   const isSpam = thread.labelIds.includes("SPAM");
-  // Names for user labels, so a hit filed under one says "Receipts" not "Archive"
-  const labels = useLabelStore((s) => s.labels);
+  const labelsByAccount = useLabelStore((s) => s.labelsByAccount);
+  // The label being looked at is on every row, so it says nothing here
+  const labels = useMemo(
+    () => userLabelsOf(labelsByAccount, thread.accountId, thread.labelIds).filter((l) => l.id !== activeLabel),
+    [labelsByAccount, thread.accountId, thread.labelIds, activeLabel],
+  );
   const folder = useMemo(() => {
     if (!showFolder) return null;
-    const names = new Map(labels.map((l) => [l.id, l.name]));
-    const resolved = threadFolder(thread.labelIds, names);
+    const resolved = threadFolder(thread.labelIds);
+    // The label chips already answer where it is, and "Archive" inside All
+    // Mail says no more than the view itself
+    if (resolved.id === "archive" && (labels.length > 0 || activeLabel === "all")) return null;
     // Inbox is the expected location. The pill exists to call out mail that
-    // lives somewhere else (Archive, Sent, a user label, etc.).
+    // lives somewhere else (Archive, Sent, etc.).
     return resolved.id === "inbox" ? null : resolved;
-  }, [showFolder, labels, thread.labelIds]);
+  }, [showFolder, labels, thread.labelIds, activeLabel]);
 
   // Read selectedThreadIds lazily for drag — avoids subscribing all cards to the Set reference
   const dragData: DragData = useMemo(() => ({
@@ -88,6 +124,10 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
     data: dragData,
   });
 
+  // Once rows are ticked the ticks say what an action will hit, so a mail that
+  // is merely open must not look like one of them
+  const isHighlighted = hasMultiSelect ? isMultiSelected : isSelected;
+
   const handleClick = (e: React.MouseEvent) => {
     if (e.shiftKey) {
       e.preventDefault();
@@ -95,9 +135,10 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
     } else if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       toggleThreadSelection(thread.id);
-    } else if (hasMultiSelect) {
-      toggleThreadSelection(thread.id);
     } else {
+      // Opening another mail drops the selection by itself, but clicking the
+      // one that is already open does not navigate
+      if (hasMultiSelect) useThreadStore.getState().clearMultiSelect();
       onClick(thread);
     }
   };
@@ -114,19 +155,17 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
       onClick={handleClick}
       onContextMenu={handleContextMenu}
       aria-label={`${thread.isRead ? "" : "Unread "}email from ${thread.fromName ?? thread.fromAddress ?? "Unknown"}: ${thread.subject ?? "(No subject)"}`}
-      aria-selected={isSelected}
+      aria-selected={isHighlighted}
       className={`relative mx-1.5 my-0.5 w-[calc(100%-0.75rem)] rounded-lg px-2.5 text-left transition-colors duration-150 ${
-        isRemoving ? "thread-exit " : ""
+        isRemoving ? (note ? "thread-exit-noted " : "thread-exit ") : ""
       }${
         emailDensity === "compact" ? "py-1.5" : emailDensity === "spacious" ? "py-2.5" : "py-2"
       } ${
         isDragging
           ? "opacity-50"
-          : isMultiSelected
+          : isHighlighted
             ? "bg-bg-tertiary"
-            : isSelected
-              ? "bg-bg-tertiary"
-              : "bg-bg-primary hover:bg-bg-hover"
+            : "bg-bg-primary hover:bg-bg-hover"
       } ${isSpam ? "bg-red-500/8 dark:bg-red-500/10" : ""}`}
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
@@ -196,11 +235,14 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
       </div>
 
       {/* Subject and preview use the full row width below the sender line. */}
-      <div className={`mt-1 truncate text-[0.8125rem] ${thread.isRead ? "text-text-secondary" : "text-text-primary"}`}>
-        <HighlightedText
-          text={thread.subject ?? "(No subject)"}
-          terms={highlightTerms}
-        />
+      <div className={`mt-1 flex items-center gap-1.5 text-[0.8125rem] ${thread.isRead ? "text-text-secondary" : "text-text-primary"}`}>
+        <span className="min-w-0 flex-1 truncate">
+          <HighlightedText
+            text={thread.subject ?? "(No subject)"}
+            terms={highlightTerms}
+          />
+        </span>
+        <LabelChips labels={labels} max={2} />
       </div>
 
       {/* Snippet + indicators */}
@@ -262,6 +304,7 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
         )}
       </div>
 
+      {note && <RowNoteBadge note={note} />}
     </button>
   );
 });

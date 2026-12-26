@@ -1,42 +1,5 @@
-/**
- * Whether a thread belongs in Sent.
- *
- * Gmail applies SENT to anything the account transmitted, which includes
- * mail an app relayed through it: matchMii sends its login mails through the
- * user's account, so each one is filed as Sent and delivered to the inbox at
- * once. To the person reading, that mail arrived — it was not written.
- *
- * So Sent means: the user wrote a message in this thread to someone other
- * than themselves. A relayed mail fails on the From (a stranger's address,
- * or the user's address rewritten onto a mail addressed back to them), and a
- * note to oneself fails on the To. Both stay in the inbox, where they landed.
- */
-export interface SentCheckMessage {
-  fromAddress: string | null;
-  toAddresses: string | null;
-  ccAddresses?: string | null;
-}
-
-export function shouldKeepSentLabel(
-  messages: SentCheckMessage[],
-  ownAddresses: Set<string>,
-): boolean {
-  return messages.some((m) => {
-    const from = m.fromAddress?.toLowerCase();
-    if (!from || !ownAddresses.has(from)) return false;
-    const recipients = extractAddresses(`${m.toAddresses ?? ""},${m.ccAddresses ?? ""}`);
-    return recipients.some((r) => !ownAddresses.has(r));
-  });
-}
-
-/** Bare, lowercased addresses out of a To/Cc header value. */
-function extractAddresses(header: string): string[] {
-  const out: string[] = [];
-  const re = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(header)) !== null) out.push(m[0].toLowerCase());
-  return out;
-}
+import type { DbMessage } from "@/services/db/messages";
+import { classifyGmailMessage, isSentByMe } from "@/services/accounts/sentByMe";
 
 /**
  * Apply the rule to threads already in the database.
@@ -64,14 +27,21 @@ export async function pruneRelayedSentLabels(
 
   let pruned = 0;
   for (const { thread_id } of threads) {
-    const messages = await db.select<{ from_address: string | null; to_addresses: string | null; cc_addresses: string | null }[]>(
-      "SELECT from_address, to_addresses, cc_addresses FROM messages WHERE account_id = $1 AND thread_id = $2",
+    const messages = await db.select<Pick<DbMessage, "sent_by_me" | "from_address" | "to_addresses" | "cc_addresses" | "bcc_addresses">[]>(
+      "SELECT sent_by_me, from_address, to_addresses, cc_addresses, bcc_addresses FROM messages WHERE account_id = $1 AND thread_id = $2",
       [accountId, thread_id],
     );
-    const keep = shouldKeepSentLabel(
-      messages.map((m) => ({ fromAddress: m.from_address, toAddresses: m.to_addresses, ccAddresses: m.cc_addresses })),
-      ownAddresses,
-    );
+    // A row stored before verdicts were has no labels of its own, only the
+    // thread's: take it for both sent and delivered, the doubtful case
+    const keep = messages.some((m) => m.sent_by_me == null
+      ? isSentByMe(m, ownAddresses) && classifyGmailMessage({
+          labelIds: ["SENT", "INBOX"],
+          fromAddress: m.from_address,
+          toAddresses: m.to_addresses,
+          ccAddresses: m.cc_addresses,
+          bccAddresses: m.bcc_addresses,
+        }, ownAddresses).sentByMe
+      : m.sent_by_me === 1);
     if (!keep) {
       await removeThreadLabel(accountId, thread_id, "SENT");
       pruned++;

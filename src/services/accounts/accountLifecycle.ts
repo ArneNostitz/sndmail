@@ -37,7 +37,11 @@ export async function refreshAfterAccountAdded(): Promise<void> {
           console.warn("Could not refresh background worker account configuration:", error),
         );
       }
-      else void syncAccount(newest.id);
+      else {
+        void syncAccount(newest.id);
+        // Without its push connection the new mailbox gets no new mail
+        void import("@/services/imap/idleManager").then(({ reconnectAccount }) => reconnectAccount(newest.id));
+      }
     }
 
     // Fetch send-as aliases in the background (non-blocking, skip CalDAV-only accounts)

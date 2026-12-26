@@ -25,6 +25,9 @@ const NETWORK_PATTERNS = [
   "tls handshake",
 ];
 
+/** Google's reasons for "too many requests, try again in a minute". */
+export const RATE_LIMIT = /\b(?:user)?rate_?limit_?exceeded\b/i;
+
 const AUTH_PATTERNS = [
   "authentication failed",
   "login failed",
@@ -41,6 +44,11 @@ export function classifyError(error: unknown): ClassifiedError {
   // Check for HTTP status codes in the message
   const statusMatch = lower.match(/\b(4\d{2}|5\d{2})\b/);
   const statusCode = statusMatch ? parseInt(statusMatch[1]!, 10) : null;
+
+  // Google answers 403, not 429, when the per-minute quota is used up
+  if (statusCode === 403 && RATE_LIMIT.test(message)) {
+    return { type: "quota", isRetryable: true, message };
+  }
 
   if (statusCode === 401 || statusCode === 403) {
     return { type: "auth", isRetryable: false, message };

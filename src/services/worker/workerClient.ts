@@ -6,6 +6,8 @@ import { useUIStore } from "@/stores/uiStore";
 import { drainWorkerPostprocessQueue } from "./postprocess";
 
 let workerOwnsSync = false;
+/** Set while a helper that was just started has yet to answer. */
+let helperStarting = false;
 const WORKER_SYNC_TIMEOUT_MS = 15 * 60 * 1_000;
 const WORKER_SYNC_POLL_MS = 500;
 
@@ -44,14 +46,17 @@ export async function attachBackgroundWorker(): Promise<boolean> {
 const WORKER_START_TIMEOUT_MS = 60_000;
 
 async function watchHelperStart(): Promise<void> {
+  helperStarting = true;
   const deadline = Date.now() + WORKER_START_TIMEOUT_MS;
   while (!(await invoke<boolean>("worker_is_ready").catch(() => false))) {
     if (Date.now() >= deadline) {
+      helperStarting = false;
       notify("warning", "Background mail did not start", "New mail and login codes will not arrive until it does. Quit sndmail and open it again.", null);
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
+  helperStarting = false;
   await warnIfNotificationsBlocked();
 }
 
@@ -208,6 +213,8 @@ export function observeWorkerChanges(): () => void {
           setSyncState("error", status?.error ?? `${failures?.count ?? 1} mailbox sync error`);
         } else if (await invoke<boolean>("worker_is_ready").catch(() => false)) {
           setSyncState("idle");
+        } else if (helperStarting) {
+          setSyncState("syncing", "Starting background mail");
         } else {
           setSyncState("error", "Background mail helper is unavailable");
         }

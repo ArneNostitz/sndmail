@@ -19,7 +19,7 @@ export async function confirmDelete(
   const subject =
     count === 1 ? `this ${noun}` : `these ${count} ${noun}s`;
   const message = permanent
-    ? `Permanently delete ${subject}? This cannot be undone.`
+    ? `Permanently delete ${subject}? You can undo it for a few seconds, then it is gone.`
     : `Move ${subject} to Trash?`;
 
   return ask(message, permanent, permanent ? "Delete permanently" : `Delete ${noun}s`);
@@ -39,7 +39,7 @@ export function confirmDeleteFromSender(
   const emails = count === 1 ? "the 1 email" : `all ${count} emails`;
   return ask(
     (permanent
-      ? `Permanently delete ${emails} from ${sender} in ${folder}? This cannot be undone.`
+      ? `Permanently delete ${emails} from ${sender} in ${folder}? You can undo it for a few seconds, then it is gone.`
       : `Move ${emails} from ${sender} in ${folder} to Trash? Other folders, emails sent to this address and replies from others are not touched.`)
       + (isOwnAddress ? "\n\nThis is one of your own addresses, so emails you sent from it are included." : ""),
     permanent,

@@ -9,7 +9,7 @@ import { Search, X, FolderPlus, Brain } from "lucide-react";
 import { useActiveLabel } from "@/hooks/useRouteNavigation";
 import { useLabelStore } from "@/stores/labelStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
-import { formatShortcut } from "@/utils/formatShortcut";
+import { shortcutHint } from "@/utils/formatShortcut";
 import { parseSearchQuery } from "@/services/search/searchParser";
 import { resolveQueryTokens } from "@/services/search/smartFolderQuery";
 import {
@@ -53,7 +53,7 @@ function presetIsActive(query: string, token: string): boolean {
 
 export function SearchBar() {
   const searchQuery = useThreadStore((s) => s.searchQuery);
-  const searchKey = useShortcutStore((s) => s.keyMap["app.search"]);
+  const searchKey = useShortcutStore((s) => shortcutHint(s.keyMap["app.search"]));
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const unifiedInbox = useAccountStore((s) => s.unifiedInbox);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -294,7 +294,7 @@ export function SearchBar() {
             aria-hidden="true"
             className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 rounded border border-border-primary bg-bg-primary px-1.5 py-0.5 font-sans text-[0.6875rem] leading-none text-text-tertiary"
           >
-            {formatShortcut(searchKey)}
+            {searchKey}
           </kbd>
         )}
         {searchQuery && (

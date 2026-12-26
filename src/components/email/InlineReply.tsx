@@ -7,6 +7,8 @@ import { Reply, ReplyAll, Forward, Send, Maximize2, RotateCcw, X, Loader2 } from
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { useUIStore } from "@/stores/uiStore";
+import { useShortcutStore } from "@/stores/shortcutStore";
+import { matchesKey } from "@/utils/shortcutKeys";
 import { sendEmail, archiveThread } from "@/services/emailActions";
 import { buildRawEmail } from "@/utils/emailBuilder";
 import { upsertContact } from "@/services/db/contacts";
@@ -329,11 +331,13 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     };
   }, []);
 
-  // Handle Ctrl+Enter to send, Escape to close
+  // Handle the send shortcut, Escape to close
   useEffect(() => {
     if (!mode) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      // An open composer is what "send" means then
+      if (useComposerStore.getState().isOpen) return;
+      if (matchesKey(useShortcutStore.getState().keyMap["app.send"], e)) {
         e.preventDefault();
         handleSend();
       }

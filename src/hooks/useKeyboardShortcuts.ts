@@ -4,6 +4,8 @@ import { useThreadStore } from "@/stores/threadStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
+import type { KeyMap } from "@/constants/shortcuts";
+import { bindingFromEvent, canonicalKey } from "@/utils/shortcutKeys";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { navigateToLabel, navigateToThread, navigateBack, getActiveLabel, getSelectedThreadId } from "@/router/navigate";
 import { archiveThread, trashThread, permanentDeleteThread, starThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
@@ -17,66 +19,41 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { refreshMail } from "@/services/refreshMail";
 import { SUMMARIZE_THREAD_EVENT } from "@/hooks/useThreadSummary";
 
-/**
- * Parse a key binding string and check if it matches a keyboard event.
- * Supports formats like: "j", "#", "Ctrl+K", "Ctrl+Shift+E", "Ctrl+Enter"
- */
-export function matchesKey(binding: string, e: KeyboardEvent): boolean {
-  const parts = binding.split("+");
-  const key = parts[parts.length - 1]!;
-  const needsCtrl = parts.some((p) => p === "Ctrl" || p === "Cmd");
-  const needsShift = parts.some((p) => p === "Shift");
-  const needsAlt = parts.some((p) => p === "Alt");
-
-  const ctrlMatch = needsCtrl ? (e.ctrlKey || e.metaKey) : !(e.ctrlKey || e.metaKey);
-  const shiftMatch = needsShift ? e.shiftKey : !e.shiftKey;
-  const altMatch = needsAlt ? e.altKey : !e.altKey;
-
-  // For single character keys, compare case-insensitively
-  const keyMatch = key.length === 1
-    ? e.key === key || e.key === key.toLowerCase() || e.key === key.toUpperCase()
-    : e.key === key;
-
-  return ctrlMatch && shiftMatch && altMatch && keyMatch;
+interface KeyIndex {
+  /** Canonical binding -> action ID */
+  actions: Map<string, string>;
+  /** First keys of the two-key shortcuts */
+  prefixes: Set<string>;
 }
 
-/**
- * Build a reverse map: key binding -> action ID.
- * For "g then X" sequences, stores as "g then X" literally.
- */
-function buildReverseMap(keyMap: Record<string, string>): {
-  singleKey: Map<string, string>;
-  twoKeySequences: Map<string, string>; // second key -> action ID (first key is always "g")
-  modifiedCombos: Map<string, string>;
-} {
-  const singleKey = new Map<string, string>();
-  const twoKeySequences = new Map<string, string>();
-  const modifiedCombos = new Map<string, string>();
-
-  for (const [id, keys] of Object.entries(keyMap)) {
-    if (keys.includes(" then ")) {
-      // Two-key sequence like "g then i"
-      const secondKey = keys.split(" then ")[1]!.trim();
-      twoKeySequences.set(secondKey, id);
-    } else if (/^(?:(?:Ctrl|Cmd|Alt|Shift)\+)+/.test(keys)) {
-      modifiedCombos.set(id, keys);
-    } else {
-      singleKey.set(keys, id);
+function buildKeyIndex(keyMap: KeyMap): KeyIndex {
+  const actions = new Map<string, string>();
+  const prefixes = new Set<string>();
+  for (const [id, bindings] of Object.entries(keyMap)) {
+    for (const binding of bindings) {
+      const key = canonicalKey(binding);
+      actions.set(key, id);
+      const [first, second] = key.split(" then ");
+      if (second) prefixes.add(first!);
     }
   }
-
-  return { singleKey, twoKeySequences, modifiedCombos };
+  return { actions, prefixes };
 }
 
-// Cached reverse map to avoid rebuilding on every keypress
-let cachedKeyMap: Record<string, string> | null = null;
-let cachedReverseMap: ReturnType<typeof buildReverseMap> | null = null;
+// Cached to avoid rebuilding on every keypress
+let cachedKeyMap: KeyMap | null = null;
+let cachedIndex: KeyIndex | null = null;
 
-function getCachedReverseMap(keyMap: Record<string, string>): ReturnType<typeof buildReverseMap> {
-  if (cachedKeyMap === keyMap && cachedReverseMap) return cachedReverseMap;
+function getKeyIndex(keyMap: KeyMap): KeyIndex {
+  if (cachedKeyMap === keyMap && cachedIndex) return cachedIndex;
   cachedKeyMap = keyMap;
-  cachedReverseMap = buildReverseMap(keyMap);
-  return cachedReverseMap;
+  cachedIndex = buildKeyIndex(keyMap);
+  return cachedIndex;
+}
+
+/** Keys that never type anything, so they can work inside a text field. */
+function typesNothing(binding: string): boolean {
+  return /^(?:Control\+)?Ctrl\+|^F\d+$/.test(binding);
 }
 
 /**
@@ -111,14 +88,15 @@ export function useKeyboardShortcuts() {
         target.tagName === "TEXTAREA" ||
         target.isContentEditable;
 
-      const keyMap = useShortcutStore.getState().keyMap;
-      const { singleKey, twoKeySequences, modifiedCombos } = getCachedReverseMap(keyMap);
+      const pressed = bindingFromEvent(e);
+      if (!pressed) return;
+      const { actions, prefixes } = getKeyIndex(useShortcutStore.getState().keyMap);
+      let actionId = actions.get(pressed);
 
       // While the settings dialog is open, only its own toggle binding runs —
       // mail shortcuts (j/k/e/#/...) must not fire behind the overlay.
       if (useUIStore.getState().settingsOpen) {
-        const settingsBinding = keyMap["app.settings"] ?? "Ctrl+,";
-        if (matchesKey(settingsBinding, e)) {
+        if (actionId === "app.settings") {
           e.preventDefault();
           useUIStore.getState().toggleSettings();
         }
@@ -127,107 +105,75 @@ export function useKeyboardShortcuts() {
 
       const composerOpen = useComposerStore.getState().isOpen;
 
-      // Modified shortcuts reach further than the rest, but not past what has
-      // the keyboard: `Ctrl+A` in the composer means "select this message",
-      // and it used to select — and a following Delete then trashed — every
-      // thread in the list behind it. Only the app-level combos (palette,
-      // settings, sidebar, send) run while something is being typed into.
-      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) {
-        for (const [actionId, binding] of modifiedCombos) {
-          if (matchesKey(binding, e)) {
-            if (!isAppLevelAction(actionId) && (isInputFocused || composerOpen)) return;
-            // The search field is behind the composer; focusing it would send
-            // the rest of the message there.
-            if (actionId === "app.search" && composerOpen) return;
-            e.preventDefault();
-            executeAction(actionId);
-            return;
-          }
-        }
-      }
-
-      if (e.ctrlKey || e.metaKey) {
-        if (e.key === "Enter") {
-          // Send email shortcut handled by composer
-          return;
-        }
-        return;
-      }
-
-      // F5 sync works even when input is focused
-      if (e.key === "F5") {
+      // Whatever is being typed into owns the keyboard: `Ctrl+A` in the
+      // composer means "select this message", and it used to select — and a
+      // following Delete then trashed — every thread in the list behind it.
+      // Only app-level shortcuts that type nothing (palette, settings,
+      // sidebar) still run, plus closing the composer. That one is the Escape
+      // key or a Ctrl combo: a preset may put "u" on it too, and "u" is a letter.
+      if (composerOpen || isInputFocused) {
+        const closesComposer =
+          composerOpen && actionId === "nav.escape" && (e.key === "Escape" || typesNothing(pressed));
+        const runs = closesComposer || (
+          actionId !== undefined && isAppLevelAction(actionId) && typesNothing(pressed) &&
+          // The composer sends its own message, and the search field is behind
+          // it; focusing that would send the rest of the message there.
+          !(composerOpen && (actionId === "app.search" || actionId === "app.send"))
+        );
+        if (!runs) return;
         e.preventDefault();
-        const syncActionId = singleKey.get("F5");
-        if (syncActionId) {
-          await executeAction(syncActionId);
-        }
+        await executeAction(actionId!);
         return;
       }
 
-      // The composer owns the keyboard while it is open. Only Escape gets
-      // through, and only to close it — every other key belongs to the
-      // message being written, not to the mail behind it.
-      if (composerOpen) {
-        if (matchesKey(keyMap["nav.escape"] ?? "Escape", e)) {
-          e.preventDefault();
-          executeAction("nav.escape");
-        }
+      // Second half of a two-key shortcut
+      const prefix = pendingKeyRef.current;
+      pendingKeyRef.current = null;
+      if (pendingTimerRef.current) {
+        clearTimeout(pendingTimerRef.current);
+        pendingTimerRef.current = null;
+      }
+      const sequenceAction = prefix && actions.get(`${prefix} then ${pressed}`);
+      if (sequenceAction) {
+        e.preventDefault();
+        await executeAction(sequenceAction);
         return;
       }
 
-      // Don't process single-key shortcuts when typing in inputs
-      if (isInputFocused) return;
-
-      const key = e.key;
-
-      // Handle two-key sequences (pending "g" key)
-      if (pendingKeyRef.current === "g") {
-        pendingKeyRef.current = null;
-        if (pendingTimerRef.current) {
-          clearTimeout(pendingTimerRef.current);
-          pendingTimerRef.current = null;
-        }
-        const actionId = twoKeySequences.get(key);
-        if (actionId) {
-          e.preventDefault();
-          executeAction(actionId);
-          return;
-        }
-      }
-
-      // Check if "g" starts a two-key sequence
-      if (key === "g" && twoKeySequences.size > 0) {
-        pendingKeyRef.current = "g";
+      // First half of one
+      if (prefixes.has(pressed)) {
+        pendingKeyRef.current = pressed;
         pendingTimerRef.current = setTimeout(() => {
           pendingKeyRef.current = null;
         }, 1000);
         return;
       }
 
-      // Arrow keys navigate the thread list when no thread is open full-screen
-      // (In split-pane mode or list-only view, arrows move between threads)
-      if (key === "ArrowDown" || key === "ArrowUp") {
-        const selectedId = getSelectedThreadId();
-        const paneOff = useUIStore.getState().readingPanePosition === "hidden";
-        // Only handle here if no thread is open in full-screen mode
-        // (when pane is off and a thread is selected, ThreadView handles arrows for message nav)
-        if (!(paneOff && selectedId)) {
-          e.preventDefault();
-          await executeAction(key === "ArrowDown" ? "nav.next" : "nav.prev");
-          return;
-        }
+      // Some keyboards need ⌥ to type "#", and ⌥ with a key like ⌫ that has no
+      // shortcut of its own still means that key.
+      if (!actionId && pressed.startsWith("Alt+") && !/^Alt\+(?:Shift\+)?[A-Z0-9]$/.test(pressed)) {
+        actionId = actions.get(pressed.slice("Alt+".length));
       }
 
-      // Single key shortcuts
-      let actionId = singleKey.get(key);
-      // Delete and Backspace always trigger delete action
-      if (!actionId && (key === "Delete" || key === "Backspace")) {
-        actionId = "action.delete";
+      // The composer's formatting keys mean nothing out here
+      if (!actionId || actionId.startsWith("composer.")) return;
+
+      // Enter and Space press the button that has the focus
+      if (
+        (pressed === "Enter" || pressed === "Space") &&
+        target.closest?.("button, a, summary, select, [role=button], [role=menuitem]")
+      ) return;
+
+      // These step through the messages of a thread that fills the window,
+      // which ThreadView does itself. Anywhere else they move along the list.
+      if (actionId === "nav.msgNext" || actionId === "nav.msgPrev") {
+        const paneOff = useUIStore.getState().readingPanePosition === "hidden";
+        if (paneOff && getSelectedThreadId()) return;
+        actionId = actionId === "nav.msgNext" ? "nav.next" : "nav.prev";
       }
-      if (actionId) {
-        e.preventDefault();
-        await executeAction(actionId);
-      }
+
+      e.preventDefault();
+      await executeAction(actionId);
     };
 
     window.addEventListener("keydown", handleKeyDown);

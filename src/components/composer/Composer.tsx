@@ -20,7 +20,7 @@ import { useComposerStore } from "@/stores/composerStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
-import { matchesKey } from "@/hooks/useKeyboardShortcuts";
+import { matchesKey } from "@/utils/shortcutKeys";
 import { sendEmail, archiveThread, deleteDraft as deleteDraftAction } from "@/services/emailActions";
 import { buildRawEmail } from "@/utils/emailBuilder";
 import { upsertContact } from "@/services/db/contacts";
@@ -144,17 +144,17 @@ export function Composer() {
       },
       handleKeyDown: (_view, event) => {
         if (!editor) return false;
-        if (matchesKey(keyMap["composer.bold"] ?? "Ctrl+B", event)) {
+        if (matchesKey(keyMap["composer.bold"], event)) {
           event.preventDefault();
           editor.chain().focus().toggleBold().run();
           return true;
         }
-        if (matchesKey(keyMap["composer.italic"] ?? "Ctrl+I", event)) {
+        if (matchesKey(keyMap["composer.italic"], event)) {
           event.preventDefault();
           editor.chain().focus().toggleItalic().run();
           return true;
         }
-        if (matchesKey(keyMap["composer.underline"] ?? "Ctrl+U", event)) {
+        if (matchesKey(keyMap["composer.underline"], event)) {
           event.preventDefault();
           editor.chain().focus().toggleUnderline().run();
           return true;
@@ -399,6 +399,19 @@ export function Composer() {
     state.setUndoSendTimer(sendTimer);
     closeComposer();
   }, [sendAccountId, sendAccount, closeComposer, getFullHtml]);
+
+  // Caught before the editor sees it: TipTap answers ⌘↩ with a line break
+  useEffect(() => {
+    if (!isOpen || showSchedule) return;
+    const handler = (e: KeyboardEvent) => {
+      if (!matchesKey(useShortcutStore.getState().keyMap["app.send"], e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void handleSend();
+    };
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, [isOpen, showSchedule, handleSend]);
 
   const handleSchedule = useCallback(async (scheduledAt: number) => {
     if (!sendAccountId || !sendAccount) return;

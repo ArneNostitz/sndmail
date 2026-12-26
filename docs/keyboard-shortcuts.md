@@ -33,7 +33,7 @@ sndmail is designed to be used entirely from the keyboard. All shortcuts are cus
 | `s` | Star / unstar |
 | `p` | Pin / unpin |
 | `m` | Mute / unmute thread |
-| `#` | Trash (permanent delete if already in trash) |
+| `#`, `Backspace` or `Delete` | Trash (permanent delete if already in trash) |
 | `!` | Spam / not spam |
 | `u` | Unsubscribe |
 | `t` | Create task from email (AI) |
@@ -70,9 +70,15 @@ sndmail is designed to be used entirely from the keyboard. All shortcuts are cus
 
 sndmail supports Vim-style two-key sequences. Press the first key, then the second within 1 second:
 
-- `g` is the only prefix key currently
+- `g` starts the sequences in the table above; the Gmail preset adds `*` then `a` to select all
 - If the second key isn't pressed in time, the sequence resets
 
 ## Customization
 
-All shortcuts can be rebound in **Settings > Keyboard Shortcuts**. Custom bindings are persisted to the local database and restored on startup. Shortcut definitions live in `src/constants/shortcuts.ts`.
+All shortcuts can be changed in **Settings > Shortcuts**:
+
+- **Presets** -- start from sndMail's keys, Gmail's or Apple Mail's. The tables above list sndMail's. An action the other app has no key for keeps sndMail's.
+- **Several per action** -- press **+** next to an action to add another shortcut, **x** to remove one. Press `g` (or `*`) and a second key to record a two-key shortcut.
+- **No duplicates** -- a shortcut belongs to one action. Recording one that is taken names the action that has it and offers to move it.
+
+The preset and your changes to it are persisted to the local database and restored on startup. Shortcut definitions live in `src/constants/shortcuts.ts`, the presets in `src/constants/shortcutPresets.ts`.

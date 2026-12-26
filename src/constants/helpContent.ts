@@ -597,7 +597,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Keyboard shortcuts",
         summary: "Navigate and act on email without the mouse.",
         description:
-          "Almost every action has a keyboard shortcut, inspired by Superhuman's keyboard-first design. Shortcuts are disabled when you're typing in an input field, text area, or rich text editor to avoid conflicts. The app supports two-key sequences (press g then another key within 1 second) for navigation commands. All shortcuts are fully customizable — rebind any key in Settings.",
+          "Almost every action has a keyboard shortcut, inspired by Superhuman's keyboard-first design. Shortcuts are disabled when you're typing in an input field, text area, or rich text editor to avoid conflicts. The app supports two-key sequences (press g then another key within 1 second) for navigation commands. In Settings you can start from the Gmail or Apple Mail preset, give an action several shortcuts, and change any key. A shortcut can only belong to one action.",
         tips: [
           { text: "View all shortcuts", shortcutId: "app.help" },
           { text: "Navigation: j/k (up/down), o (open), Escape (back)" },
@@ -608,7 +608,8 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Search mail", shortcutId: "app.search" },
           { text: "Open settings", shortcutId: "app.settings" },
           { text: "Sync current folder", shortcutId: "app.syncFolder" },
-          { text: "Customize all shortcuts in Settings > Shortcuts." },
+          { text: "Switch to Gmail or Apple Mail keys in Settings > Shortcuts." },
+          { text: "Press + next to an action to add another shortcut for it." },
           { text: "Shortcuts are disabled in text inputs to prevent conflicts." },
         ],
         relatedSettingsTab: "shortcuts",

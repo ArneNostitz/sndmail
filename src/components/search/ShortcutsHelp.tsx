@@ -28,9 +28,13 @@ export function ShortcutsHelp({ isOpen, onClose }: ShortcutsHelpProps) {
                   <span className="text-sm text-text-secondary">
                     {item.desc}
                   </span>
-                  <kbd className="text-xs text-text-tertiary bg-bg-tertiary px-2 py-0.5 rounded font-mono">
-                    {formatShortcut(keyMap[item.id] ?? item.keys)}
-                  </kbd>
+                  <span className="flex flex-wrap justify-end gap-1">
+                    {(keyMap[item.id] ?? []).map((key) => (
+                      <kbd key={key} className="text-xs text-text-tertiary bg-bg-tertiary px-2 py-0.5 rounded font-mono">
+                        {formatShortcut(key)}
+                      </kbd>
+                    ))}
+                  </span>
                 </div>
               ))}
             </div>

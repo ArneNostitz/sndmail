@@ -27,6 +27,10 @@ vi.mock("@/services/email/providerFactory", () => ({
 
 vi.mock("@/services/db/pendingOperations", () => ({
   enqueuePendingOperation: vi.fn(() => Promise.resolve("op-1")),
+  claimOperation: vi.fn(() => Promise.resolve(true)),
+  finishOperation: vi.fn(() => Promise.resolve()),
+  deleteOperation: vi.fn(() => Promise.resolve()),
+  incrementRetry: vi.fn(() => Promise.resolve(true)),
 }));
 
 vi.mock("@/services/db/connection", () => ({

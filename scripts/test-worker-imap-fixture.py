@@ -186,7 +186,7 @@ def main():
                 until(lambda: count() == 1)
                 with sqlite3.connect(data / "sndmail.db") as db:
                     old_thread = db.execute("SELECT thread_id FROM messages WHERE imap_uid=1").fetchone()[0]
-                    db.execute("INSERT INTO pending_operations VALUES ('a-fixture', ?, 'pending')", (old_thread,))
+                    db.execute("INSERT INTO pending_operations VALUES ('a-fixture', ?, 'pending', NULL)", (old_thread,))
                 with State.lock:
                     State.uidvalidity = 2
                     State.messages = {1: (raw_message(99), "")}

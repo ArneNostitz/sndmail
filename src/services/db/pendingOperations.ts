@@ -43,7 +43,7 @@ export async function getPendingOperations(
       `SELECT * FROM pending_operations
        WHERE account_id = $1 AND status = 'pending'
          AND (next_retry_at IS NULL OR next_retry_at <= $2)
-       ORDER BY created_at ASC LIMIT $3`,
+       ORDER BY created_at ASC, rowid ASC LIMIT $3`,
       [accountId, now, limit],
     );
   }
@@ -51,7 +51,7 @@ export async function getPendingOperations(
     `SELECT * FROM pending_operations
      WHERE status = 'pending'
        AND (next_retry_at IS NULL OR next_retry_at <= $1)
-     ORDER BY created_at ASC LIMIT $2`,
+     ORDER BY created_at ASC, rowid ASC LIMIT $2`,
     [now, limit],
   );
 }
@@ -83,18 +83,54 @@ export async function deleteOperation(id: string): Promise<void> {
   await db.execute(`DELETE FROM pending_operations WHERE id = $1`, [id]);
 }
 
+/** Changes of where a conversation is: these must reach the server in order. */
+const MOVES = `('archive', 'trash', 'permanentDelete', 'spam', 'moveToFolder',
+  'addLabel', 'removeLabel', 'snooze', 'unsnooze')`;
+
 /**
  * Take an operation for execution. False when another run already has it, or
- * has finished with it since the caller read its list.
+ * has finished with it since the caller read its list, or when an earlier move
+ * of the same conversation has not got through yet: that one, retried later,
+ * would undo this one.
+ *
+ * @param early do not wait for `next_retry_at`
  */
-export async function claimOperation(id: string): Promise<boolean> {
+export async function claimOperation(id: string, early = false): Promise<boolean> {
   const db = await getDb();
   const result = await db.execute(
     `UPDATE pending_operations SET status = 'executing', error_message = NULL
-     WHERE id = $1 AND status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= $2)`,
-    [id, Math.floor(Date.now() / 1000)],
+     WHERE id = $1 AND status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= $2)
+       AND NOT (operation_type IN ${MOVES} AND EXISTS (
+         SELECT 1 FROM pending_operations earlier
+         WHERE earlier.account_id = pending_operations.account_id
+           AND earlier.resource_id = pending_operations.resource_id
+           AND earlier.rowid < pending_operations.rowid
+           AND earlier.status IN ('pending', 'executing')
+           AND earlier.operation_type IN ${MOVES}))`,
+    [id, early ? Number.MAX_SAFE_INTEGER : Math.floor(Date.now() / 1000)],
   );
   return result.rowsAffected === 1;
+}
+
+/** Longer than any sync holds on to what it fetched. */
+const KEEP_DONE_MS = 60 * 60 * 1000;
+
+/**
+ * The server has carried it out. The row stays for a while, with the time in
+ * milliseconds: a sync that fetched the conversation before that moment would
+ * otherwise put its old state back, and a deleted mail returned to the inbox.
+ */
+export async function finishOperation(id: string): Promise<void> {
+  const db = await getDb();
+  const now = Date.now();
+  await db.execute(
+    "UPDATE pending_operations SET status = 'done', next_retry_at = $1, error_message = NULL WHERE id = $2",
+    [now, id],
+  );
+  await db.execute(
+    "DELETE FROM pending_operations WHERE status = 'done' AND next_retry_at < $1",
+    [now - KEEP_DONE_MS],
+  );
 }
 
 /**
@@ -191,7 +227,7 @@ export async function getPendingOpsForResource(
   const db = await getDb();
   return db.select<PendingOperation[]>(
     `SELECT * FROM pending_operations
-     WHERE account_id = $1 AND resource_id = $2 AND status = 'pending'
+     WHERE account_id = $1 AND resource_id = $2 AND status IN ('pending', 'executing')
      ORDER BY created_at ASC`,
     [accountId, resourceId],
   );

@@ -58,7 +58,7 @@ function thread(id: string, labels: string[], messages: string[]) {
 const labelsOf = (id: string) =>
   db.prepare("SELECT label_id FROM thread_labels WHERE thread_id = ? ORDER BY label_id").all(id).map((r) => r.label_id);
 const count = (sql: string) => Number(Object.values(db.prepare(sql).get()!)[0]);
-const queued = () => count("SELECT COUNT(*) FROM pending_operations");
+const queued = () => count("SELECT COUNT(*) FROM pending_operations WHERE status != 'done'");
 const archive = (id: string, undo = undoable(ARCHIVE_NOTE)) => archiveThread("a", id, [], undo);
 
 beforeEach(() => {

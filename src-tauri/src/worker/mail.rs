@@ -578,10 +578,53 @@ fn fixture_endpoint(name: &str, production: &str) -> String {
     production.to_owned()
 }
 
+/// Whether the user changed this conversation and the server has not been told
+/// yet. What it says about the conversation is then older than what is stored.
 async fn pending(db: &mut SqliteConnection, account: &str, thread: &str) -> Result<bool, String> {
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_operations WHERE account_id = ? AND resource_id = ? AND status IN ('pending', 'retrying')")
-        .bind(account).bind(thread).fetch_one(db).await.map_err(db_error)?;
+    outdated(db, account, thread, i64::MAX).await
+}
+
+/// Whether what was fetched at `fetched_at` (milliseconds) is older than what
+/// the user did: still on its way to the server, or carried out since. Storing
+/// it anyway brought deleted mail back to the inbox.
+async fn outdated(db: &mut SqliteConnection, account: &str, thread: &str, fetched_at: i64) -> Result<bool, String> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_operations WHERE account_id = ? AND resource_id = ? AND (status IN ('pending', 'retrying', 'executing') OR (status = 'done' AND next_retry_at >= ?))")
+        .bind(account).bind(thread).bind(fetched_at).fetch_one(db).await.map_err(db_error)?;
     Ok(count > 0)
+}
+
+/// What a sync that could not finish has already stored. Its History ID stays
+/// where it was, so without this every further try fetched all of it again,
+/// which used up the quota the user's own actions need.
+struct Progress {
+    initial: bool,
+    start: Option<String>,
+    /// Where the first try of a full scan began
+    baseline: Option<String>,
+    /// Conversation to the last History record it was fetched after
+    stored: HashMap<String, u64>,
+}
+
+static PROGRESS: std::sync::Mutex<Option<HashMap<String, Progress>>> = std::sync::Mutex::new(None);
+
+fn with_progress<T>(run: impl FnOnce(&mut HashMap<String, Progress>) -> T) -> T {
+    run(PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+}
+
+/// The progress of an earlier try at the same thing, or a fresh start. Returns
+/// the baseline to use.
+fn resume(account: &str, initial: bool, start: Option<&str>, baseline: Option<String>, fresh: bool) -> Option<String> {
+    with_progress(|all| {
+        if let Some(known) = all.get(account) {
+            if !fresh && known.initial == initial && known.start.as_deref() == start {
+                return if initial { known.baseline.clone() } else { baseline };
+            }
+        }
+        all.insert(account.to_owned(), Progress {
+            initial, start: start.map(str::to_owned), baseline: baseline.clone(), stored: HashMap::new(),
+        });
+        baseline
+    })
 }
 
 async fn mark_sync(
@@ -753,7 +796,8 @@ async fn sync_gmail_once(
 ) -> Result<Synced, String> {
     let token = gmail_token(db, http, account).await?;
     let mut changed = false;
-    let mut affected = HashSet::<String>::new();
+    // Conversation to its last History record; 0 in a full scan
+    let mut affected = HashMap::<String, u64>::new();
     let mut new_inbox = HashSet::<String>::new();
     let mut newest_history = None;
     let mut initial = force_full || account.history_id.is_none();
@@ -774,6 +818,7 @@ async fn sync_gmail_once(
                     newest_history = response["historyId"].as_str().map(str::to_owned);
                     if let Some(items) = response["history"].as_array() {
                         for item in items {
+                            let record = item["id"].as_str().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX);
                             for field in [
                                 "messagesAdded",
                                 "messagesDeleted",
@@ -783,7 +828,8 @@ async fn sync_gmail_once(
                                 if let Some(events) = item[field].as_array() {
                                     for event in events {
                                         if let Some(id) = event["message"]["threadId"].as_str() {
-                                            affected.insert(id.to_owned());
+                                            let last = affected.entry(id.to_owned()).or_default();
+                                            *last = record.max(*last);
                                         }
                                         if field == "messagesAdded" {
                                             let labels = event["message"]["labelIds"].as_array();
@@ -836,7 +882,7 @@ async fn sync_gmail_once(
             if let Some(threads) = response["threads"].as_array() {
                 for item in threads {
                     if let Some(id) = item["id"].as_str() {
-                        affected.insert(id.to_owned());
+                        affected.insert(id.to_owned(), 0);
                     }
                 }
             }
@@ -857,8 +903,13 @@ async fn sync_gmail_once(
     // History can expire before the worker runs again. A complete bounded
     // scan is then the authority for recent cached threads; older mail is
     // outside the configured scan window and must remain untouched.
-    let expired_baseline = ((account.history_id.is_some() || force_full) && initial && !truncated).then(|| affected.clone());
-    for id in affected {
+    let expired_baseline = ((account.history_id.is_some() || force_full) && initial && !truncated).then(|| affected.keys().cloned().collect::<HashSet<_>>());
+    newest_history = resume(&account.id, initial, account.history_id.as_deref(), newest_history, force_full);
+    for (id, record) in affected {
+        if with_progress(|all| all.get(&account.id).and_then(|p| p.stored.get(&id)).is_some_and(|seen| *seen >= record)) {
+            continue;
+        }
+        let fetched_at = Utc::now().timestamp_millis();
         if pending(db, &account.id, &id).await? {
             deferred = true;
             continue;
@@ -866,7 +917,10 @@ async fn sync_gmail_once(
         let path = format!("/threads/{id}?format=full");
         match gmail_get(http, &token, &path).await? {
             Some(thread) => {
-                store_gmail_thread(db, http, &token, &account.id, &own, &id, &thread, &new_inbox).await?;
+                if !store_gmail_thread(db, http, &token, &account.id, &own, &id, &thread, &new_inbox, fetched_at).await? {
+                    deferred = true;
+                    continue;
+                }
                 changed = true;
             }
             None => {
@@ -874,6 +928,10 @@ async fn sync_gmail_once(
                 delete_gmail_thread(db, &account.id, &id).await?;
                 changed = true;
             }
+        }
+        // Without a record number there is no telling whether a later try has news
+        if record != u64::MAX {
+            with_progress(|all| all.get_mut(&account.id).map(|p| p.stored.insert(id, record)));
         }
     }
     if let Some(live) = expired_baseline {
@@ -910,6 +968,7 @@ async fn sync_gmail_once(
         },
     )
     .await?;
+    if !deferred { with_progress(|all| all.remove(&account.id)); }
     Ok(Synced { changed, deferred })
 }
 
@@ -1038,6 +1097,8 @@ fn decode_gmail_body(encoded: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// False when the user changed the conversation after it was fetched; then
+/// nothing is stored and it has to be fetched again.
 async fn store_gmail_thread(
     db: &mut SqliteConnection,
     http: &reqwest::Client,
@@ -1047,12 +1108,13 @@ async fn store_gmail_thread(
     id: &str,
     thread: &Value,
     new_inbox: &HashSet<String>,
-) -> Result<(), String> {
+    fetched_at: i64,
+) -> Result<bool, String> {
     let messages = thread["messages"]
         .as_array()
         .ok_or("Gmail thread has no messages")?;
     if messages.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     // Resolve attachment-backed body parts before opening the write transaction
     // so the network request does not hold SQLite's write lock.
@@ -1120,6 +1182,9 @@ async fn store_gmail_thread(
         .await
         .map_err(db_error)?;
     let result = async {
+        // Checked under the write lock: fetching can take a while, and the user
+        // may have deleted it in the meantime.
+        if outdated(db, account, id, fetched_at).await? { return Ok(false); }
         sqlx::query("INSERT INTO threads (id, account_id, subject, snippet, last_message_at, message_count, is_read, is_starred, is_important, has_attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET subject = excluded.subject, snippet = excluded.snippet, last_message_at = excluded.last_message_at, message_count = excluded.message_count, is_read = excluded.is_read, is_starred = excluded.is_starred, is_important = excluded.is_important, has_attachments = excluded.has_attachments")
             .bind(id).bind(account).bind(gmail_header(earliest, "Subject"))
             .bind(latest["snippet"].as_str()).bind(latest_date).bind(shown.len() as i64)
@@ -1153,10 +1218,14 @@ async fn store_gmail_thread(
                 .bind(account).bind(id).bind(label).execute(&mut *db).await.map_err(db_error)?;
         }
         keep_snooze(db, account, id, messages, &previously_stored).await?;
-        Ok::<(), String>(())
+        Ok::<bool, String>(true)
     }.await;
     match result {
-        Ok(()) => {
+        Ok(false) => {
+            sqlx::query("ROLLBACK").execute(&mut *db).await.map_err(db_error)?;
+            Ok(false)
+        }
+        Ok(true) => {
             sqlx::query("COMMIT").execute(&mut *db).await.map_err(db_error)?;
             for message in messages {
                 let Some(message_id) = message["id"].as_str() else { continue; };
@@ -1180,7 +1249,7 @@ async fn store_gmail_thread(
                     otp::maybe_notify_mail(db, account, id, message_id, subject, date, split_address(from).1).await?;
                 }
             }
-            Ok(())
+            Ok(true)
         },
         Err(error) => {
             let _ = sqlx::query("ROLLBACK").execute(&mut *db).await;
@@ -1436,13 +1505,14 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
         let validity_changed = old_validity != 0 && old_validity != status.uidvalidity as i64;
         let initial = previous.is_none() || validity_changed || force_full;
         if validity_changed {
-            let blocked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages m JOIN pending_operations p ON p.account_id = m.account_id AND p.resource_id = m.thread_id WHERE m.account_id = ? AND m.imap_folder = ? AND p.status IN ('pending', 'retrying')")
+            let blocked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages m JOIN pending_operations p ON p.account_id = m.account_id AND p.resource_id = m.thread_id WHERE m.account_id = ? AND m.imap_folder = ? AND p.status IN ('pending', 'retrying', 'executing')")
                 .bind(&account.id).bind(&folder.raw_path).fetch_one(&mut *db).await.map_err(db_error)?;
             if blocked > 0 {
                 withheld = true;
                 continue;
             }
         }
+        let fetched_at = Utc::now().timestamp_millis();
         let messages = if initial {
             imap::sync_folder(
                 &mut session,
@@ -1485,7 +1555,7 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
                 let mut max_uid = 0_i64;
                 for message in &messages {
                     let thread = imap_thread_id(db, &account.id, message).await?;
-                    if pending(db, &account.id, &thread).await? {
+                    if outdated(db, &account.id, &thread, fetched_at).await? {
                         return Err("IMAP UIDVALIDITY replacement has pending local operation".into());
                     }
                     store_imap_message(db, &account.id, &folder, &thread, message, &own, true).await?;
@@ -1509,7 +1579,7 @@ async fn sync_imap(db: &mut SqliteConnection, http: &reqwest::Client, account: &
         let mut deferred = false;
         for message in messages {
             let thread = imap_thread_id(db, &account.id, &message).await?;
-            if pending(db, &account.id, &thread).await? {
+            if outdated(db, &account.id, &thread, fetched_at).await? {
                 deferred = true;
                 continue;
             }
@@ -1919,6 +1989,33 @@ async fn store_imap_message(
 mod tests {
     use super::{ends_snooze, decode_gmail_body, decrypt, encrypt, error_category, find_gmail_body_part, gmail_error_reason, gmail_retry_delay, is_gmail_rate_reason, oauth_refresh_error, retry_delay, Duration, GMAIL_ACCESS_NOT_GRANTED, GMAIL_API_DISABLED};
     use base64::Engine;
+
+    #[tokio::test]
+    async fn mail_fetched_before_the_user_acted_is_outdated() {
+        use sqlx::Connection;
+        let mut db = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE pending_operations (account_id TEXT, resource_id TEXT, status TEXT, next_retry_at INTEGER)").execute(&mut db).await.unwrap();
+        for (thread, status, at) in [("waiting", "pending", 5), ("now", "executing", 5), ("done", "done", 1000), ("refused", "failed", 5)] {
+            sqlx::query("INSERT INTO pending_operations VALUES ('a', ?, ?, ?)").bind(thread).bind(status).bind(at).execute(&mut db).await.unwrap();
+        }
+        for (thread, fetched_at, expected) in [
+            ("waiting", 2000, true), ("now", 2000, true), ("done", 999, true), ("done", 1001, false), ("refused", 1, false), ("other", 1, false),
+        ] {
+            assert_eq!(super::outdated(&mut db, "a", thread, fetched_at).await.unwrap(), expected, "{thread} {fetched_at}");
+        }
+        assert!(super::pending(&mut db, "a", "now").await.unwrap());
+        assert!(!super::pending(&mut db, "a", "done").await.unwrap());
+    }
+
+    #[test]
+    fn a_full_scan_goes_on_from_the_history_id_it_began_with() {
+        let resume = |initial, start, baseline: &str, fresh| super::resume("resume-test", initial, start, Some(baseline.into()), fresh).unwrap();
+        assert_eq!(resume(true, None, "10", false), "10");
+        assert_eq!(resume(true, None, "20", false), "10");
+        assert_eq!(resume(true, None, "30", true), "30");
+        assert_eq!(resume(false, Some("30"), "40", false), "40");
+        assert_eq!(resume(false, Some("30"), "50", false), "50");
+    }
 
     #[test]
     fn snooze_ends_only_on_a_new_inbox_message_or_a_bin() {

@@ -9,13 +9,15 @@ vi.mock("@/stores/uiStore", () => ({
 vi.mock("../db/pendingOperations", () => ({
   getPendingOperations: vi.fn(() => Promise.resolve([])),
   updateOperationStatus: vi.fn(() => Promise.resolve()),
-  deleteOperation: vi.fn(() => Promise.resolve()),
+  finishOperation: vi.fn(() => Promise.resolve()),
   incrementRetry: vi.fn(() => Promise.resolve(true)),
   claimOperation: vi.fn(() => Promise.resolve(true)),
   recoverInterruptedOperations: vi.fn(() => Promise.resolve(0)),
   getPendingOpsCount: vi.fn(() => Promise.resolve(0)),
   compactQueue: vi.fn(() => Promise.resolve(0)),
 }));
+
+vi.mock("@/services/worker/workerClient", () => ({ wakeBackgroundWorker: vi.fn(async () => {}) }));
 
 vi.mock("../emailActions", () => ({
   executeQueuedAction: vi.fn(() => Promise.resolve()),
@@ -40,7 +42,7 @@ import { useUIStore } from "@/stores/uiStore";
 import {
   getPendingOperations,
   updateOperationStatus,
-  deleteOperation,
+  finishOperation,
   incrementRetry,
   compactQueue,
   claimOperation,
@@ -101,7 +103,7 @@ describe("queueProcessor", () => {
       threadId: "t1",
       messageIds: [],
     });
-    expect(deleteOperation).toHaveBeenCalledWith("op-1");
+    expect(finishOperation).toHaveBeenCalledWith("op-1");
   });
 
   it("retries on retryable errors", async () => {
@@ -130,7 +132,7 @@ describe("queueProcessor", () => {
     await triggerQueueFlush();
 
     expect(incrementRetry).toHaveBeenCalledWith("op-1", "Failed to fetch");
-    expect(deleteOperation).not.toHaveBeenCalled();
+    expect(finishOperation).not.toHaveBeenCalled();
   });
 
   it("marks as failed on permanent errors", async () => {
@@ -188,7 +190,7 @@ describe("queueProcessor", () => {
 
   it("does not retry a mail that went out but could not be taken off the queue", async () => {
     vi.mocked(getPendingOperations).mockResolvedValueOnce([queuedSend]);
-    vi.mocked(deleteOperation).mockRejectedValueOnce(new Error("database is locked"));
+    vi.mocked(finishOperation).mockRejectedValueOnce(new Error("database is locked"));
 
     await triggerQueueFlush();
 

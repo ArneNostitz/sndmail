@@ -3,7 +3,14 @@ import { useUIStore } from "@/stores/uiStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { findThread } from "@/stores/threadLookup";
 import { getEmailProvider } from "@/services/email/providerFactory";
-import { enqueuePendingOperation, takeOperation } from "@/services/db/pendingOperations";
+import {
+  claimOperation,
+  deleteOperation,
+  enqueuePendingOperation,
+  finishOperation,
+  incrementRetry,
+  takeOperation,
+} from "@/services/db/pendingOperations";
 import {
   binMessages,
   clearBinnedMessages,
@@ -650,6 +657,20 @@ export async function executeEmailAction(
 
   if (undo && changesPlace(action)) return holdForUndo(accountId, action, partial, undo);
 
+  // On record before anything changes here, so that a sync running at the same
+  // time does not write the old state back
+  let operationId: string | undefined;
+  if (useUIStore.getState().isOnline && changesThread(action)) {
+    try {
+      operationId = await enqueuePendingOperation(
+        accountId, action.type, action.threadId, actionToParams(action),
+        Math.ceil(Date.now() / 1000) + 60,
+      );
+    } catch (err) {
+      console.warn("Could not record the action:", err);
+    }
+  }
+
   // 2. Local DB update
   let takeBack: (() => Promise<void>) | undefined;
   try {
@@ -658,7 +679,14 @@ export async function executeEmailAction(
     console.warn("Local DB update failed:", err);
   }
 
-  return sendToServer(accountId, action, takeBack);
+  if (operationId && !(await claimOperation(operationId, true))) {
+    return { success: true, queued: true };
+  }
+  return sendToServer(accountId, action, takeBack, operationId);
+}
+
+function changesThread(action: EmailAction): action is Extract<EmailAction, { threadId: string }> {
+  return changesPlace(action) || action.type === "markRead" || action.type === "star";
 }
 
 type PlaceAction = Extract<EmailAction, {
@@ -691,8 +719,18 @@ async function holdForUndo(
 ): Promise<ActionResult> {
   const { threadId } = action;
   const forGood = action.type === "permanentDelete";
+  const restorePlace = await rememberPlace(accountId, threadId);
+
+  // On record before anything changes here, so that a sync running at the same
+  // time does not write the old state back. The date is well past the undo
+  // time, so the queue only steps in when sndMail was quit.
+  const queueAfter = Math.ceil((Date.now() + UNDO_MS) / 1000) + 60;
+  const operationId = await enqueuePendingOperation(
+    accountId, action.type, threadId, actionToParams(action), queueAfter,
+  );
+
   let restore: () => Promise<void>;
-  if (forGood) {
+  if (action.type === "permanentDelete") {
     // The rows stay, or there would be nothing to bring back
     const { trashed } = await getMessageIdsByTrash(accountId, threadId);
     const hidden = {
@@ -702,15 +740,14 @@ async function holdForUndo(
     useUndoStore.getState().hide(hidden);
     restore = async () => useUndoStore.getState().unhide(hidden);
   } else {
-    restore = await rememberPlace(accountId, threadId);
-    await applyLocalDbUpdate(accountId, action, partial);
+    restore = restorePlace;
+    try {
+      await applyLocalDbUpdate(accountId, action, partial);
+    } catch (err) {
+      await takeOperation(operationId);
+      throw err;
+    }
   }
-
-  // Well past the undo time, so the queue only steps in when sndMail was quit
-  const queueAfter = Math.ceil((Date.now() + UNDO_MS) / 1000) + 60;
-  const operationId = await enqueuePendingOperation(
-    accountId, action.type, threadId, actionToParams(action), queueAfter,
-  );
 
   await undo.add({
     accountId,
@@ -721,8 +758,8 @@ async function holdForUndo(
       await restore();
     },
     commit: async () => {
-      if (!(await takeOperation(operationId))) return;
-      await sendToServer(accountId, action, restore);
+      if (!(await claimOperation(operationId, true))) return;
+      await sendToServer(accountId, action, restore, operationId);
       // Deleted here too by now, or refused and back in the list
       if (forGood) await restore();
     },
@@ -730,39 +767,37 @@ async function holdForUndo(
   return { success: true, queued: true };
 }
 
+/**
+ * @param operationId its row in the queue, already claimed. It stays there
+ *   until the server has answered, so sync leaves the conversation alone.
+ */
 async function sendToServer(
   accountId: string,
   action: EmailAction,
   takeBack?: () => Promise<void>,
+  operationId?: string,
 ): Promise<ActionResult> {
+  const tryLater = async (reason?: string) => {
+    if (operationId) await incrementRetry(operationId, reason);
+    else await enqueuePendingOperation(accountId, action.type, getResourceId(action), actionToParams(action));
+  };
+
   // 3. If offline, queue
   if (!useUIStore.getState().isOnline) {
-    await enqueuePendingOperation(
-      accountId,
-      action.type,
-      getResourceId(action),
-      actionToParams(action),
-    );
+    await tryLater();
     await deleteLocally(accountId, action);
     return { success: true, queued: true };
   }
 
   // 4. Try online execution
+  let data: unknown;
   try {
-    const data = await executeViaProvider(accountId, action);
-    await deleteLocally(accountId, action);
-    return { success: true, data };
+    data = await executeViaProvider(accountId, action);
   } catch (err) {
     const classified = classifyError(err);
 
     if (classified.isRetryable) {
-      // Queue for retry
-      await enqueuePendingOperation(
-        accountId,
-        action.type,
-        getResourceId(action),
-        actionToParams(action),
-      );
+      await tryLater(classified.message);
       await deleteLocally(accountId, action);
       return { success: true, queued: true };
     }
@@ -770,6 +805,7 @@ async function sendToServer(
     // Permanent error — put everything back and say so
     revertOptimisticUpdate(action);
     try {
+      if (operationId) await deleteOperation(operationId);
       await takeBack?.();
     } catch (undoErr) {
       console.warn("Could not restore the local state:", undoErr);
@@ -782,6 +818,13 @@ async function sendToServer(
     }
     return { success: false, error: classified.message };
   }
+
+  // Outside the try: it was carried out, so a failure here must not repeat it
+  await deleteLocally(accountId, action);
+  if (operationId) {
+    await finishOperation(operationId).catch((err) => console.warn("Could not close the action:", err));
+  }
+  return { success: true, data };
 }
 
 // ---------------------------------------------------------------------------
@@ -803,9 +846,8 @@ export interface BulkTarget {
  * after another, so trashing forty mails took forty seconds and the rows left
  * the list one per second. The optimistic removal now happens for the whole
  * selection at once, and the provider calls run a few at a time — enough to
- * be quick, few enough that Gmail's per-user rate limit does not start
- * refusing them (a refused call is queued and retried, which reads as "it
- * came back"). Failures are collected, never thrown: one bad thread must not
+ * be quick, few enough to be gentle on Gmail's per-minute quota (a call it
+ * turns away waits in the queue; the mail stays where the user put it). Failures are collected, never thrown: one bad thread must not
  * stop the rest of the sweep.
  *
  * @param removes set when the action takes the thread out of the list: what the

@@ -43,6 +43,7 @@ import {
   executeQueuedAction,
   runBulkAction,
 } from "./emailActions";
+import { claimOperation, finishOperation } from "@/services/db/pendingOperations";
 import { snoozeThread, startSnoozeChecker, stopSnoozeChecker } from "./snooze/snoozeManager";
 
 let provider: ReturnType<typeof createMockEmailProvider> & { type?: string };
@@ -55,7 +56,7 @@ const labels = () =>
   );
 const thread = () => sqlite.prepare("SELECT * FROM threads").all({})[0] as Record<string, unknown> | undefined;
 const queued = () =>
-  (sqlite.prepare("SELECT operation_type FROM pending_operations").all({}) as { operation_type: string }[]).map(
+  (sqlite.prepare("SELECT operation_type FROM pending_operations WHERE status != 'done'").all({}) as { operation_type: string }[]).map(
     (r) => r.operation_type,
   );
 const titles = () => useToastStore.getState().toasts.map((t) => t.title);
@@ -82,7 +83,8 @@ beforeEach(() => {
     CREATE TABLE attachments (id TEXT, account_id TEXT, message_id TEXT);
     CREATE TABLE trashed_messages (account_id TEXT, message_id TEXT, UNIQUE (account_id, message_id));
     CREATE TABLE pending_operations (id TEXT, account_id TEXT, operation_type TEXT, resource_id TEXT,
-      params TEXT, status TEXT DEFAULT 'pending', next_retry_at INTEGER);
+      params TEXT, status TEXT DEFAULT 'pending', next_retry_at INTEGER, retry_count INTEGER DEFAULT 0,
+      max_retries INTEGER DEFAULT 10, created_at INTEGER DEFAULT (unixepoch()), error_message TEXT);
     INSERT INTO threads (id, account_id) VALUES ('t1', 'a1');
     INSERT INTO thread_labels VALUES ('a1', 't1', 'INBOX'), ('a1', 't1', 'Label_1');
   `);
@@ -155,6 +157,50 @@ describe("a refused action", () => {
     await expect(executeQueuedAction("a1", "archive", { threadId: "t1", messageIds: [] })).rejects.toThrow();
     expect(titles()).toEqual(["Could not archive the conversation"]);
   });
+});
+
+describe("Gmail's per-minute quota", () => {
+  const busy = () => Promise.reject(new Error("Gmail API error: 403 Too many requests (rateLimitExceeded)"));
+  const waiting = () => sqlite.prepare("SELECT id, status, next_retry_at FROM pending_operations ORDER BY rowid").all({}) as
+    { id: string; status: string; next_retry_at: number }[];
+
+  it("keeps a deleted conversation in Trash and tries again in a minute", async () => {
+    provider.trash.mockImplementation(busy);
+
+    const result = await trashThread("a1", "t1", ["m1"]);
+
+    expect(result).toEqual({ success: true, queued: true });
+    expect(labels()).toEqual(["Label_1", "TRASH"]);
+    expect(titles()).toEqual([]);
+    expect(waiting()).toMatchObject([{ status: "pending" }]);
+    expect(waiting()[0]!.next_retry_at).toBeGreaterThan(Date.now() / 1000 + 50);
+  });
+
+  it("does not let a delete that waits undo a later move", async () => {
+    provider.trash.mockImplementation(busy);
+    await trashThread("a1", "t1", ["m1"]);
+    await addThreadLabel("a1", "t1", "INBOX");
+    expect(provider.addLabel).not.toHaveBeenCalled();
+
+    const [trash, move] = waiting();
+    expect(await claimOperation(move!.id, true)).toBe(false);
+    expect(await claimOperation(trash!.id, true)).toBe(true);
+    await finishOperation(trash!.id);
+    expect(await claimOperation(move!.id, true)).toBe(true);
+  });
+});
+
+it("is on record while the server is asked, and for a while after", async () => {
+  const statuses = () => sqlite.prepare("SELECT status FROM pending_operations").all({}).map((r) => (r as { status: string }).status);
+  let during: string[] = [];
+  provider.trash.mockImplementation(async () => { during = statuses(); });
+  await trashThread("a1", "t1", ["m1"]);
+  expect(during).toEqual(["executing"]);
+  expect(statuses()).toEqual(["done"]);
+
+  sqlite.exec("UPDATE pending_operations SET next_retry_at = 1");
+  await archiveThread("a1", "t1", ["m1"]);
+  expect(statuses()).toEqual(["done"]);
 });
 
 describe("snooze", () => {

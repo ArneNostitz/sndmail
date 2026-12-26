@@ -3,13 +3,14 @@ import { useUIStore } from "@/stores/uiStore";
 import {
   getPendingOperations,
   updateOperationStatus,
-  deleteOperation,
+  finishOperation,
   incrementRetry,
   getPendingOpsCount,
   claimOperation,
   recoverInterruptedOperations,
   compactQueue,
 } from "../db/pendingOperations";
+import { wakeBackgroundWorker } from "@/services/worker/workerClient";
 import { executeQueuedAction } from "../emailActions";
 import { classifyError } from "@/utils/networkErrors";
 import { reportError } from "@/stores/toastStore";
@@ -36,6 +37,7 @@ async function processQueue(): Promise<void> {
     return;
   }
 
+  let carriedOut = false;
   for (const op of ops) {
     // Runs overlap: the timer, coming back online, and a slow upload that is
     // still going. Without the claim each of them sent the same mail again.
@@ -59,8 +61,11 @@ async function processQueue(): Promise<void> {
     }
 
     // Outside the try: it was carried out, so a failure here must not retry it
-    await deleteOperation(op.id);
+    await finishOperation(op.id);
+    carriedOut = true;
   }
+  // Sync left these conversations alone in the meantime
+  if (carriedOut) void wakeBackgroundWorker().catch(() => {});
 
   await updatePendingCount();
 }

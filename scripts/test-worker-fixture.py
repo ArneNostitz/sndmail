@@ -103,6 +103,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     rate_limit_next_history = 0
     rate_limit_responses = 0
     long_retry_next_history = 0
+    # Set to play a delete that happens while its conversation is being fetched
+    deleting_in = None
+    touched = False
+    thread_gets = []
     def log_message(self, *_args):
         pass
 
@@ -112,6 +116,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(401)
             return
         path = urlparse(self.path).path
+        if "/threads/" in path:
+            self.thread_gets.append(path.rsplit("/", 1)[1])
+        if path.endswith("/threads/t-fixture-1") and self.deleting_in:
+            with sqlite3.connect(self.deleting_in, timeout=10) as db:
+                db.execute("DELETE FROM thread_labels WHERE thread_id='t-fixture-1'")
+                db.execute("INSERT INTO thread_labels VALUES ('a-fixture','t-fixture-1','TRASH')")
+                db.execute("INSERT INTO pending_operations VALUES ('a-fixture','t-fixture-1','executing',NULL)")
+            self.__class__.deleting_in = None
         if path.endswith("/history") and (self.rate_limit_next_history or self.long_retry_next_history):
             long_retry = bool(self.long_retry_next_history)
             if long_retry:
@@ -152,7 +164,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path.endswith("/threads/t-mixed"):
             data = {"id": "t-mixed", "messages": MIXED}
         elif path.endswith("/history"):
-            if self.delta and "startHistoryId=100" in self.path:
+            if "startHistoryId=101" in self.path and self.touched:
+                data = {"historyId": "102", "history": [{"id": "102", "labelsAdded": [
+                    {"message": {"id": "m", "threadId": id}} for id in ("t-fixture-1", "t-trash")]}]}
+            elif self.delta and "startHistoryId=100" in self.path:
                 data = {"historyId": "101", "history": [{"messagesAdded": [{"message": {
                     "id": "m-fixture-2", "threadId": "t-fixture-1", "labelIds": ["INBOX", "UNREAD"]}}]}]}
             else:
@@ -230,7 +245,7 @@ def database(path):
         CREATE TABLE attachments(id TEXT PRIMARY KEY, message_id TEXT, account_id TEXT,
             filename TEXT, mime_type TEXT, size INTEGER, gmail_attachment_id TEXT,
             imap_part_id TEXT, content_id TEXT, is_inline INTEGER);
-        CREATE TABLE pending_operations(account_id TEXT, resource_id TEXT, status TEXT);
+        CREATE TABLE pending_operations(account_id TEXT, resource_id TEXT, status TEXT, next_retry_at INTEGER);
         CREATE TABLE folder_sync_state(account_id TEXT, folder_path TEXT, uidvalidity INTEGER,
             last_uid INTEGER, modseq INTEGER, last_sync_at INTEGER, PRIMARY KEY(account_id,folder_path));
     """)
@@ -371,6 +386,47 @@ def request(data, payload):
         return json.loads(response.split(b"\n", 1)[0])
 
 
+def assert_delete_survives_sync(data):
+    """A delete made while its conversation is being fetched must not be undone
+    by what was fetched, and waiting for it must not fetch the rest again."""
+    path = data / "sndmail.db"
+
+    def wait(sql, what):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            with sqlite3.connect(path) as db:
+                if db.execute(sql).fetchone()[0]:
+                    return
+            time.sleep(0.05)
+        raise AssertionError(what)
+
+    Handler.thread_gets.clear()
+    Handler.deleting_in = path
+    Handler.touched = True
+    wake(data)
+    deadline = time.monotonic() + 10
+    while set(Handler.thread_gets) != {"t-fixture-1", "t-trash"} and time.monotonic() < deadline:
+        time.sleep(0.05)
+    # Two further tries while the server has not answered
+    for _ in range(2):
+        time.sleep(0.7)
+        wake(data)
+    time.sleep(0.7)
+    assert sorted(Handler.thread_gets) == ["t-fixture-1", "t-trash"], Handler.thread_gets
+    with sqlite3.connect(path) as db:
+        labels = db.execute("SELECT label_id FROM thread_labels WHERE thread_id='t-fixture-1'").fetchall()
+        assert labels == [("TRASH",)], f"sync undid a delete: {labels}"
+        assert db.execute("SELECT history_id FROM accounts").fetchone()[0] == "101"
+        db.execute("UPDATE pending_operations SET status='done', next_retry_at=?", (int(time.time() * 1000),))
+    time.sleep(0.1)
+    wake(data)
+    wait("SELECT history_id = '102' FROM accounts", "sync did not go on after the delete")
+    assert sorted(Handler.thread_gets) == ["t-fixture-1", "t-fixture-1", "t-trash"], Handler.thread_gets
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM pending_operations")
+    Handler.touched = False
+
+
 def main():
     if not WORKER.is_file():
         raise SystemExit(f"Build worker first: {WORKER}")
@@ -473,6 +529,7 @@ def main():
                 assert db.execute("SELECT COUNT(*) FROM messages WHERE id='m-trash'").fetchone()[0] == 1
             replay = request(data, {"op": "changes", "cursor": {"seq": cursor}, **auth})
             assert replay["ok"] and len(replay["data"]["events"]) == 1
+            assert_delete_survives_sync(data)
             with sqlite3.connect(data / "sndmail.db") as db:
                 db.execute("INSERT INTO worker_resync_requests(account_id) VALUES ('a-fixture')")
             lists_before = Handler.full_lists

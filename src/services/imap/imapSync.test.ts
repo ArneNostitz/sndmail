@@ -46,6 +46,9 @@ vi.mock("../db/threads", () => ({
   setThreadLabels: vi.fn(),
   deleteThread: vi.fn(),
 }));
+vi.mock("../db/trashedMessages", () => ({
+  binImapTrash: vi.fn(),
+}));
 vi.mock("../db/attachments", () => ({
   upsertAttachment: vi.fn(),
 }));

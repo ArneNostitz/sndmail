@@ -17,6 +17,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 use super::WorkerContext;
 use crate::credentials::{decrypt, encrypt};
 mod otp;
+mod trash;
 use crate::imap::{
     client as imap,
     types::{ImapConfig, ImapFolder, ImapMessage},
@@ -95,7 +96,7 @@ async fn sync_cycle(
         .await
         .map_err(db_error)?
         .flatten();
-    if version.unwrap_or_default() < 32 {
+    if version.unwrap_or_default() < 36 {
         // The frontend owns migration sequencing and may be doing it now.
         context.set_mail_ready(false);
         return Ok(());
@@ -927,11 +928,13 @@ async fn store_gmail_thread(
         message_bodies.insert(message_id.to_owned(), (html, text));
     }
     let mut labels = HashSet::new();
-    let mut latest = &messages[0];
-    let mut earliest = &messages[0];
+    // Mail binned on its own says nothing about the conversation it left.
+    let (shown, binned) = trash::split(messages);
+    let mut latest = shown[0];
+    let mut earliest = shown[0];
     let mut all_read = true;
     let mut starred = false;
-    for message in messages {
+    for message in shown.iter().copied() {
         let date = message["internalDate"]
             .as_str()
             .and_then(|v| v.parse::<i64>().ok())
@@ -970,7 +973,7 @@ async fn store_gmail_thread(
         .as_str()
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0);
-    let has_attachments = messages.iter().any(|m| gmail_has_attachment(&m["payload"]));
+    let has_attachments = shown.iter().any(|m| gmail_has_attachment(&m["payload"]));
     let previously_stored: HashSet<String> = sqlx::query_scalar("SELECT id FROM messages WHERE account_id = ? AND thread_id = ?")
         .bind(account).bind(id).fetch_all(&mut *db).await.map_err(db_error)?
         .into_iter().collect();
@@ -983,7 +986,7 @@ async fn store_gmail_thread(
     let result = async {
         sqlx::query("INSERT INTO threads (id, account_id, subject, snippet, last_message_at, message_count, is_read, is_starred, is_important, has_attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, id) DO UPDATE SET subject = excluded.subject, snippet = excluded.snippet, last_message_at = excluded.last_message_at, message_count = excluded.message_count, is_read = excluded.is_read, is_starred = excluded.is_starred, is_important = excluded.is_important, has_attachments = excluded.has_attachments")
             .bind(id).bind(account).bind(gmail_header(earliest, "Subject"))
-            .bind(latest["snippet"].as_str()).bind(latest_date).bind(messages.len() as i64)
+            .bind(latest["snippet"].as_str()).bind(latest_date).bind(shown.len() as i64)
             .bind(all_read as i64).bind(starred as i64).bind(labels.contains("IMPORTANT") as i64)
             .bind(has_attachments as i64).execute(&mut *db).await.map_err(db_error)?;
         let live_ids: HashSet<&str> = messages.iter().filter_map(|m| m["id"].as_str()).collect();
@@ -1000,6 +1003,7 @@ async fn store_gmail_thread(
             let (html, text) = message_bodies.get(message_id).cloned().unwrap_or_default();
             store_gmail_message(db, account, id, message, html, text).await?;
         }
+        trash::record_gmail(db, account, id, &binned).await?;
         sqlx::query("DELETE FROM thread_labels WHERE account_id = ? AND thread_id = ?")
             .bind(account).bind(id).execute(&mut *db).await.map_err(db_error)?;
         for label in labels {
@@ -1712,7 +1716,7 @@ async fn recompute_imap_thread(
                 .bind(account).bind(thread).bind(label).execute(&mut *db).await.map_err(db_error)?;
         }
     }
-    Ok(())
+    trash::settle_imap(db, account, thread).await
 }
 
 fn parse_references(value: Option<&str>) -> Vec<String> {
@@ -1834,6 +1838,7 @@ async fn store_imap_message(
         sqlx::query("UPDATE threads SET message_count = (SELECT COUNT(*) FROM messages WHERE account_id = ? AND thread_id = ?), last_message_at = MAX(COALESCE(last_message_at, 0), ?), is_read = NOT EXISTS (SELECT 1 FROM messages WHERE account_id = ? AND thread_id = ? AND is_read = 0), is_starred = EXISTS (SELECT 1 FROM messages WHERE account_id = ? AND thread_id = ? AND is_starred = 1), has_attachments = EXISTS (SELECT 1 FROM attachments a JOIN messages m ON m.account_id = a.account_id AND m.id = a.message_id WHERE m.account_id = ? AND m.thread_id = ?) WHERE account_id = ? AND id = ?")
             .bind(account).bind(thread).bind(msg.date * 1000).bind(account).bind(thread).bind(account).bind(thread)
             .bind(account).bind(thread).bind(account).bind(thread).execute(&mut *db).await.map_err(db_error)?;
+        trash::settle_imap(db, account, thread).await?;
         Ok::<(), String>(())
     }.await;
     match result {

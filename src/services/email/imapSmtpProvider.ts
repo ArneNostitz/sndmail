@@ -301,8 +301,12 @@ export class ImapSmtpProvider implements EmailProvider {
   ): Promise<void> {
     const config = await this.getImapConfig();
     const grouped = this.groupByFolder(_messageIds);
+    const trashFolder =
+      (await findSpecialFolder(this.accountId, "\\Trash")) ?? "Trash";
 
     for (const [folder, uids] of grouped) {
+      // Copies in other folders (the user's reply in Sent) are not in Trash
+      if (folder !== trashFolder) continue;
       await imapDeleteMessages(config, folder, uids);
     }
   }

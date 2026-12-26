@@ -2,6 +2,12 @@ import { useUIStore } from "@/stores/uiStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { getEmailProvider } from "@/services/email/providerFactory";
 import { enqueuePendingOperation } from "@/services/db/pendingOperations";
+import {
+  binMessages,
+  clearBinnedMessages,
+  deleteMessagesFromDb,
+  getMessageIdsByTrash,
+} from "@/services/db/trashedMessages";
 import { classifyError } from "@/utils/networkErrors";
 import { getDb } from "@/services/db/connection";
 import { upsertMessage } from "@/services/db/messages";
@@ -90,21 +96,22 @@ function getNextThreadId(currentId: string): string | null {
   return null;
 }
 
+/** Fade a row out of the list and open its neighbour if it was the open one. */
+export function leaveList(threadId: string): void {
+  const nextId = getNextThreadId(threadId);
+  useThreadStore.getState().beginThreadRemoval(threadId);
+  if (nextId) navigateToThread(nextId);
+}
+
 function applyOptimisticUpdate(action: EmailAction): void {
   const store = useThreadStore.getState();
   switch (action.type) {
     case "archive":
     case "trash":
     case "permanentDelete":
-    case "moveToFolder": {
-      const nextId = getNextThreadId(action.threadId);
-      // Fades the row out, then drops it — the list still updates immediately
-      store.beginThreadRemoval(action.threadId);
-      if (nextId) {
-        navigateToThread(nextId);
-      }
+    case "moveToFolder":
+      leaveList(action.threadId);
       break;
-    }
     case "spam": {
       // Reporting spam always leaves the current list. Restoring it only
       // leaves the Spam folder; from search or an already-stale Inbox view it
@@ -168,6 +175,7 @@ function revertOptimisticUpdate(action: EmailAction): void {
 async function applyLocalDbUpdate(
   accountId: string,
   action: EmailAction,
+  partial = false,
 ): Promise<void> {
   const db = await getDb();
   switch (action.type) {
@@ -201,6 +209,11 @@ async function applyLocalDbUpdate(
       );
       break;
     case "trash":
+      if (partial) {
+        await binMessages(accountId, action.threadId, action.messageIds);
+        break;
+      }
+      await clearBinnedMessages(accountId, action.threadId);
       await db.execute(
         "DELETE FROM thread_labels WHERE account_id = $1 AND thread_id = $2 AND label_id = 'INBOX'",
         [accountId, action.threadId],
@@ -211,10 +224,7 @@ async function applyLocalDbUpdate(
       );
       break;
     case "permanentDelete":
-      await db.execute(
-        "DELETE FROM threads WHERE account_id = $1 AND id = $2",
-        [accountId, action.threadId],
-      );
+      await deleteMessagesFromDb(accountId, action.threadId, action.messageIds);
       break;
     case "spam":
       if (action.isSpam) {
@@ -335,6 +345,9 @@ async function executeViaProvider(
  * local DB agreed, and the mail sat untouched on the server. Resolved here,
  * before the queue sees the action, so an operation replayed later carries the
  * ids even after the thread's rows are gone.
+ *
+ * A permanent delete only ever names mail that is in Trash, so one binned
+ * message cannot take the rest of its conversation with it.
  */
 async function withMessageIds(
   accountId: string,
@@ -342,6 +355,10 @@ async function withMessageIds(
 ): Promise<EmailAction> {
   if (!("messageIds" in action) || action.messageIds.length > 0) return action;
   try {
+    if (action.type === "permanentDelete" || action.type === "trash") {
+      const { trashed, kept } = await getMessageIdsByTrash(accountId, action.threadId);
+      return { ...action, messageIds: action.type === "trash" ? kept : trashed };
+    }
     const db = await getDb();
     const rows = await db.select<{ id: string }[]>(
       "SELECT id FROM messages WHERE account_id = $1 AND thread_id = $2",
@@ -354,11 +371,23 @@ async function withMessageIds(
   }
 }
 
+/** Whether trashing these messages leaves something of the conversation. */
+async function leavesMessages(accountId: string, action: EmailAction): Promise<boolean> {
+  if (action.type !== "trash" || action.messageIds.length === 0) return false;
+  const ids = new Set(action.messageIds);
+  const { kept } = await getMessageIdsByTrash(accountId, action.threadId);
+  return kept.some((id) => !ids.has(id));
+}
+
 export async function executeEmailAction(
   accountId: string,
   rawAction: EmailAction,
 ): Promise<ActionResult> {
   const action = await withMessageIds(accountId, rawAction);
+  // Asked for whole, a conversation goes whole; only named messages can leave
+  // something behind
+  const partial = "messageIds" in rawAction && rawAction.messageIds.length > 0
+    && await leavesMessages(accountId, action);
 
   // 1. Optimistic UI update (skip when the row is already leaving from a
   //    bulk action, so a large selection doesn't schedule redundant updates)
@@ -370,13 +399,13 @@ export async function executeEmailAction(
   const alreadyRemoving =
     isRemoveAction &&
     useThreadStore.getState().removingThreadIds?.has(action.threadId);
-  if (!alreadyRemoving) {
+  if (!alreadyRemoving && !partial) {
     applyOptimisticUpdate(action);
   }
 
   // 2. Local DB update
   try {
-    await applyLocalDbUpdate(accountId, action);
+    await applyLocalDbUpdate(accountId, action, partial);
   } catch (err) {
     console.warn("Local DB update failed:", err);
   }

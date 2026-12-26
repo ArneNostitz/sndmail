@@ -9,13 +9,13 @@ import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
 import { useUIStore } from "@/stores/uiStore";
 import { useActiveLabel, useSelectedThreadId, useActiveCategory } from "@/hooks/useRouteNavigation";
 import { navigateToThread, navigateToLabel } from "@/router/navigate";
-import { getThreadsForAccounts, getThreadsForCategoryAcrossAccounts, getThreadsByIds, deleteThread as deleteThreadFromDb, mergeThreads } from "@/services/db/threads";
+import { getThreadsForAccounts, getThreadsForCategoryAcrossAccounts, getThreadsByIds, mergeThreads } from "@/services/db/threads";
 import { getCategoriesForThreads, getCategoryUnreadCounts } from "@/services/db/threadCategories";
 import { getTaskThreadIds, getReminderThreadIds } from "@/services/db/tasks";
 import { getBundleRules, getHeldThreadIds, getBundleSummaries, type DbBundleRule } from "@/services/db/bundleRules";
 import { getGmailClient } from "@/services/gmail/tokenManager";
-import { archiveThread, trashThread, permanentDeleteThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
-import { confirmDelete } from "@/utils/confirmDelete";
+import { archiveThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
+import { deleteAllFromSender, deleteConversations } from "@/services/deleteMail";
 import { useLabelStore } from "@/stores/labelStore";
 import { useSmartFolderStore } from "@/stores/smartFolderStore";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
@@ -124,7 +124,8 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
 
   // Quick actions next to the search box, acting on the selected thread
   const selectedThread = selectedThreadId
-    ? threads.find((t) => t.id === selectedThreadId) ?? null
+    ? threads.find((t) => t.id === selectedThreadId)
+      ?? useThreadStore.getState().cachedThreads.get(selectedThreadId) ?? null
     : null;
   const [unsubStatus, setUnsubStatus] = useState<"idle" | "loading" | "done" | "failed" | "none">("idle");
   const unsubResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -135,9 +136,13 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     if (unsubResetRef.current) clearTimeout(unsubResetRef.current);
   }, [selectedThreadId]);
 
-  const handleShowAllFromSender = useCallback(async () => {
+  const handleShowAllFromSender = useCallback(async (e: React.MouseEvent) => {
     const sender = selectedThread?.fromAddress;
     if (!sender) return;
+    if (e.altKey) {
+      await deleteAllFromSender(sender, accountIds);
+      return;
+    }
     const query = `from:${sender}`;
     const { searchQuery, setSearch, clearSearch } = useThreadStore.getState();
     // Clicking again reverses the search and returns to the mailbox view
@@ -146,7 +151,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
       return;
     }
     setSearch(query, new Set());
-  }, [selectedThread, activeAccountId, unifiedInbox]);
+  }, [selectedThread, accountIds]);
 
   const handleQuickUnsubscribe = useCallback(async () => {
     if (!selectedThread || unsubStatus === "loading" || unsubStatus === "done") return;
@@ -272,27 +277,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     return targets;
   }, [accountForThread]);
 
-  const handleBulkDelete = async () => {
-    if (multiSelectCount === 0) return;
-    const isTrashView = activeLabel === "trash";
-    const targets = selectedTargets();
-    if (!(await confirmDelete(targets.length, isTrashView))) return;
-    // Rows fade together and the selection clears at once — the server calls
-    // finish in the background
-    clearMultiSelect();
-    await runBulkAction(
-      targets,
-      async ({ accountId, threadId }) => {
-        if (isTrashView) {
-          await permanentDeleteThread(accountId, threadId, []);
-          await deleteThreadFromDb(accountId, threadId);
-        } else {
-          await trashThread(accountId, threadId, []);
-        }
-      },
-      { removes: true },
-    );
-  };
+  const handleBulkDelete = () => deleteConversations(selectedTargets());
 
   const handleBulkArchive = async () => {
     if (multiSelectCount === 0) return;
@@ -370,13 +355,13 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
           id: t.id,
           accountId: t.account_id,
           subject: t.subject,
-          snippet: activeLabel === "inbox" && t.peer_address
+          snippet: t.trashed_snippet ?? (activeLabel === "inbox" && t.peer_address
             ? (t.peer_snippet ?? null)
-            : t.snippet,
+            : t.snippet),
           // Inbox rows show the same outside-message date used for inbox
           // ordering. Other folders and mixed INBOX/SENT views keep the latest
           // message date from the thread itself.
-          lastMessageAt: (activeLabel === "inbox"
+          lastMessageAt: t.trashed_at ?? (activeLabel === "inbox"
             ? (t.peer_message_at ?? t.inbox_message_at)
             : undefined) ?? t.last_message_at ?? 0,
           messageCount: t.message_count,
@@ -818,12 +803,13 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
           </span>
         </div>
         <div className="flex items-center gap-1.5">
-          <Tooltip content={selectedThread?.fromAddress && searchQuery === `from:${selectedThread.fromAddress}`
-                ? "Clear this search and go back to the mailbox"
-                : selectedThread?.fromAddress
-                  ? `Show all messages from ${selectedThread.fromAddress}`
-                  : "Select a thread to search by its sender"}><button
+          <Tooltip content={!selectedThread?.fromAddress
+                ? "Select a thread to search by its sender"
+                : `${searchQuery === `from:${selectedThread.fromAddress}`
+                    ? "Clear this search and go back to the mailbox"
+                    : `Show all messages from ${selectedThread.fromAddress}`}. ⌥-click moves all of them to Trash.`}><button
             onClick={handleShowAllFromSender}
+            aria-label="Show all messages from this sender"
             disabled={!selectedThread?.fromAddress}
 
             className={`rounded-lg p-1.5 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${

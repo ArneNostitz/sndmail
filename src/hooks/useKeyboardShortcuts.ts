@@ -6,11 +6,9 @@ import { useAccountStore } from "@/stores/accountStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { navigateToLabel, navigateToThread, navigateBack, getActiveLabel, getSelectedThreadId } from "@/router/navigate";
-import { archiveThread, trashThread, permanentDeleteThread, starThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
-import { confirmDelete } from "@/utils/confirmDelete";
-import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
-import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
-import { getGmailClient } from "@/services/gmail/tokenManager";
+import { archiveThread, starThread, spamThread, runBulkAction, type BulkTarget } from "@/services/emailActions";
+import { deleteConversations, deleteOneMessage } from "@/services/deleteMail";
+import { pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
 import { getMessagesForThread } from "@/services/db/messages";
 import { parseUnsubscribeUrl } from "@/components/email/MessageItem";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -241,6 +239,17 @@ export function useKeyboardShortcuts() {
   }, []);
 }
 
+/**
+ * The email picked inside the open conversation: clicked, tabbed to, or reached
+ * with the arrow keys. Deleting then means that email, not all of them.
+ */
+function selectedMessage(): { accountId: string; threadId: string; messageId: string } | null {
+  const el = document.activeElement?.closest<HTMLElement>("[data-message-id]")
+    ?? document.querySelector<HTMLElement>("[data-message-id][data-focused=true]");
+  const { messageId, threadId, accountId } = el?.dataset ?? {};
+  return messageId && threadId && accountId ? { accountId, threadId, messageId } : null;
+}
+
 async function executeAction(actionId: string): Promise<void> {
   const threads = useThreadStore.getState().threads;
   const selectedId = getSelectedThreadId();
@@ -389,45 +398,14 @@ async function executeAction(actionId: string): Promise<void> {
       break;
     }
     case "action.delete": {
-      const deleteLabelCtx = getActiveLabel();
-      const isTrashView = deleteLabelCtx === "trash";
-      const isDraftsView = deleteLabelCtx === "drafts";
       const multiDeleteIds = useThreadStore.getState().selectedThreadIds;
-      if (multiDeleteIds.size > 0 && activeAccountId) {
-        const targets = targetsFor(multiDeleteIds);
-        if (!(await confirmDelete(targets.length, isTrashView))) break;
-        useThreadStore.getState().clearMultiSelect();
-        await runBulkAction(
-          targets,
-          async ({ accountId, threadId }) => {
-            if (isTrashView) {
-              await permanentDeleteThread(accountId, threadId, []);
-              await deleteThreadFromDb(accountId, threadId);
-            } else if (isDraftsView) {
-              const client = await getGmailClient(accountId);
-              await deleteDraftsForThread(client, accountId, threadId);
-            } else {
-              await trashThread(accountId, threadId, []);
-            }
-          },
-          { removes: true },
-        );
+      const message = multiDeleteIds.size === 0 ? selectedMessage() : null;
+      if (message) {
+        await deleteOneMessage(message.accountId, message.threadId, message.messageId);
+      } else if (multiDeleteIds.size > 0 && activeAccountId) {
+        await deleteConversations(targetsFor(multiDeleteIds));
       } else if (selectedId && activeAccountId) {
-        if (isTrashView && !(await confirmDelete(1, true))) break;
-        if (isTrashView) {
-          await permanentDeleteThread(activeAccountId, selectedId, []);
-          await deleteThreadFromDb(activeAccountId, selectedId);
-        } else if (isDraftsView) {
-          try {
-            const client = await getGmailClient(activeAccountId);
-            await deleteDraftsForThread(client, activeAccountId, selectedId);
-            useThreadStore.getState().removeThread(selectedId);
-          } catch (err) {
-            console.error("Draft delete failed:", err);
-          }
-        } else {
-          await trashThread(activeAccountId, selectedId, []);
-        }
+        await deleteConversations(targetsFor([selectedId]));
       }
       break;
     }

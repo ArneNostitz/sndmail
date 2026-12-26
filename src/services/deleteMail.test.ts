@@ -1,0 +1,155 @@
+// @vitest-environment node
+import { DatabaseSync } from "node:sqlite";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+let db: DatabaseSync;
+const named = (params: unknown[]) =>
+  Object.fromEntries(params.map((v, i) => [`$${i + 1}`, v])) as never;
+const connection = {
+  select: async (sql: string, params: unknown[] = []) => db.prepare(sql).all(named(params)),
+  execute: async (sql: string, params: unknown[] = []) => {
+    const { changes } = db.prepare(sql).run(named(params));
+    return { rowsAffected: Number(changes) };
+  },
+};
+vi.mock("@/services/db/connection", async (original) => ({
+  ...(await original<typeof import("./db/connection")>()),
+  getDb: async () => connection,
+}));
+
+const provider = { trash: vi.fn(), permanentDelete: vi.fn() };
+vi.mock("@/services/email/providerFactory", () => ({
+  getEmailProvider: async () => provider,
+}));
+
+let label = "inbox";
+vi.mock("@/router/navigate", () => ({
+  getActiveLabel: () => label,
+  getSelectedThreadId: () => null,
+  navigateToThread: vi.fn(),
+}));
+
+const confirmDialog = vi.fn();
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  confirm: (...args: unknown[]) => confirmDialog(...args),
+}));
+
+import { MIGRATIONS } from "./db/migrations";
+import { getMessagesForThread, getMessagesForThreads } from "./db/messages";
+import { getThreadsForAccounts } from "./db/threads";
+import { applyFiltersToMessages } from "./filters/filterEngine";
+import { useAccountStore } from "@/stores/accountStore";
+import { useThreadStore } from "@/stores/threadStore";
+import { deleteAllFromSender, deleteConversations, deleteOneMessage } from "./deleteMail";
+
+vi.stubGlobal("window", Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
+
+const HELLO = "hello@matchmii.test";
+const ME = "me@example.test";
+
+function thread(id: string, labels: string[], messages: [id: string, from: string, name?: string][]) {
+  db.prepare("INSERT INTO threads (id, account_id, subject, snippet, last_message_at, message_count) VALUES (?, 'a', ?, '', 1, ?)")
+    .run(id, id, messages.length);
+  for (const l of labels) {
+    db.prepare("INSERT INTO thread_labels (account_id, thread_id, label_id) VALUES ('a', ?, ?)").run(id, l);
+  }
+  messages.forEach(([messageId, from, name], i) =>
+    db.prepare("INSERT INTO messages (id, account_id, thread_id, from_address, from_name, to_addresses, snippet, date) VALUES (?, 'a', ?, ?, ?, ?, ?, ?)")
+      .run(messageId, id, from, name ?? null, from === HELLO ? ME : HELLO, `text ${messageId}`, i + 1));
+}
+
+const moved = () => provider.trash.mock.calls.flatMap((call) => call[1] as string[]).sort();
+const shown = async (id: string) => (await getMessagesForThread("a", id)).map((m) => m.id);
+
+beforeEach(() => {
+  db?.close();
+  db = new DatabaseSync(":memory:");
+  for (const { sql } of MIGRATIONS) db.exec(sql);
+  db.exec("PRAGMA foreign_keys = ON");
+  db.prepare("INSERT INTO accounts (id, email) VALUES ('a', ?)").run(ME);
+  for (const l of ["INBOX", "SENT", "TRASH", "DRAFT"]) {
+    db.prepare("INSERT OR IGNORE INTO labels (id, account_id, name, type) VALUES (?, 'a', ?, 'system')").run(l, l);
+  }
+  vi.clearAllMocks();
+  provider.trash.mockResolvedValue(undefined);
+  provider.permanentDelete.mockResolvedValue(undefined);
+  confirmDialog.mockResolvedValue(true);
+  label = "inbox";
+  useAccountStore.setState({ accounts: [{ id: "a", email: ME }] as never, activeAccountId: "a" });
+  useThreadStore.setState({ searchThreadIds: null, searchQuery: "", searchMatches: new Map() });
+
+  thread("talk", ["INBOX"], [["theirs", HELLO], ["mine", ME], ["colleague", "sam@other.test"]]);
+  thread("lookalike", ["INBOX"], [["say", `say${HELLO}`], ["named", "x@other.test", `Via ${HELLO}`]]);
+  thread("archived", ["SENT"], [["old", "Hello@MatchMii.test"]]);
+});
+
+describe("deleting everything from a sender", () => {
+  it("takes exactly that sender's mail and leaves mail to them, replies and lookalikes", async () => {
+    await deleteAllFromSender(HELLO, ["a"]);
+
+    expect(confirmDialog.mock.calls[0]![0]).toContain("all 2 emails");
+    expect(moved()).toEqual(["old", "theirs"]);
+    expect(await shown("talk")).toEqual(["mine", "colleague"]);
+    expect(await shown("lookalike")).toEqual(["say", "named"]);
+  });
+
+  it("deletes nothing when the question is declined", async () => {
+    confirmDialog.mockResolvedValue(false);
+    await deleteAllFromSender(HELLO, ["a"]);
+    expect(provider.trash).not.toHaveBeenCalled();
+  });
+
+  it("warns that an own address includes sent mail, and keeps drafts", async () => {
+    thread("draft", ["DRAFT"], [["unsent", ME]]);
+    await deleteAllFromSender(ME, ["a"]);
+    expect(confirmDialog.mock.calls[0]![0]).toContain("one of your own addresses");
+    expect(moved()).toEqual(["mine"]);
+  });
+});
+
+describe("deleting rows", () => {
+  it("takes only the sender's mail from a list filtered by sender", async () => {
+    useThreadStore.setState({
+      searchQuery: `from:${HELLO}`,
+      searchThreadIds: new Set(["talk"]),
+      searchMatches: new Map([["talk", { messageIds: new Set(["theirs"]) }]]) as never,
+    });
+    await deleteConversations([{ accountId: "a", threadId: "talk" }]);
+    expect(moved()).toEqual(["theirs"]);
+    expect(await shown("talk")).toEqual(["mine", "colleague"]);
+  });
+
+  it("takes the whole conversation from an ordinary list", async () => {
+    await deleteConversations([{ accountId: "a", threadId: "talk" }]);
+    expect(moved()).toEqual(["colleague", "mine", "theirs"]);
+    expect((await getThreadsForAccounts(["a"], "INBOX", 50, 0, [ME])).map((t) => t.id)).toEqual(["lookalike"]);
+  });
+});
+
+describe("deleting one email", () => {
+  it("takes only that email; Trash lists it, the conversation stays", async () => {
+    await deleteOneMessage("a", "talk", "colleague");
+    expect(moved()).toEqual(["colleague"]);
+    expect(await shown("talk")).toEqual(["theirs", "mine"]);
+
+    const [row] = await getThreadsForAccounts(["a"], "TRASH", 50, 0, [ME]);
+    expect(row).toMatchObject({ id: "talk", trashed_snippet: "text colleague", message_count: 2 });
+    expect((await getMessagesForThreads("a", ["talk"], { trash: true })).map((m) => m.id)).toEqual(["colleague"]);
+  });
+
+  it("emptying it from Trash keeps the rest of the conversation", async () => {
+    await deleteOneMessage("a", "talk", "colleague");
+    label = "trash";
+    await deleteConversations([{ accountId: "a", threadId: "talk" }]);
+    expect(provider.permanentDelete).toHaveBeenCalledWith("talk", ["colleague"]);
+    expect(await shown("talk")).toEqual(["theirs", "mine"]);
+  });
+});
+
+it("a mail rule that deletes takes only the mail it matched", async () => {
+  db.prepare("INSERT INTO filter_rules (id, account_id, name, is_enabled, criteria_json, actions_json) VALUES ('f', 'a', 'f', 1, ?, ?)")
+    .run(JSON.stringify({ from: "sam@other.test" }), JSON.stringify({ trash: true }));
+  await applyFiltersToMessages("a", [{ id: "colleague", threadId: "talk", fromAddress: "sam@other.test" }] as never);
+  expect(moved()).toEqual(["colleague"]);
+  expect(await shown("talk")).toEqual(["theirs", "mine"]);
+});

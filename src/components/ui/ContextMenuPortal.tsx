@@ -8,10 +8,9 @@ import { listedAccountIds, useAccountStore } from "@/stores/accountStore";
 import { getActiveLabel, navigateToLabel } from "@/router/navigate";
 import { useComposerStore } from "@/stores/composerStore";
 import { useLabelStore } from "@/stores/labelStore";
-import { archiveThread, trashThread, permanentDeleteThread, markThreadRead, starThread, spamThread, addThreadLabel, removeThreadLabel, runBulkAction, type BulkTarget } from "@/services/emailActions";
-import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
-import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
-import { getGmailClient } from "@/services/gmail/tokenManager";
+import { archiveThread, markThreadRead, starThread, spamThread, addThreadLabel, removeThreadLabel, runBulkAction, type BulkTarget } from "@/services/emailActions";
+import { pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
+import { deleteConversations, deleteOneMessage } from "@/services/deleteMail";
 import { snoozeThread } from "@/services/snooze/snoozeManager";
 import { getEnabledQuickStepsForAccount, type DbQuickStep } from "@/services/db/quickSteps";
 import { executeQuickStep } from "@/services/quickSteps/executor";
@@ -50,7 +49,6 @@ import { recipientHeadersFromMessages } from "@/utils/resolveFromAddress";
 import { latestIncomingMessage, resolveReplyRecipients } from "@/utils/replyRecipients";
 import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
 import { getMessagesForThread } from "@/services/db/messages";
-import { confirmDelete } from "@/utils/confirmDelete";
 import { createMailLink } from "@/utils/mailLink";
 import { notify, reportError } from "@/stores/toastStore";
 import { getIncompleteTaskCount, getTasksForThread, insertTask } from "@/services/db/tasks";
@@ -290,7 +288,6 @@ function ThreadMenu({
     threads.find((t) => t.id === id)?.accountId || threadAccountId;
 
   const isTrashView = activeLabel === "trash";
-  const isDraftsView = activeLabel === "drafts";
   const isSpamView = activeLabel === "spam";
 
   // For single thread: show current state. For multi: be generic
@@ -384,24 +381,7 @@ function ThreadMenu({
     );
   };
 
-  const handleDelete = async () => {
-    if (!(await confirmDelete(targetIds.length, isTrashView))) return;
-    await runBulkAction(
-      targets(),
-      async ({ accountId, threadId }) => {
-        if (isTrashView) {
-          await permanentDeleteThread(accountId, threadId, []);
-          await deleteThreadFromDb(accountId, threadId);
-        } else if (isDraftsView) {
-          const client = await getGmailClient(accountId);
-          await deleteDraftsForThread(client, accountId, threadId);
-        } else {
-          await trashThread(accountId, threadId, []);
-        }
-      },
-      { removes: true },
-    );
-  };
+  const handleDelete = () => deleteConversations(targets());
 
   const handleToggleRead = async () => {
     for (const id of targetIds) {
@@ -849,6 +829,12 @@ function MessageMenu({
             },
           },
           { id: "sep-2", label: "", separator: true },
+          {
+            id: "delete-message",
+            label: "Delete This Email",
+            icon: Trash2,
+            action: () => deleteOneMessage(accountId, threadId, messageId),
+          },
           {
             id: "view-source",
             label: "View Source",

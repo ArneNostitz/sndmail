@@ -2,13 +2,10 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import type { Thread } from "@/stores/threadStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
-import { useActiveLabel } from "@/hooks/useRouteNavigation";
-import { archiveThread, trashThread, permanentDeleteThread, markThreadRead, starThread, spamThread } from "@/services/emailActions";
-import { confirmDelete } from "@/utils/confirmDelete";
-import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
-import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
+import { archiveThread, markThreadRead, starThread, spamThread } from "@/services/emailActions";
+import { pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
+import { deleteConversations } from "@/services/deleteMail";
 import { snoozeThread } from "@/services/snooze/snoozeManager";
-import { getGmailClient } from "@/services/gmail/tokenManager";
 import { SnoozeDialog } from "./SnoozeDialog";
 import { FollowUpDialog } from "./FollowUpDialog";
 import { Archive, Trash2, MailOpen, Mail, Star, Clock, Ban, Pin, MailMinus, BellRing, VolumeX, Reply, ReplyAll, Forward, FolderInput, Printer, Download, ExternalLink, PanelRightClose, PanelRightOpen, ListTodo, MessagesSquare, MoreHorizontal } from "lucide-react";
@@ -76,7 +73,6 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
   // Every action here targets the open thread, which in a unified list can
   // belong to a different mailbox than the sidebar's
   const threadAccountId = thread.accountId || activeAccountId;
-  const activeLabel = useActiveLabel();
   const [showSnooze, setShowSnooze] = useState(false);
   const [showFollowUp, setShowFollowUp] = useState(false);
   const [showMoreActions, setShowMoreActions] = useState(false);
@@ -125,23 +121,7 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
 
   const handleDelete = async () => {
     if (!threadAccountId) return;
-    const isTrashView = activeLabel === "trash";
-    const isDraftsView = activeLabel === "drafts";
-    if (isTrashView && !(await confirmDelete(1, true))) return;
-    if (isTrashView) {
-      await permanentDeleteThread(threadAccountId, thread.id, []);
-      await deleteThreadFromDb(threadAccountId, thread.id);
-    } else if (isDraftsView) {
-      removeThread(thread.id);
-      try {
-        const client = await getGmailClient(threadAccountId);
-        await deleteDraftsForThread(client, threadAccountId, thread.id);
-      } catch (err) {
-        console.error("Failed to delete drafts:", err);
-      }
-    } else {
-      await trashThread(threadAccountId, thread.id, []);
-    }
+    await deleteConversations([{ accountId: threadAccountId, threadId: thread.id }]);
   };
 
   const handleSnooze = async (until: number) => {

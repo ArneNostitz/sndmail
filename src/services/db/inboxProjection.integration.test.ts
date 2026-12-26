@@ -32,6 +32,7 @@ const schema = `
     from_address TEXT, snippet TEXT, date INTEGER, is_read_receipt INTEGER DEFAULT 0
     , PRIMARY KEY (account_id, id)
   );
+  CREATE TABLE trashed_messages (account_id TEXT, message_id TEXT);
   CREATE TABLE thread_labels (account_id TEXT, thread_id TEXT, label_id TEXT);
   CREATE TABLE thread_categories (account_id TEXT, thread_id TEXT, category TEXT);
   CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT);
@@ -43,7 +44,7 @@ const schema = `
 `;
 
 beforeEach(() => {
-  db.exec("DROP TABLE IF EXISTS thread_categories; DROP TABLE IF EXISTS thread_labels; DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS threads; DROP TABLE IF EXISTS send_as_aliases; DROP TABLE IF EXISTS accounts;");
+  db.exec("DROP TABLE IF EXISTS trashed_messages; DROP TABLE IF EXISTS thread_categories; DROP TABLE IF EXISTS thread_labels; DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS threads; DROP TABLE IF EXISTS send_as_aliases; DROP TABLE IF EXISTS accounts;");
   db.exec(schema);
 });
 

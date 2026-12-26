@@ -13,6 +13,10 @@ interface TokenInfo {
   expiresAt: number;
 }
 
+/** The batch calls answer without a body, which `json()` would choke on. */
+const isEmpty = (response: Response) =>
+  response.status === 204 || response.headers?.get("Content-Length") === "0";
+
 /**
  * Gmail API client with automatic token refresh.
  */
@@ -132,7 +136,7 @@ export class GmailClient {
       if (!retry.ok) {
         throw new Error(`Gmail API error: ${retry.status} ${await retry.text()}`);
       }
-      if (retry.status === 204) return undefined as T;
+      if (isEmpty(retry)) return undefined as T;
       return retry.json();
     }
 
@@ -142,7 +146,7 @@ export class GmailClient {
       );
     }
 
-    if (response.status === 204) return undefined as T;
+    if (isEmpty(response)) return undefined as T;
     return response.json();
   }
 
@@ -182,6 +186,33 @@ export class GmailClient {
       method: "POST",
       body: JSON.stringify({ addLabelIds, removeLabelIds }),
     });
+  }
+
+  /** Change labels on single messages, leaving the rest of their threads alone. */
+  async modifyMessages(messageIds: string[], addLabelIds: string[], removeLabelIds: string[]): Promise<void> {
+    if (messageIds.length === 1) {
+      await this.request(`/messages/${messageIds[0]}/modify`, {
+        method: "POST",
+        body: JSON.stringify({ addLabelIds, removeLabelIds }),
+      });
+      return;
+    }
+    for (let i = 0; i < messageIds.length; i += 1000) {
+      await this.request("/messages/batchModify", {
+        method: "POST",
+        body: JSON.stringify({ ids: messageIds.slice(i, i + 1000), addLabelIds, removeLabelIds }),
+      });
+    }
+  }
+
+  /** Permanently delete single messages (cannot be undone). */
+  async deleteMessages(messageIds: string[]): Promise<void> {
+    for (let i = 0; i < messageIds.length; i += 1000) {
+      await this.request("/messages/batchDelete", {
+        method: "POST",
+        body: JSON.stringify({ ids: messageIds.slice(i, i + 1000) }),
+      });
+    }
   }
 
   async getHistory(
@@ -238,22 +269,6 @@ export class GmailClient {
   async deleteLabel(labelId: string): Promise<void> {
     const token = await this.getValidToken();
     const url = `${GMAIL_API_BASE}/users/me/labels/${labelId}`;
-    const response = await fetch(url, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!response.ok) {
-      throw new Error(`Gmail API error: ${response.status} ${await response.text()}`);
-    }
-  }
-
-  /**
-   * Permanently delete a thread (cannot be undone).
-   * Used when deleting from Trash.
-   */
-  async deleteThread(threadId: string): Promise<void> {
-    const token = await this.getValidToken();
-    const url = `${GMAIL_API_BASE}/users/me/threads/${threadId}`;
     const response = await fetch(url, {
       method: "DELETE",
       headers: { Authorization: `Bearer ${token}` },

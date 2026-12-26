@@ -124,6 +124,8 @@ export const ChatMessage = memo(function ChatMessage({
       } ${isSpam ? "bg-red-500/8 dark:bg-red-500/10" : isMine ? "bg-accent-light/40" : ""}`}
       onContextMenu={onContextMenu}
       data-message-id={message.id}
+      data-thread-id={message.thread_id}
+      data-account-id={message.account_id}
     >
       {/* Who and when, bundled into one line, turned towards the sender's side */}
       <div className={`flex items-center gap-2 mb-2 ${isMine ? "flex-row-reverse" : ""}`}>

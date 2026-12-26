@@ -1,0 +1,174 @@
+import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
+import { getSmartFolderById } from "@/services/db/smartFolders";
+import {
+  getMessageIdsByTrash,
+  getMessagesFromSender,
+  type SenderMessage,
+} from "@/services/db/trashedMessages";
+import {
+  leaveList,
+  permanentDeleteThread,
+  runBulkAction,
+  trashThread,
+  type ActionResult,
+  type BulkTarget,
+} from "@/services/emailActions";
+import { deleteDraftsForThread } from "@/services/gmail/draftDeletion";
+import { getGmailClient } from "@/services/gmail/tokenManager";
+import { parseSearchQuery } from "@/services/search/searchParser";
+import { getActiveLabel } from "@/router/navigate";
+import { useAccountStore } from "@/stores/accountStore";
+import { useThreadStore } from "@/stores/threadStore";
+import { notify, reportError } from "@/stores/toastStore";
+import { confirmDelete, confirmDeleteFromSender } from "@/utils/confirmDelete";
+
+/*
+ * The one place that decides what a delete takes. Every list, menu, button and
+ * shortcut goes through here, so they cannot disagree:
+ *
+ * 1. One email deleted takes that email only.
+ * 2. In a list filtered by sender, a delete takes that sender's emails only.
+ * 3. A conversation deleted from an ordinary list goes whole.
+ * 4. Inside Trash a delete is permanent and takes only what is in Trash.
+ */
+
+const key = (accountId: string, threadId: string) => `${accountId}\n${threadId}`;
+
+/** The sender the list on screen is filtered by, if any. */
+async function listedSender(): Promise<string | undefined> {
+  const { searchThreadIds, searchQuery } = useThreadStore.getState();
+  if (searchThreadIds !== null) return parseSearchQuery(searchQuery).from;
+  const label = getActiveLabel();
+  if (!label.startsWith("smart-folder:")) return undefined;
+  const folder = await getSmartFolderById(label.slice("smart-folder:".length));
+  return folder ? parseSearchQuery(folder.query).from : undefined;
+}
+
+function groupByThread(messages: SenderMessage[]): Map<string, BulkTarget & { ids: string[] }> {
+  const groups = new Map<string, BulkTarget & { ids: string[] }>();
+  for (const m of messages) {
+    const k = key(m.account_id, m.thread_id);
+    const group = groups.get(k);
+    if (group) group.ids.push(m.id);
+    else groups.set(k, { accountId: m.account_id, threadId: m.thread_id, ids: [m.id] });
+  }
+  return groups;
+}
+
+/** The lists and the open conversation both redraw on this. */
+function announce() {
+  window.dispatchEvent(new Event("sndmail-messages-deleted"));
+  window.dispatchEvent(new Event("sndmail-sync-done"));
+}
+
+/** Turn a refusal into a throw, so a sweep counts it. */
+async function orThrow(result: Promise<ActionResult>): Promise<void> {
+  const { success, error } = await result;
+  if (!success) throw new Error(error ?? "The server refused it");
+}
+
+function reportFailures(failed: number) {
+  if (failed > 0) {
+    reportError("Some emails were not deleted", `${failed} conversation${failed === 1 ? "" : "s"} could not be changed.`);
+  }
+}
+
+/** Trash the named messages of each group, or delete them for good. */
+async function sweep(groups: (BulkTarget & { ids: string[] })[], permanent: boolean) {
+  const idsOf = new Map(groups.map((g) => [key(g.accountId, g.threadId), g.ids]));
+  // One row deleted by hand moves on to the next; a sweep fades out together
+  if (groups.length === 1) leaveList(groups[0]!.threadId);
+  const { failed } = await runBulkAction(
+    groups,
+    ({ accountId, threadId }) => {
+      const ids = idsOf.get(key(accountId, threadId))!;
+      return orThrow((permanent ? permanentDeleteThread : trashThread)(accountId, threadId, ids));
+    },
+    { removes: groups.length > 1 },
+  );
+  reportFailures(failed);
+  announce();
+}
+
+/** Delete the rows the user picked in the list on screen. */
+export async function deleteConversations(targets: BulkTarget[]): Promise<void> {
+  if (targets.length === 0) return;
+  const label = getActiveLabel();
+  const permanent = label === "trash";
+  const sender = await listedSender();
+
+  if (sender) {
+    const picked = new Set(targets.map((t) => key(t.accountId, t.threadId)));
+    const { searchThreadIds, searchMatches } = useThreadStore.getState();
+    const accountIds = [...new Set(targets.map((t) => t.accountId))];
+    const messages = (await getMessagesFromSender(accountIds, sender, { inTrash: permanent }))
+      .filter((m) => picked.has(key(m.account_id, m.thread_id)))
+      // A search can narrow further than the sender; then so does the delete
+      .filter((m) => searchThreadIds === null || searchMatches.get(m.thread_id)?.messageIds.has(m.id));
+    if (messages.length === 0) {
+      notify("info", `Nothing from ${sender} to delete here`);
+      return;
+    }
+    if (!(await confirmDelete(messages.length, permanent, "email"))) return;
+    useThreadStore.getState().clearMultiSelect();
+    await sweep([...groupByThread(messages).values()], permanent);
+    return;
+  }
+
+  if (!(await confirmDelete(targets.length, permanent))) return;
+  useThreadStore.getState().clearMultiSelect();
+  const { failed } = await runBulkAction(
+    targets,
+    async ({ accountId, threadId }) => {
+      if (label === "drafts") {
+        leaveList(threadId);
+        await deleteDraftsForThread(await getGmailClient(accountId), accountId, threadId);
+        return;
+      }
+      // A search opened from Trash can list mail that is not in it. That mail
+      // goes to Trash first, like anywhere else.
+      const forGood = permanent && (await getMessageIdsByTrash(accountId, threadId)).trashed.length > 0;
+      await orThrow((forGood ? permanentDeleteThread : trashThread)(accountId, threadId, []));
+    },
+    { removes: targets.length > 1 },
+  );
+  reportFailures(failed);
+}
+
+/** Delete one email and nothing else of its conversation. */
+export async function deleteOneMessage(
+  accountId: string,
+  threadId: string,
+  messageId: string,
+): Promise<void> {
+  try {
+    const { trashed } = await getMessageIdsByTrash(accountId, threadId);
+    const permanent = trashed.includes(messageId);
+    if (permanent && !(await confirmDelete(1, true, "email"))) return;
+    await orThrow((permanent ? permanentDeleteThread : trashThread)(accountId, threadId, [messageId]));
+  } catch (err) {
+    reportError("Could not delete the email", err);
+  }
+  announce();
+}
+
+/**
+ * Move everything one address wrote to Trash, across the given mailboxes and
+ * all folders. Works on messages, never on conversations: mail to the address
+ * and other people's replies are not touched.
+ */
+export async function deleteAllFromSender(sender: string, accountIds: string[]): Promise<void> {
+  try {
+    const messages = await getMessagesFromSender(accountIds, sender);
+    if (messages.length === 0) {
+      notify("info", `No emails from ${sender}`);
+      return;
+    }
+    const own = await collectOwnAddresses(useAccountStore.getState().accounts, accountIds);
+    const isOwn = own.some((address) => address.toLowerCase() === sender.trim().toLowerCase());
+    if (!(await confirmDeleteFromSender(sender, messages.length, isOwn))) return;
+    await sweep([...groupByThread(messages).values()], false);
+  } catch (err) {
+    reportError(`Could not delete the emails from ${sender}`, err);
+  }
+}

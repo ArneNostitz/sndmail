@@ -46,6 +46,9 @@ interface QueuedMessage {
 
 let draining = false;
 
+/** Whether the conversations split before this start have been looked at. */
+let linkedAtStart = false;
+
 /** A row that keeps failing is dropped, so it cannot hold up the mail behind it. */
 const MAX_ATTEMPTS = 3;
 const attempts = new Map<string, number>();
@@ -204,6 +207,16 @@ export async function drainWorkerPostprocessQueue(): Promise<void> {
       changed = true;
     }
 
+    // New mail in an account sets off the joining below. Once per start every
+    // account gets it, or splits an update can now join would wait for that mail.
+    const receiptAccounts = new Set(accounts.keys());
+    if (!linkedAtStart) {
+      const gmail = await db.select<{ id: string }[]>(
+        "SELECT id FROM accounts WHERE provider = 'gmail_api' AND is_active = 1",
+      );
+      for (const { id } of gmail) accounts.set(id, "gmail_api");
+      linkedAtStart = true;
+    }
     for (const [accountId, provider] of accounts) {
       if (provider === "gmail_api") {
         try {
@@ -214,6 +227,7 @@ export async function drainWorkerPostprocessQueue(): Promise<void> {
           reportError("Could not link split conversations", error);
         }
       }
+      if (!receiptAccounts.has(accountId)) continue;
       try {
         if (await backfillStoredReadReceipts(accountId) > 0) changed = true;
       } catch (error) {

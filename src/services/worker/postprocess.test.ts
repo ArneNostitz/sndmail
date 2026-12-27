@@ -22,13 +22,14 @@ vi.mock("@/services/gmail/sentPrune", () => ({ cachedOwnAddresses: async () => n
 vi.mock("@/services/threading/threadLinker", () => ({
   linkSplitThreads: vi.fn().mockResolvedValue(0),
   linkThreadsBySubject: vi.fn().mockResolvedValue(0),
+  linkGroupMail: vi.fn().mockResolvedValue(0),
 }));
 vi.mock("@/services/email/readReceipts", () => ({ backfillStoredReadReceipts: vi.fn().mockResolvedValue(0) }));
 vi.mock("@/stores/toastStore", () => ({ reportError: vi.fn() }));
 
 import { archiveThread } from "@/services/emailActions";
 import { holdThread } from "@/services/db/bundleRules";
-import { linkSplitThreads, linkThreadsBySubject } from "@/services/threading/threadLinker";
+import { linkGroupMail, linkSplitThreads, linkThreadsBySubject } from "@/services/threading/threadLinker";
 import { backfillStoredReadReceipts } from "@/services/email/readReceipts";
 import { applyFiltersToMessages } from "@/services/filters/filterEngine";
 import { applySmartLabelsToMessages } from "@/services/smartLabels/smartLabelManager";
@@ -42,12 +43,37 @@ function row(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function queue(rows: unknown[], muted: unknown[] = []) {
-  select.mockImplementation(async (sql: string) => (sql.includes("worker_postprocess_queue") ? rows : muted));
+function queue(rows: unknown[], muted: unknown[] = [], gmail: string[] = []) {
+  select.mockImplementation(async (sql: string) => {
+    if (sql.includes("worker_postprocess_queue")) return rows;
+    return sql.startsWith("SELECT id FROM accounts") ? gmail.map((id) => ({ id })) : muted;
+  });
 }
 
 describe("drainWorkerPostprocessQueue", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  // First on purpose: the module remembers that this start has been covered
+  it("joins split conversations of every Gmail account once per start, without new mail", async () => {
+    vi.spyOn(console, "debug").mockImplementation(() => {});
+    select.mockRejectedValue(new Error("no such table: worker_postprocess_queue"));
+    await drainWorkerPostprocessQueue();
+    expect(linkSplitThreads).not.toHaveBeenCalled();
+
+    queue([], [], ["a1", "a2"]);
+    vi.mocked(linkGroupMail).mockResolvedValueOnce(1);
+    const refresh = vi.fn();
+    window.addEventListener("sndmail-sync-done", refresh);
+    await drainWorkerPostprocessQueue();
+    await drainWorkerPostprocessQueue();
+    window.removeEventListener("sndmail-sync-done", refresh);
+
+    expect(vi.mocked(linkSplitThreads).mock.calls).toEqual([["a1"], ["a2"]]);
+    expect(linkThreadsBySubject).toHaveBeenCalledTimes(2);
+    expect(linkGroupMail).toHaveBeenCalledTimes(2);
+    expect(backfillStoredReadReceipts).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
 
   it("archives and holds new mail, links and checks receipts once per account, and refreshes", async () => {
     queue([row(), row({ message_id: "m2", thread_id: "t2" })]);

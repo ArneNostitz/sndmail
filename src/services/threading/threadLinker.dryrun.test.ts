@@ -22,9 +22,9 @@ vi.mock("@/services/db/connection", () => ({
 
 import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
 import { getThreadsForAccounts, NO_LIMIT } from "@/services/db/threads";
-import { linkGroupMail, linkSplitThreads, linkThreadsBySubject } from "./threadLinker";
+import { linkSplitThreads, linkThreadsByPeople } from "./threadLinker";
 
-const rules = { linkSplitThreads, linkThreadsBySubject, linkGroupMail };
+const rules = { linkSplitThreads, linkThreadsByPeople };
 const all = <T>(sql: string, ...params: string[]) => db!.prepare(sql).all(...params) as T[];
 const log = (line: string) => process.stdout.write(`${line}\n`);
 

@@ -21,15 +21,14 @@ vi.mock("@/services/emailActions", () => ({ archiveThread: vi.fn().mockResolvedV
 vi.mock("@/services/gmail/sentPrune", () => ({ cachedOwnAddresses: async () => new Set(["me@x.com"]) }));
 vi.mock("@/services/threading/threadLinker", () => ({
   linkSplitThreads: vi.fn().mockResolvedValue(0),
-  linkThreadsBySubject: vi.fn().mockResolvedValue(0),
-  linkGroupMail: vi.fn().mockResolvedValue(0),
+  linkThreadsByPeople: vi.fn().mockResolvedValue(0),
 }));
 vi.mock("@/services/email/readReceipts", () => ({ backfillStoredReadReceipts: vi.fn().mockResolvedValue(0) }));
 vi.mock("@/stores/toastStore", () => ({ reportError: vi.fn() }));
 
 import { archiveThread } from "@/services/emailActions";
 import { holdThread } from "@/services/db/bundleRules";
-import { linkGroupMail, linkSplitThreads, linkThreadsBySubject } from "@/services/threading/threadLinker";
+import { linkSplitThreads, linkThreadsByPeople } from "@/services/threading/threadLinker";
 import { backfillStoredReadReceipts } from "@/services/email/readReceipts";
 import { applyFiltersToMessages } from "@/services/filters/filterEngine";
 import { applySmartLabelsToMessages } from "@/services/smartLabels/smartLabelManager";
@@ -61,7 +60,7 @@ describe("drainWorkerPostprocessQueue", () => {
     expect(linkSplitThreads).not.toHaveBeenCalled();
 
     queue([], [], ["a1", "a2"]);
-    vi.mocked(linkGroupMail).mockResolvedValueOnce(1);
+    vi.mocked(linkThreadsByPeople).mockResolvedValueOnce(1);
     const refresh = vi.fn();
     window.addEventListener("sndmail-sync-done", refresh);
     await drainWorkerPostprocessQueue();
@@ -69,8 +68,7 @@ describe("drainWorkerPostprocessQueue", () => {
     window.removeEventListener("sndmail-sync-done", refresh);
 
     expect(vi.mocked(linkSplitThreads).mock.calls).toEqual([["a1"], ["a2"]]);
-    expect(linkThreadsBySubject).toHaveBeenCalledTimes(2);
-    expect(linkGroupMail).toHaveBeenCalledTimes(2);
+    expect(linkThreadsByPeople).toHaveBeenCalledTimes(2);
     expect(backfillStoredReadReceipts).not.toHaveBeenCalled();
     expect(refresh).toHaveBeenCalledTimes(1);
   });
@@ -86,7 +84,7 @@ describe("drainWorkerPostprocessQueue", () => {
     expect(archiveThread).toHaveBeenCalledWith("a1", "t2", []);
     expect(holdThread).toHaveBeenCalledWith("a1", "t1", "Promotions", 123);
     expect(linkSplitThreads).toHaveBeenCalledTimes(1);
-    expect(linkThreadsBySubject).toHaveBeenCalledTimes(1);
+    expect(linkThreadsByPeople).toHaveBeenCalledTimes(1);
     expect(backfillStoredReadReceipts).toHaveBeenCalledTimes(1);
     expect(refresh).toHaveBeenCalledTimes(1);
   });

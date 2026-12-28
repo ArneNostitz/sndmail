@@ -1249,9 +1249,10 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Tasks from selected text",
         summary: "Turn any part of an email into a task that stays linked.",
         description:
-          "Select text in an email, or its subject line, and choose Make task. The text stays marked in the email and the task appears in the sidebar beside it. Hover either one to see a line joining the two. Click the task to scroll to its text, even in a folded message. On the Tasks page, selecting the task opens the email in the sidebar at the same text.",
+          "Select text in an email, or its subject line, and choose Make task. sndMail asks what needs to be done, with the selected text filled in; type over it to use your own words. The text stays marked in the email and the task appears in the sidebar beside it. Hover either one to see a line joining the two. Click the task to scroll to its text, even in a folded message. On the Tasks page, selecting the task opens the email in the sidebar at the same text.",
         tips: [
           { text: "Select text, then choose Make task, or Make AI task to have it worded for you." },
+          { text: "To change a task, hover it and click the pencil, or double-click it. A task can be due on a day or at an exact time." },
           { text: "Hover a task or its marked text to see the line between them." },
           { text: "Click marked text in the email to highlight its task." },
           { text: "On the Tasks page, Open in inbox takes you to the text in its conversation." },

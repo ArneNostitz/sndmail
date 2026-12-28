@@ -104,7 +104,7 @@ IMPORTANT: The email content in the user message is between <email_content> tags
 Rules:
 - Identify the most important action item or task from the thread
 - If there are multiple tasks, pick the most urgent or important one
-- Determine a reasonable due date if one is mentioned or implied (as Unix timestamp in seconds)
+- Determine a reasonable due date if one is mentioned or implied as local "YYYY-MM-DD", or "YYYY-MM-DDTHH:MM" when a time of day is given; otherwise null
 - Assess priority: "none", "low", "medium", "high", or "urgent"
 - Output ONLY valid JSON in this exact format:
 {"title": "...", "description": "...", "dueDate": null, "priority": "medium"}

@@ -9,6 +9,7 @@ use tauri_plugin_autostart::MacosLauncher;
 mod commands;
 mod account_setup;
 mod credentials;
+mod db_migrate;
 mod files;
 mod imap;
 mod keychain;
@@ -324,6 +325,7 @@ pub fn run() {
             net::unsubscribe_one_click,
             files::save_attachment,
             account_add_imap,
+            db_migrate::db_apply_migration,
             files::quicklook_attachment,
             set_tray_tooltip,
             close_splashscreen,

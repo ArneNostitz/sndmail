@@ -303,7 +303,10 @@ export default function App() {
         } catch (err) {
           // Without the schema nothing below can load. Say why, instead of
           // presenting an empty app that looks like lost data.
-          reportError("Database update failed — the app cannot start properly", err);
+          reportError("Database update failed — the app cannot start properly", err, {
+            label: "Try again",
+            run: () => window.location.reload(),
+          });
           throw err;
         }
 

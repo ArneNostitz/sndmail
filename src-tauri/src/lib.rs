@@ -21,6 +21,7 @@ mod semantic_embed;
 mod semantic_search;
 mod semantic_vectors;
 mod smtp;
+mod task_apps;
 #[path = "worker/login.rs"]
 mod worker_login;
 #[path = "worker/profiles.rs"]
@@ -325,6 +326,14 @@ pub fn run() {
             files::save_attachment,
             account_add_imap,
             files::quicklook_attachment,
+            task_apps::reminders_open,
+            task_apps::reminders_save,
+            task_apps::reminders_delete,
+            task_apps::things_open,
+            task_apps::things_save,
+            task_apps::things_delete,
+            task_apps::task_note_read,
+            task_apps::task_note_write,
             set_tray_tooltip,
             close_splashscreen,
             open_devtools,

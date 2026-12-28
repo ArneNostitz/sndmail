@@ -57,6 +57,7 @@ import {
   stopPreCacheManager,
 } from "./services/attachments/preCacheManager";
 import { startBodyTextBackfill } from "./services/search/bodyTextBackfill";
+import { startTaskSync } from "./services/tasks/sync/taskSyncManager";
 import { fetchSendAsAliases } from "./services/gmail/sendAs";
 import { refreshAfterAccountAdded } from "./services/accounts/accountLifecycle";
 import { startSemanticSearchStatusObserver } from "./services/search/semanticSearchRuntime";
@@ -143,6 +144,7 @@ export default function App() {
   const deepLinkCleanupRef = useRef<(() => void) | undefined>(undefined);
   const workerChangeCleanupRef = useRef<(() => void) | undefined>(undefined);
   const bodyTextCleanupRef = useRef<(() => void) | null>(null);
+  const taskSyncCleanupRef = useRef<(() => void) | undefined>(undefined);
 
   // Sync bridge: router state → Zustand stores (temporary)
   useRouterSyncBridge();
@@ -507,6 +509,9 @@ export default function App() {
         startQueueProcessor();
         startPreCacheManager();
         bodyTextCleanupRef.current = startBodyTextBackfill();
+        startTaskSync()
+          .then((stop) => { taskSyncCleanupRef.current = stop; })
+          .catch((err) => reportError("Could not start syncing tasks", err));
 
         // Initialize notifications. Not awaited: on a bundled macOS build the
         // first run shows the system permission prompt, and the rest of
@@ -552,6 +557,7 @@ export default function App() {
       stopQueueProcessor();
       stopPreCacheManager();
       bodyTextCleanupRef.current?.();
+      taskSyncCleanupRef.current?.();
       unregisterComposeShortcut();
       deepLinkCleanupRef.current?.();
       workerChangeCleanupRef.current?.();

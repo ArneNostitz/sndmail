@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { X, Settings, PenLine, Bell, Filter, Users, UserCircle, Keyboard, Sparkles, Info, type LucideIcon } from "lucide-react";
+import { X, Settings, PenLine, Bell, Filter, Users, UserCircle, Keyboard, Sparkles, Info, CheckSquare, type LucideIcon } from "lucide-react";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useUIStore, type SettingsTab } from "@/stores/uiStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
@@ -8,6 +8,7 @@ import { GeneralTab } from "./tabs/GeneralTab";
 import { NotificationsTab } from "./tabs/NotificationsTab";
 import { ComposingTab } from "./tabs/ComposingTab";
 import { MailRulesTab } from "./tabs/MailRulesTab";
+import { TasksTab } from "./tabs/TasksTab";
 import { PeopleTab } from "./tabs/PeopleTab";
 import { AccountsTab } from "./tabs/AccountsTab";
 import { ShortcutsTab } from "./tabs/ShortcutsTab";
@@ -20,6 +21,7 @@ const tabs: { id: SettingsTab; label: string; icon: LucideIcon }[] = [
   { id: "notifications", label: "Notifications", icon: Bell },
   { id: "composing", label: "Composing", icon: PenLine },
   { id: "mail-rules", label: "Mail Rules", icon: Filter },
+  { id: "tasks", label: "Tasks", icon: CheckSquare },
   { id: "people", label: "People", icon: Users },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
   { id: "ai", label: "AI & Search", icon: Sparkles },
@@ -32,6 +34,7 @@ const tabContent: Record<SettingsTab, ComponentType> = {
   notifications: NotificationsTab,
   composing: ComposingTab,
   "mail-rules": MailRulesTab,
+  tasks: TasksTab,
   people: PeopleTab,
   accounts: AccountsTab,
   shortcuts: ShortcutsTab,

@@ -46,6 +46,9 @@
           "url": "x-apple.systempreferences:com.apple.Notifications-Settings.extension*"
         },
         {
+          "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders"
+        },
+        {
           "url": "sms:*"
         },
         {

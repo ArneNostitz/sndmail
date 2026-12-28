@@ -1258,6 +1258,22 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         ],
       },
       {
+        id: "task-sync",
+        icon: RefreshCw,
+        title: "Sync tasks with other todo apps",
+        summary: "Keep tasks in step with Apple Reminders, Todoist, Things or Obsidian.",
+        description:
+          "Turn on the apps you use in Settings, Tasks. sndmail keeps its tasks in a list, project or note called sndMail in each of them, and changes go both ways: titles, notes, due dates, priorities and done marks. A task made from an email carries a link back to it. Tasks you add to that list in the other app show up here too.",
+        tips: [
+          { text: "Reminders go to your iPhone through iCloud. A task with a time rings there." },
+          { text: "Todoist needs your API token, which Settings links to." },
+          { text: "For Obsidian, choose a folder in your vault. The tasks are in one note in the format of the Tasks plugin." },
+          { text: "Things keeps the day of a task, but not its time or priority." },
+          { text: "A task deleted in another app is marked done here, not deleted." },
+        ],
+        relatedSettingsTab: "tasks",
+      },
+      {
         id: "task-sidebar",
         icon: ListTodo,
         title: "Task sidebar panel",

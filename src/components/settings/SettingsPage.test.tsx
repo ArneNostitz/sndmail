@@ -5,6 +5,7 @@ vi.mock("./tabs/GeneralTab", () => ({ GeneralTab: () => <div>general tab</div> }
 vi.mock("./tabs/NotificationsTab", () => ({ NotificationsTab: () => <div>notifications tab</div> }));
 vi.mock("./tabs/ComposingTab", () => ({ ComposingTab: () => <div>composing tab</div> }));
 vi.mock("./tabs/MailRulesTab", () => ({ MailRulesTab: () => <div>mail rules tab</div> }));
+vi.mock("./tabs/TasksTab", () => ({ TasksTab: () => <div>tasks tab</div> }));
 vi.mock("./tabs/PeopleTab", () => ({ PeopleTab: () => <div>people tab</div> }));
 vi.mock("./tabs/AccountsTab", () => ({ AccountsTab: () => <div>accounts tab</div> }));
 vi.mock("./tabs/ShortcutsTab", () => ({ ShortcutsTab: () => <div>shortcuts tab</div> }));
@@ -36,6 +37,7 @@ describe("SettingsPage", () => {
       notifications: "notifications tab",
       composing: "composing tab",
       "mail-rules": "mail rules tab",
+      tasks: "tasks tab",
       people: "people tab",
       accounts: "accounts tab",
       shortcuts: "shortcuts tab",

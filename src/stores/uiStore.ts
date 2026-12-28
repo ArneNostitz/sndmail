@@ -23,6 +23,7 @@ export type SettingsTab =
   | "notifications"
   | "composing"
   | "mail-rules"
+  | "tasks"
   | "people"
   | "accounts"
   | "shortcuts"
@@ -34,6 +35,7 @@ export const SETTINGS_TABS: SettingsTab[] = [
   "notifications",
   "composing",
   "mail-rules",
+  "tasks",
   "people",
   "accounts",
   "shortcuts",

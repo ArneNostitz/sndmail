@@ -924,6 +924,31 @@ export const MIGRATIONS = [
       ) WITHOUT ROWID;
     `,
   },
+  {
+    version: 38,
+    description: "Tasks can have copies in other todo apps",
+    sql: `
+      -- One row per task and app: which item over there is its copy, and what
+      -- both looked like when they last agreed. Without that, a difference
+      -- cannot say which side changed.
+      CREATE TABLE IF NOT EXISTS task_sync_links (
+        app TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        remote_id TEXT NOT NULL,
+        container TEXT NOT NULL,
+        snapshot TEXT NOT NULL,
+        synced_at INTEGER NOT NULL,
+        task_deleted INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (app, task_id)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_task_sync_remote ON task_sync_links(app, remote_id);
+      -- Deleting a task leaves nothing behind to tell the other app about, so
+      -- the row above has to remember it, whichever code did the deleting.
+      CREATE TRIGGER IF NOT EXISTS task_sync_task_deleted AFTER DELETE ON tasks BEGIN
+        UPDATE task_sync_links SET task_deleted = 1 WHERE task_id = OLD.id;
+      END;
+    `,
+  },
 ];
 
 /**

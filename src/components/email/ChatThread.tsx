@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { ChevronsDownUp, ChevronsUpDown } from "lucide-react";
 import { ChatMessage } from "./ChatMessage";
 import type { EmailSelectionRequest } from "./EmailRenderer";
+import { isSentByMe } from "@/services/accounts/sentByMe";
 import type { DbMessage } from "@/services/db/messages";
 
 interface ChatThreadProps {
@@ -24,10 +25,6 @@ interface ChatThreadProps {
   highlightTerms?: readonly string[];
   focusedMessageId?: string;
   messageRef?: (index: number, element: HTMLDivElement | null) => void;
-}
-
-export function isOwnMessage(message: DbMessage, ownAddresses: Set<string>): boolean {
-  return !!message.from_address && ownAddresses.has(message.from_address.toLowerCase());
 }
 
 /**
@@ -82,7 +79,7 @@ export function ChatThread({
   }, []);
 
   const rendered = useMemo(
-    () => messages.map((msg) => ({ msg, mine: isOwnMessage(msg, ownAddresses) })),
+    () => messages.map((msg) => ({ msg, mine: isSentByMe(msg, ownAddresses) })),
     [messages, ownAddresses],
   );
 
@@ -102,7 +99,7 @@ export function ChatThread({
 
       {rendered.map(({ msg, mine }, index) => {
         const isSearchMatch = searchMessageIds?.has(msg.id) ?? false;
-        const previousSentMessage = [...messages.slice(0, index)].reverse().find((candidate) => isOwnMessage(candidate, ownAddresses));
+        const previousSentMessage = [...messages.slice(0, index)].reverse().find((candidate) => isSentByMe(candidate, ownAddresses));
         return (
           <div key={msg.id} ref={(element) => messageRef?.(index, element)}
             className={focusedMessageId === msg.id ? "ring-2 ring-inset ring-accent/50" : undefined}>

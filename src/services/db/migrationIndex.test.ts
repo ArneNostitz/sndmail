@@ -20,3 +20,11 @@ describe("migration 28 — the read-receipt index", () => {
     expect(MIGRATIONS.map((m) => m.version)).toContain(28);
   });
 });
+
+describe("migration 34 — the text a task was made from", () => {
+  it("adds the message and the anchor to tasks", () => {
+    const sql = MIGRATIONS.find((m) => m.version === 34)!.sql;
+    expect(sql).toContain("ADD COLUMN source_message_id TEXT");
+    expect(sql).toContain("ADD COLUMN source_anchor TEXT");
+  });
+});

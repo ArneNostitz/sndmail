@@ -46,6 +46,9 @@ vi.mock("../db/threads", () => ({
   setThreadLabels: vi.fn(),
   deleteThread: vi.fn(),
 }));
+vi.mock("../db/trashedMessages", () => ({
+  binImapTrash: vi.fn(),
+}));
 vi.mock("../db/attachments", () => ({
   upsertAttachment: vi.fn(),
 }));
@@ -54,7 +57,7 @@ vi.mock("../db/accounts", () => ({
   updateAccountSyncState: vi.fn(),
 }));
 vi.mock("../db/connection", () => ({
-  withTransaction: vi.fn(async (fn: () => Promise<void>) => fn()),
+  withWriteLock: vi.fn(async (fn: () => Promise<void>) => fn()),
 }));
 vi.mock("../db/folderSyncState", () => ({
   upsertFolderSyncState: vi.fn(),
@@ -64,7 +67,7 @@ vi.mock("../db/pendingOperations", () => ({
   getPendingOpsForResource: vi.fn(() => []),
 }));
 
-import { imapMessageToParsedMessage, imapInitialSync, formatImapDate, computeSinceDate, isConnectionError } from "./imapSync";
+import { imapMessageToParsedMessage, imapInitialSync, imapDeltaSync, formatImapDate, computeSinceDate, isConnectionError } from "./imapSync";
 import {
   createMockImapMessage,
   createMockImapAccount,
@@ -73,8 +76,9 @@ import {
   createMockImapFetchResult,
 } from "@/test/mocks";
 import { imapListFolders, imapSearchFolder, imapFetchMessages } from "./tauriCommands";
+import { upsertFolderSyncState, getAllFolderSyncStates } from "../db/folderSyncState";
 import { getAccount } from "../db/accounts";
-import { withTransaction } from "../db/connection";
+import { withWriteLock } from "../db/connection";
 import { upsertMessage, updateMessageThreadIds } from "../db/messages";
 import { upsertThread, deleteThread } from "../db/threads";
 import { upsertAttachment } from "../db/attachments";
@@ -250,7 +254,7 @@ describe("imapInitialSync", () => {
   const mockImapListFolders = vi.mocked(imapListFolders);
   const mockImapSearchFolder = vi.mocked(imapSearchFolder);
   const mockImapFetchMessages = vi.mocked(imapFetchMessages);
-  const mockWithTransaction = vi.mocked(withTransaction);
+  const mockWithWriteLock = vi.mocked(withWriteLock);
   const mockUpsertMessage = vi.mocked(upsertMessage);
   const mockUpdateMessageThreadIds = vi.mocked(updateMessageThreadIds);
   const mockUpsertThread = vi.mocked(upsertThread);
@@ -460,14 +464,14 @@ describe("imapInitialSync", () => {
     );
   });
 
-  it("wraps chunk DB writes in a transaction", async () => {
+  it("takes the write lock for chunk DB writes", async () => {
     const msg = createMockImapMessage({ uid: 1, message_id: "<m1@test>", date: Math.floor(Date.now() / 1000) });
     setupFolderWithMessages("INBOX", [msg]);
 
     await imapInitialSync("acc-1");
 
-    // withTransaction should be called: once for Phase 2 chunk + once for Phase 4 batch
-    expect(mockWithTransaction).toHaveBeenCalledTimes(2);
+    // withWriteLock should be called: once for Phase 2 chunk + once for Phase 4 batch
+    expect(mockWithWriteLock).toHaveBeenCalledTimes(2);
   });
 
   it("continues to next chunk on fetch error", async () => {
@@ -744,5 +748,24 @@ describe("imapInitialSync — placeholder cleanup", () => {
     // Threading should merge the two messages into one thread,
     // so at least one placeholder thread (the one not chosen as thread ID) should be deleted
     expect(mockDeleteThread).toHaveBeenCalled();
+  });
+});
+
+describe("imapDeltaSync — interrupted writes", () => {
+  it("does not advance a folder past messages it failed to store", async () => {
+    vi.clearAllMocks();
+    const msg = createMockImapMessage({ uid: 7, message_id: "<d7@test>", date: Math.floor(Date.now() / 1000) });
+    vi.mocked(getAccount).mockResolvedValue(createMockImapAccount() as never);
+    vi.mocked(getAllFolderSyncStates).mockResolvedValue([]);
+    vi.mocked(imapListFolders).mockResolvedValue([createMockImapFolder({ path: "INBOX", raw_path: "INBOX", exists: 1 })]);
+    vi.mocked(imapSearchFolder).mockResolvedValue({ uids: [7], folder_status: createMockImapFolderStatus({ exists: 1 }) });
+    vi.mocked(imapFetchMessages).mockResolvedValue(createMockImapFetchResult([msg]));
+    vi.mocked(upsertMessage).mockRejectedValueOnce(new Error("database is locked"));
+
+    await expect(imapDeltaSync("acc-1")).rejects.toThrow("database is locked");
+    expect(upsertFolderSyncState).not.toHaveBeenCalled();
+
+    await imapDeltaSync("acc-1");
+    expect(upsertFolderSyncState).toHaveBeenCalledWith(expect.objectContaining({ folder_path: "INBOX", last_uid: 7 }));
   });
 });

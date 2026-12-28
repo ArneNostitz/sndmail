@@ -50,7 +50,7 @@ export function SidebarNavEditor() {
       items.every((item, i) => item.id === ALL_NAV_ITEMS[i]?.id && item.visible));
 
   return (
-    <Section title="Sidebar">
+    <Section title="Sidebar" folded>
       <div className="space-y-1">
         {items.map((item, index) => {
           const nav = navLookup.get(item.id);

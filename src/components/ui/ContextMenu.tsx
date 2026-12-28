@@ -3,6 +3,7 @@ import { useClickOutside } from "@/hooks/useClickOutside";
 import { ChevronRight, Check } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useShortcutStore } from "@/stores/shortcutStore";
+import { shortcutHint } from "@/utils/formatShortcut";
 import { menuSurface, menuRow, menuHover, menuActive, menuFont } from "./menuStyles";
 
 export interface ContextMenuItem {
@@ -210,7 +211,7 @@ export function ContextMenu({ items, position, onClose }: ContextMenuProps) {
           const isFocused = focusedIndex === index;
           const hasSubmenu = !!item.children;
           const isSubmenuOpen = submenuOpenId === item.id;
-          const shortcut = item.shortcutId ? keyMap[item.shortcutId] : item.shortcut;
+          const shortcut = item.shortcutId ? shortcutHint(keyMap[item.shortcutId]) : item.shortcut;
 
           return (
             <div key={item.id}>

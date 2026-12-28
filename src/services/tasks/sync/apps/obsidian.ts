@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getSetting } from "@/services/db/settings";
-import { cleanFields, dueFromDate } from "../fields";
+import { dayInput } from "../../taskDue";
+import { cleanFields } from "../fields";
 import { projectNoteFields, TaskNote } from "../taskNote";
 import { CONTAINER_NAME, TaskSyncStale, TaskSyncWaiting, type TaskApp } from "../types";
 
@@ -24,7 +25,7 @@ export const obsidianApp: TaskApp = {
     if (!folder) throw new TaskSyncWaiting("Choose a folder in your vault.");
     const file = await invoke<NoteFile>("task_note_read", { folder, name: `${CONTAINER_NAME} tasks.md` });
     const note = new TaskNote(file.content ?? "");
-    const today = dueFromDate(new Date(), false).date;
+    const today = dayInput(new Date());
     const items = new Map(
       [...note.read()].map(([id, fields]) => [id, { fields, modifiedAt: file.modifiedAt }]),
     );

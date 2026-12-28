@@ -11,17 +11,17 @@ import {
   getTasksToSync,
   saveTaskSyncLink,
 } from "@/services/db/taskSync";
+import { makeDue } from "../taskDue";
 import { handleRecurringTaskCompletion } from "../taskManager";
 import {
   changedFields,
-  dueToDate,
   emailLinkFor,
   fieldsFromTask,
   mergeFields,
 } from "./fields";
-import type { FieldName, TaskApp, TaskFields } from "./types";
+import type { Due, FieldName, TaskApp, TaskFields } from "./types";
 
-const toUnix = (date: Date) => Math.floor(date.getTime() / 1000);
+const storedDue = (due: Due | null) => makeDue(due?.date ?? "", due?.time ?? "");
 
 async function applyToTask(
   task: DbTask,
@@ -36,9 +36,7 @@ async function applyToTask(
   if (changed.has("due")) {
     // An app without times moved the day; the time set here still stands
     const time = keepsTime ? merged.due?.time : fieldsFromTask(task).due?.time;
-    const due = merged.due && { ...merged.due, time: time ?? null };
-    updates.dueDate = due ? toUnix(dueToDate(due)) : null;
-    updates.dueHasTime = !!due?.time;
+    Object.assign(updates, storedDue(merged.due && { ...merged.due, time: time ?? null }));
   }
   if (Object.keys(updates).length > 0) await updateTask(task.id, updates);
 
@@ -183,8 +181,7 @@ export async function syncTaskApp(
       title: fields.title,
       description: fields.notes || null,
       priority: fields.priority,
-      dueDate: fields.due ? toUnix(dueToDate(fields.due)) : null,
-      dueHasTime: !!fields.due?.time,
+      ...storedDue(fields.due),
     });
     tasksChanged = true;
     await link(taskId, id, fields);

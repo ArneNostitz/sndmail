@@ -1,21 +1,22 @@
 import type { DbTask } from "@/services/db/tasks";
 import { createMailLink } from "@/utils/mailLink";
+import { dayInput, dueInputs } from "../taskDue";
 import { FIELD_NAMES, type Due, type FieldName, type TaskFields } from "./types";
 
-const pad = (n: number) => String(n).padStart(2, "0");
-
-export function dueFromDate(date: Date, hasTime: boolean): Due {
-  return {
-    date: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
-    time: hasTime ? `${pad(date.getHours())}:${pad(date.getMinutes())}` : null,
-  };
+export function dueFromDate(date: Date): Due {
+  const { day, time } = dueInputs({ dueDate: Math.floor(date.getTime() / 1000), dueHasTime: true });
+  return { date: day, time };
 }
 
-/** The moment a due date stands for: local midnight when it has no time. */
-export function dueToDate(due: Due): Date {
-  const [year, month, day] = due.date.split("-").map(Number);
-  const [hours, minutes] = (due.time ?? "00:00").split(":").map(Number);
-  return new Date(year!, month! - 1, day!, hours!, minutes!);
+const HALF_DAY = 12 * 60 * 60;
+
+function dueFromTask(task: DbTask): Due | null {
+  if (task.due_date === null) return null;
+  if (task.due_has_time) return dueFromDate(new Date(task.due_date * 1000));
+  // A whole day is stored as midnight where it was set. Its noon is still the
+  // same day after a trip to another time zone, so the day is not moved in
+  // every other app because the user travelled.
+  return { date: dayInput(new Date((task.due_date + HALF_DAY) * 1000)), time: null };
 }
 
 function cleanNotes(notes: string): string {
@@ -35,7 +36,7 @@ export function fieldsFromTask(task: DbTask): TaskFields {
   return cleanFields({
     title: task.title,
     notes: task.description ?? "",
-    due: task.due_date === null ? null : dueFromDate(new Date(task.due_date * 1000), task.due_has_time === 1),
+    due: dueFromTask(task),
     priority: task.priority,
     completed: task.is_completed === 1,
   });

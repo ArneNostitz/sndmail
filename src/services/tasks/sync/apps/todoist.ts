@@ -1,6 +1,7 @@
 import type { TaskPriority } from "@/services/db/tasks";
 import { getSecureSetting } from "@/services/db/settings";
-import { cleanFields, dueFromDate, dueToDate, notesWithLink, notesWithoutLink } from "../fields";
+import { makeDue } from "../../taskDue";
+import { cleanFields, dueFromDate, notesWithLink, notesWithoutLink } from "../fields";
 import {
   CONTAINER_NAME,
   TaskSyncWaiting,
@@ -86,7 +87,7 @@ function parseDue(due: TodoistDue | null): Due | null {
   if (!value.includes("T")) return { date: value.slice(0, 10), time: null };
   // Without a zone the time is meant wherever the user is, which is how
   // JavaScript reads it too
-  return dueFromDate(new Date(value), true);
+  return dueFromDate(new Date(value));
 }
 
 function toItem(task: TodoistTask): RemoteItem {
@@ -105,7 +106,7 @@ function toItem(task: TodoistTask): RemoteItem {
 function dueBody(due: Due | null): Record<string, string> {
   if (!due) return { due_string: "no date" };
   if (!due.time) return { due_date: due.date };
-  return { due_datetime: dueToDate(due).toISOString().replace(/\.\d+Z$/, "Z") };
+  return { due_datetime: new Date(makeDue(due.date, due.time).dueDate! * 1000).toISOString().replace(/\.\d+Z$/, "Z") };
 }
 
 /** Tasks as a Todoist project, through the user's own API token. */

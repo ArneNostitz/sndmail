@@ -75,6 +75,7 @@ import { WorkspaceToolbar } from "./components/layout/WorkspaceToolbar";
 import { useShortcutStore } from "./stores/shortcutStore";
 import { getIncompleteTaskCount } from "./services/db/tasks";
 import { useTaskStore } from "./stores/taskStore";
+import { TaskDialog } from "./components/tasks/TaskDialog";
 import { ContextMenuPortal } from "./components/ui/ContextMenuPortal";
 import { LabelDialog } from "./components/labels/LabelDialog";
 import { MakeRuleDialog } from "./components/settings/MakeRuleDialog";
@@ -765,6 +766,7 @@ export default function App() {
       <ContextMenuPortal />
       <LabelDialog />
       <MakeRuleDialog />
+      <TaskDialog />
       <MoveToFolderDialog
         isOpen={moveToFolderState.open}
         threadIds={moveToFolderState.threadIds}

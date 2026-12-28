@@ -9,7 +9,6 @@ import { useAccountStore, listedAccountIds } from "@/stores/accountStore";
 import { useTaskStore, type TaskGroupBy, type TaskFilterStatus } from "@/stores/taskStore";
 import {
   getTasksForAccounts,
-  updateTask,
   insertTask,
   completeTask,
   uncompleteTask,
@@ -20,6 +19,7 @@ import {
   type TaskPriority,
 } from "@/services/db/tasks";
 import { handleRecurringTaskCompletion } from "@/services/tasks/taskManager";
+import { daysUntilDue } from "@/services/tasks/taskDue";
 import { TaskItem } from "./TaskItem";
 import { TaskQuickAdd } from "./TaskQuickAdd";
 import { TaskEmailSidebar } from "./TaskEmailSidebar";
@@ -139,11 +139,7 @@ export function TasksPage() {
         case "dueDate":
           if (!task.due_date) key = "No due date";
           else {
-            const d = new Date(task.due_date * 1000);
-            const now = new Date();
-            const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-            const dueStart = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-            const diff = Math.floor((dueStart.getTime() - todayStart.getTime()) / 86400000);
+            const diff = daysUntilDue(task.due_date);
             if (diff < 0) key = "Overdue";
             else if (diff === 0) key = "Today";
             else if (diff === 1) key = "Tomorrow";
@@ -195,11 +191,6 @@ export function TasksPage() {
     }
     notifyTasksChanged();
   }, [tasks]);
-
-  const handleSetDueDate = useCallback(async (id: string, dueDate: number | null) => {
-    await updateTask(id, { dueDate });
-    notifyTasksChanged();
-  }, []);
 
   const handleDelete = useCallback(async (id: string) => {
     await dbDeleteTask(id);
@@ -360,7 +351,6 @@ export function TasksPage() {
                       onToggleComplete={handleToggleComplete}
                       onSelect={setSelectedTaskId}
                       onDelete={handleDelete}
-                      onSetDueDate={handleSetDueDate}
                       isSelected={selectedTaskId === task.id}
                     />
                   ))}

@@ -75,6 +75,8 @@ export async function handleRecurringTaskCompletion(
     description: task.description,
     priority: task.priority,
     dueDate: nextDueDate,
+    // Without a due date the next one counts from now, which names a day only
+    dueHasTime: task.due_date ? task.due_has_time === 1 : true,
     parentId: task.parent_id,
     threadId: task.thread_id,
     threadAccountId: task.thread_account_id,

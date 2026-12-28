@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ThreadView } from "./components/email/ThreadView";
+import { TaskDialog } from "./components/tasks/TaskDialog";
 import { Composer } from "./components/composer/Composer";
 import { UndoSendToast } from "./components/composer/UndoSendToast";
 import { useAccountStore } from "./stores/accountStore";
@@ -188,6 +189,7 @@ export default function ThreadWindow() {
     <div className="flex flex-col h-screen bg-bg-primary text-text-primary">
       <ThreadView thread={thread} />
       <Composer />
+      <TaskDialog />
       <UndoSendToast />
     </div>
   );

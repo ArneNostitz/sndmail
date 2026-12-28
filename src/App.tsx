@@ -73,6 +73,7 @@ import { WorkspaceToolbar } from "./components/layout/WorkspaceToolbar";
 import { useShortcutStore } from "./stores/shortcutStore";
 import { getIncompleteTaskCount } from "./services/db/tasks";
 import { useTaskStore } from "./stores/taskStore";
+import { TaskDialog } from "./components/tasks/TaskDialog";
 import { ContextMenuPortal } from "./components/ui/ContextMenuPortal";
 import { MoveToFolderDialog } from "./components/email/MoveToFolderDialog";
 import { OfflineBanner } from "./components/ui/OfflineBanner";
@@ -736,6 +737,7 @@ export default function App() {
         />
       </ErrorBoundary>
       <ContextMenuPortal />
+      <TaskDialog />
       <MoveToFolderDialog
         isOpen={moveToFolderState.open}
         threadIds={moveToFolderState.threadIds}

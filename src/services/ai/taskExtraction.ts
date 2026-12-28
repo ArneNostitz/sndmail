@@ -1,15 +1,24 @@
 import { extractTaskFromThread as aiExtract } from "./aiService";
 import type { DbMessage } from "@/services/db/messages";
+import { NO_DUE, makeDue, type TaskDue } from "@/services/tasks/taskDue";
 import type { TaskPriority } from "@/services/db/tasks";
 
 export interface ExtractedTask {
   title: string;
   description: string | null;
   dueDate: number | null;
+  dueHasTime: boolean;
   priority: TaskPriority;
 }
 
 const VALID_PRIORITIES = new Set<TaskPriority>(["none", "low", "medium", "high", "urgent"]);
+
+/** `2026-12-30` or `2026-12-30T15:30`, in the user's own time. */
+function parseDue(value: unknown): TaskDue {
+  if (typeof value !== "string") return NO_DUE;
+  const [day = "", time = ""] = value.trim().split(/[T ]/);
+  return makeDue(day, time);
+}
 
 /**
  * Extract a task from a thread using AI, with robust parsing of the result.
@@ -30,7 +39,7 @@ export async function extractTask(
     const parsed = JSON.parse(jsonMatch[0]) as {
       title?: string;
       description?: string;
-      dueDate?: number | null;
+      dueDate?: unknown;
       priority?: string;
     };
 
@@ -41,7 +50,7 @@ export async function extractTask(
         ? parsed.title.trim()
         : `Follow up on: ${subject}`,
       description: typeof parsed.description === "string" ? parsed.description : null,
-      dueDate: typeof parsed.dueDate === "number" ? parsed.dueDate : null,
+      ...parseDue(parsed.dueDate),
       priority: VALID_PRIORITIES.has(parsed.priority as TaskPriority)
         ? (parsed.priority as TaskPriority)
         : "medium",
@@ -52,7 +61,7 @@ export async function extractTask(
     return {
       title: `Follow up on: ${subject}`,
       description: null,
-      dueDate: null,
+      ...NO_DUE,
       priority: "medium",
     };
   }

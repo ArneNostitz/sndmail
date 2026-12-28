@@ -17,22 +17,6 @@ export function notifyTasksChanged(): void {
   window.dispatchEvent(new CustomEvent(TASKS_CHANGED_EVENT));
 }
 
-const MAX_TITLE_LENGTH = 120;
-
-/**
- * A title from selected text. A selected paragraph makes an unreadable title,
- * so a long one is cut at a word and kept whole in the description.
- */
-export function taskFromSelection(text: string): { title: string; description?: string } {
-  if (text.length <= MAX_TITLE_LENGTH) return { title: text };
-  const cut = text.slice(0, MAX_TITLE_LENGTH);
-  const lastSpace = cut.lastIndexOf(" ");
-  return {
-    title: `${cut.slice(0, lastSpace > MAX_TITLE_LENGTH / 2 ? lastSpace : MAX_TITLE_LENGTH)}…`,
-    description: text,
-  };
-}
-
 /**
  * Point tasks at the messages as they are stored now. Moving an IMAP mail to
  * another folder gives it a new local id; its RFC Message-ID stays the same.

@@ -880,6 +880,19 @@ export const MIGRATIONS = [
       ALTER TABLE tasks ADD COLUMN source_anchor TEXT;
     `,
   },
+  {
+    version: 37,
+    description: "A task is due on a day or at a time",
+    sql: `
+      -- due_date alone could not say whether midnight meant the moment or the
+      -- day. 1 is the exact moment, 0 the whole day, stored as local midnight.
+      -- Days picked in the AI dialog were stored as midnight UTC.
+      ALTER TABLE tasks ADD COLUMN due_has_time INTEGER NOT NULL DEFAULT 0;
+      UPDATE tasks SET due_has_time = 1 WHERE due_date IS NOT NULL AND due_date % 86400 != 0;
+      UPDATE tasks SET due_date = CAST(strftime('%s', date(due_date, 'unixepoch'), 'utc') AS INTEGER)
+        WHERE due_date IS NOT NULL AND due_has_time = 0;
+    `,
+  },
 ];
 
 /**

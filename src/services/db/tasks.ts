@@ -11,6 +11,8 @@ export interface DbTask {
   is_completed: number;
   completed_at: number | null;
   due_date: number | null;
+  /** 1: due at that moment. 0: any time that day. See services/tasks/taskDue.ts */
+  due_has_time: number;
   /** "task" or "reminder" — a follow-up that grew a bell. */
   kind: TaskKind;
   parent_id: string | null;
@@ -132,6 +134,8 @@ export async function insertTask(task: {
   description?: string | null;
   priority?: TaskPriority;
   dueDate?: number | null;
+  /** False for a whole day, `dueDate` then being its local midnight. */
+  dueHasTime?: boolean;
   parentId?: string | null;
   threadId?: string | null;
   threadAccountId?: string | null;
@@ -145,8 +149,8 @@ export async function insertTask(task: {
   const db = await getDb();
   const id = task.id ?? crypto.randomUUID();
   await db.execute(
-    `INSERT INTO tasks (id, account_id, title, description, priority, due_date, parent_id, thread_id, thread_account_id, sort_order, recurrence_rule, tags_json, kind, source_message_id, source_anchor)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+    `INSERT INTO tasks (id, account_id, title, description, priority, due_date, parent_id, thread_id, thread_account_id, sort_order, recurrence_rule, tags_json, kind, source_message_id, source_anchor, due_has_time)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
     [
       id,
       task.accountId,
@@ -163,6 +167,7 @@ export async function insertTask(task: {
       task.kind ?? "task",
       task.sourceMessageId ?? null,
       task.sourceAnchor ?? null,
+      task.dueDate && (task.dueHasTime ?? true) ? 1 : 0,
     ],
   );
   return id;
@@ -175,6 +180,7 @@ export async function updateTask(
     description?: string | null;
     priority?: TaskPriority;
     dueDate?: number | null;
+    dueHasTime?: boolean;
     sortOrder?: number;
     recurrenceRule?: string | null;
     nextRecurrenceAt?: number | null;
@@ -201,6 +207,10 @@ export async function updateTask(
   if (updates.dueDate !== undefined) {
     sets.push(`due_date = $${idx++}`);
     params.push(updates.dueDate);
+  }
+  if (updates.dueHasTime !== undefined) {
+    sets.push(`due_has_time = $${idx++}`);
+    params.push(updates.dueHasTime ? 1 : 0);
   }
   if (updates.sortOrder !== undefined) {
     sets.push(`sort_order = $${idx++}`);

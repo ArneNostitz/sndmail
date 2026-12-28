@@ -16,7 +16,7 @@ vi.mock("@/services/db/accounts", () => ({ getAllAccounts: async () => [{ id: "a
 vi.mock("@/services/accounts/ownAddresses", () => ({ collectOwnAddresses: async () => ["me@x.at"] }));
 
 import { separateConversation } from "@/services/db/threads";
-import { linkGroupMail, linkSplitThreads } from "./threadLinker";
+import { linkSplitThreads, linkThreadsByPeople } from "./threadLinker";
 
 const DAY = 86_400_000;
 const GROUP = ["me", "ann", "ben", "cleo", "dan", "eve", "finn"].map((name) => `"${name}, A" <${name}@x.at>`).join(", ");
@@ -27,7 +27,8 @@ beforeEach(() => {
     CREATE TABLE threads (account_id TEXT, id TEXT, subject TEXT, last_message_at INTEGER, merged_into TEXT,
       merged_by TEXT, PRIMARY KEY (account_id, id));
     CREATE TABLE messages (account_id TEXT, id TEXT, thread_id TEXT, from_address TEXT, to_addresses TEXT,
-      cc_addresses TEXT, message_id_header TEXT, in_reply_to_header TEXT, is_read_receipt INTEGER DEFAULT 0);
+      cc_addresses TEXT, message_id_header TEXT, in_reply_to_header TEXT, is_read_receipt INTEGER DEFAULT 0,
+      date INTEGER DEFAULT 0, sent_by_me INTEGER);
     CREATE TABLE thread_labels (account_id TEXT, thread_id TEXT, label_id TEXT);
   `);
 });
@@ -98,34 +99,53 @@ describe("linkSplitThreads", () => {
   });
 });
 
-describe("linkGroupMail", () => {
-  function round(id: string, at: number, { to = GROUP, answer = "ben@x.at", subject = "Termin Wasserleitung" } = {}) {
-    thread(id, at, { subject });
-    message(id, `${id}-1`, null, "office@manager.at", to);
-    if (answer) message(id, `${id}-2`, null, answer, to);
-  }
+describe("linkThreadsByPeople", () => {
+  const subject = "Termin Wasserleitung";
+  const at = (id: string, day: number) => db.prepare("UPDATE messages SET date = ? WHERE thread_id = ?").run(day * DAY, id);
 
-  it("joins a mail sent twice to the same group, each with its own answers", async () => {
-    round("first", DAY);
-    round("second", 2 * DAY, { answer: "cleo@x.at", subject: "Re: Termin Wasserleitung" });
-    expect(await linkGroupMail("a")).toBe(1);
-    expect(roots()).toEqual({ first: "first", second: "first" });
+  it("joins a mail sent twice to a group, and the answers that came apart from it", async () => {
+    thread("first", 1, { subject });
+    message("first", "f1", null, "office@manager.at");
+    thread("second", 2, { subject });
+    message("second", "s1", null, "office@manager.at");
+    thread("answer", 3, { subject: "AW: : Termin Wasserleitung", label: "Label_1" });
+    message("answer", "a1", null, "ben@x.at", "office@manager.at");
+    expect(await linkThreadsByPeople("a")).toBe(2);
+    expect(roots()).toEqual({ first: "first", second: "first", answer: "first" });
+    expect(await linkThreadsByPeople("a")).toBe(0);
+  });
+
+  it("finds the subject in a part of a conversation that was joined before", async () => {
+    thread("root", 1, { subject: "Angebote Bleileitungen" });
+    message("root", "r1");
+    thread("part", 2, { subject, into: "root" });
+    message("part", "p1");
+    thread("late", 3, { subject });
+    message("late", "l1", null, "ben@x.at");
+    expect(await linkThreadsByPeople("a")).toBe(1);
+    expect(roots()).toEqual({ root: "root", part: "root", late: "root" });
   });
 
   it.each([
-    ["nobody answered", { answer: "" }],
-    ["it went to other people", { to: "a1@y.at, a2@y.at, a3@y.at, a4@y.at, a5@y.at, a6@y.at" }],
-    ["it went to one person", { to: "me@x.at" }],
-    ["the subject differs", { subject: "Termin Gasleitung" }],
-  ])("keeps two apart when %s", async (_why, second) => {
-    round("first", DAY);
-    round("second", 2 * DAY, second);
-    expect(await linkGroupMail("a")).toBe(0);
+    ["another subject", () => thread("two", 2, { subject: "Termin Gasleitung" })],
+    ["a trashed one", () => thread("two", 2, { subject, label: "TRASH" })],
+    ["spam", () => thread("two", 2, { subject, label: "SPAM" })],
+    ["more than a month between them", () => { thread("two", 2, { subject }); at("one", 40); }],
+  ])("keeps apart: %s", async (_name, second) => {
+    thread("one", 1, { subject });
+    message("one", "m1");
+    second();
+    message("two", "m2");
+    expect(await linkThreadsByPeople("a")).toBe(0);
   });
 
-  it("keeps two apart that are more than a month from each other", async () => {
-    round("first", DAY);
-    round("second", 40 * DAY);
-    expect(await linkGroupMail("a")).toBe(0);
+  it("does not undo a separation by the user", async () => {
+    thread("one", 1, { subject });
+    message("one", "m1");
+    thread("two", 2, { subject });
+    message("two", "m2");
+    expect(await linkThreadsByPeople("a")).toBe(1);
+    await separateConversation("a", "two");
+    expect(await linkThreadsByPeople("a")).toBe(0);
   });
 });

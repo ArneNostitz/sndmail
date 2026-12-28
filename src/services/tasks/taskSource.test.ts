@@ -2,7 +2,6 @@ import type { DbTask } from "@/services/db/tasks";
 import {
   bodyShowsAnchor,
   resolveSourceMessages,
-  taskFromSelection,
   todoLine,
   todoMarksForMessage,
 } from "./taskSource";
@@ -14,15 +13,6 @@ const task = (over: Partial<DbTask> = {}) => ({
 }) as DbTask;
 
 describe("taskSource", () => {
-  it("keeps a short selection as the title and a long one readable", () => {
-    expect(taskFromSelection("Call Anna")).toEqual({ title: "Call Anna" });
-    const long = "word ".repeat(60).trim();
-    const result = taskFromSelection(long);
-    expect(result.title.length).toBeLessThanOrEqual(121);
-    expect(result.title).toMatch(/word…$/);
-    expect(result.description).toBe(long);
-  });
-
   it("follows a message that got a new id by moving folder", () => {
     const [moved] = resolveSourceMessages([task()], [{ id: "new", message_id_header: "<1@x>" }]);
     expect(moved!.source_message_id).toBe("new");

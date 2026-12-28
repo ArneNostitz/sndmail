@@ -187,12 +187,11 @@ async function processAndStoreThread(
   if (binned.length > 0) await binMessages(accountId, thread.id, binned.map((m) => m.id));
 
   // Rejoin conversations Gmail split — by the headers where they link, and by
-  // subject plus a shared correspondent where they do not
+  // subject plus the people on them where they do not
   try {
-    const { linkGroupMail, linkSplitThreads, linkThreadsBySubject } = await import("@/services/threading/threadLinker");
+    const { linkSplitThreads, linkThreadsByPeople } = await import("@/services/threading/threadLinker");
     await linkSplitThreads(accountId);
-    await linkThreadsBySubject(accountId);
-    await linkGroupMail(accountId);
+    await linkThreadsByPeople(accountId);
   } catch (err) {
     reportError("Could not link split conversations", err);
   }

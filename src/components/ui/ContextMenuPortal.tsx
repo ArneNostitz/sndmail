@@ -56,8 +56,7 @@ import { isSentByMe } from "@/services/accounts/sentByMe";
 import { getMessagesForThread } from "@/services/db/messages";
 import { createMailLink } from "@/utils/mailLink";
 import { notify, reportError } from "@/stores/toastStore";
-import { getIncompleteTaskCount, insertTask } from "@/services/db/tasks";
-import { SHOW_TODO_EVENT, notifyTasksChanged, taskFromSelection } from "@/services/tasks/taskSource";
+import { createTaskFromSelection, type TaskSelection } from "@/services/tasks/emailTask";
 import type { TextAnchor } from "@/utils/textAnchor";
 import { extractTask } from "@/services/ai/taskExtraction";
 import { createListMessageLink } from "@/services/links/listMessageLink";
@@ -908,7 +907,7 @@ function TextSelectionMenu({
   const canMakeTask = !!accountId && !!threadId && !!text;
   const isContextMenu = data["contextMenu"] === true;
   const popoverRef = useRef<HTMLDivElement | null>(null);
-  const [creating, setCreating] = useState<"task" | "ai" | null>(null);
+  const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     if (isContextMenu) return;
@@ -936,59 +935,27 @@ function TextSelectionMenu({
     popover.style.top = `${top}px`;
   }, [position]);
 
-  const createLinkedTask = async (task: {
-    title: string;
-    description?: string | null;
-    priority?: import("@/services/db/tasks").TaskPriority;
-    dueDate?: number | null;
-  }, anchor: TextAnchor | null) => {
-    if (!accountId || !threadId) return;
-    const taskId = await insertTask({
-      accountId,
-      threadId,
-      threadAccountId: accountId,
-      ...task,
-      ...(anchor
-        ? {
-            sourceMessageId: messageId,
-            sourceAnchor: JSON.stringify({ ...anchor, text, rfcMessageId }),
-          }
-        : {}),
-    });
-    const store = useTaskStore.getState();
-    store.setIncompleteCount(await getIncompleteTaskCount(accountId));
-    store.setSelectedTaskId(taskId);
-    // The subject line is selected in this document; a body clears its own
-    window.getSelection()?.removeAllRanges();
-    // Stay with the email: the task appears beside it, joined to its text. No
-    // toast says so, because it would cover the very corner that shows it
-    notifyTasksChanged();
-    window.dispatchEvent(new CustomEvent(SHOW_TODO_EVENT));
-    if (anchor) store.flashTask(taskId, 2000);
-    return taskId;
-  };
+  const readSelection = (): TaskSelection | null =>
+    accountId && threadId && text
+      ? { accountId, threadId, text, messageId, rfcMessageId, anchor: getAnchor?.() ?? null }
+      : null;
 
-  const makeTask = async () => {
-    if (!canMakeTask || creating) return;
-    setCreating("task");
-    try {
-      await createLinkedTask(taskFromSelection(text), getAnchor?.() ?? null);
-      onClose();
-    } catch (error) {
-      reportError("Could not create task", error);
-      setCreating(null);
-    }
+  const makeTask = () => {
+    const selection = readSelection();
+    if (!selection || creating) return;
+    useTaskStore.getState().openTaskDialog({ selection });
+    onClose();
   };
 
   const makeAiTask = async () => {
-    if (!canMakeTask || creating || !accountId || !threadId) return;
-    setCreating("ai");
+    // Read now: the selection may be gone by the time the AI answers
+    const selection = readSelection();
+    if (!selection || creating) return;
+    setCreating(true);
     try {
-      // Read now: the selection may be gone by the time the AI answers
-      const anchor = getAnchor?.() ?? null;
-      const messages = await getMessagesForThread(accountId, threadId);
-      const extracted = await extractTask(threadId, accountId, messages, text);
-      await createLinkedTask({
+      const messages = await getMessagesForThread(selection.accountId, selection.threadId);
+      const extracted = await extractTask(selection.threadId, selection.accountId, messages, text);
+      await createTaskFromSelection(selection, {
         title: extracted.title,
         // Preserve the exact selection alongside the AI's concise summary.
         description: extracted.description
@@ -996,11 +963,12 @@ function TextSelectionMenu({
           : text,
         priority: extracted.priority,
         dueDate: extracted.dueDate,
-      }, anchor);
+        dueHasTime: extracted.dueHasTime,
+      });
       onClose();
     } catch (error) {
       reportError("Could not create AI task", error);
-      setCreating(null);
+      setCreating(false);
     }
   };
 
@@ -1012,7 +980,7 @@ function TextSelectionMenu({
           .catch((error) => reportError("Could not copy", error));
       } },
       { id: "selection-divider", label: "", separator: true },
-      { id: "make-task", label: "Make task", icon: ListTodo, disabled: !canMakeTask || !!creating, action: () => { void makeTask(); } },
+      { id: "make-task", label: "Make task...", icon: ListTodo, disabled: !canMakeTask || !!creating, action: makeTask },
       { id: "make-ai-task", label: "Make AI task", icon: Sparkles, disabled: !canMakeTask || !!creating, action: () => { void makeAiTask(); } },
     ]} />;
   }
@@ -1029,11 +997,11 @@ function TextSelectionMenu({
       <button
         type="button"
         disabled={!canMakeTask || !!creating}
-        onClick={() => void makeTask()}
+        onClick={makeTask}
         className={`${menuRow} ${menuHover} whitespace-nowrap`}
       >
         <ListTodo size={13} />
-        {creating === "task" ? "Creating..." : "Make task"}
+        Make task...
       </button>
       <span className="h-4 w-px bg-border-secondary" aria-hidden="true" />
       <button
@@ -1043,7 +1011,7 @@ function TextSelectionMenu({
         className={`${menuRow} ${menuHover} whitespace-nowrap text-accent`}
       >
         <Sparkles size={13} />
-        {creating === "ai" ? "Building..." : "Make AI task"}
+        {creating ? "Building..." : "Make AI task"}
       </button>
     </div>
   );

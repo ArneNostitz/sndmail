@@ -1,3 +1,4 @@
+import { dayInput } from "@/services/tasks/taskDue";
 import { getActiveProvider } from "./providerManager";
 import { callAi, callAiForHtml } from "./callAi";
 import { asEmailContent, conversationBasis, formatThreadForPrompt } from "./threadPrompt";
@@ -203,7 +204,13 @@ export async function extractTaskFromThread(
   const selected = selectedText?.trim()
     ? `\n\n<selected_text>${selectedText.trim()}</selected_text>\nUse the selected text as the task's primary instruction or evidence.`
     : "";
-  return callAi(EXTRACT_TASK_PROMPT, formatThreadForPrompt(messages, THREAD_BUDGET) + selected);
+  // "By Friday" means nothing to a model that does not know the date
+  const today = new Date();
+  const weekday = today.toLocaleDateString("en-US", { weekday: "long" });
+  return callAi(
+    `${EXTRACT_TASK_PROMPT}\n\nToday is ${weekday}, ${dayInput(today)}.`,
+    formatThreadForPrompt(messages, THREAD_BUDGET) + selected,
+  );
 }
 
 export async function testConnection(): Promise<boolean> {

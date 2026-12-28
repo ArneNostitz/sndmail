@@ -17,6 +17,15 @@ function bind(sql: string, params: unknown[]): Bound {
     : params) as Bound;
 }
 
+// Stands in for the Rust command that applies one migration.
+type Migration = { version: number; description: string; statements: string[] };
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: async (_command: string, { version, description, statements }: Migration) => {
+    for (const statement of statements) db.current.exec(statement);
+    db.current.prepare("INSERT INTO _migrations (version, description) VALUES (?, ?)").run(version, description);
+  },
+}));
+
 import { runMigrations } from "@/services/db/migrations";
 import {
   completeTask, deleteTask, getTaskById, insertTask, updateTask, uncompleteTask, type DbTask,

@@ -209,6 +209,7 @@ Key tables (37 total): `accounts` (with `provider` "gmail_api"|"imap", IMAP/SMTP
 
 ## Key Gotchas
 
+- **Migrations run in Rust**: `runMigrations()` hands each pending migration to `db_apply_migration` (`src-tauri/src/db_migrate.rs`), one `BEGIN IMMEDIATE` transaction on its own connection that waits up to 60 s for another writer. Never send BEGIN/COMMIT through the SQL plugin: its pool can run them on different connections, which left the app locked out by itself ("database is locked") at the first start after an update
 - **Tauri SQL plugin config**: `preload` in tauri.conf.json must be an array `["sqlite:sndmail.db"]` — NOT an object/map
 - **Tauri Emitter trait**: Must `use tauri::Emitter;` to call `.emit()` on windows
 - **Tauri capabilities**: Any new plugin needs explicit permissions added to `src-tauri/capabilities/default.json`. Windows allow `"main"`, `"splashscreen"`, and `"thread-*"` wildcard

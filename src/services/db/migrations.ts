@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { getDb } from "./connection";
 
 export const MIGRATIONS = [
@@ -1079,36 +1080,14 @@ export async function runMigrations(): Promise<void> {
       `Running migration v${migration.version}: ${migration.description}`,
     );
 
-    // Split SQL into individual statements, respecting BEGIN...END blocks
-    const statements = splitStatements(migration.sql);
-
-    // Use a transaction so migrations are all-or-nothing
-    await db.execute("BEGIN");
-    try {
-      for (const statement of statements) {
-        try {
-          await db.execute(statement);
-        } catch (err) {
-          // Tolerate "duplicate column" errors from ALTER TABLE ADD COLUMN
-          // in case a migration was partially applied previously
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.includes("duplicate column")) {
-            console.warn(`Skipping duplicate column in v${migration.version}: ${msg}`);
-          } else {
-            throw err;
-          }
-        }
-      }
-
-      await db.execute(
-        "INSERT OR IGNORE INTO _migrations (version, description) VALUES ($1, $2)",
-        [migration.version, migration.description],
-      );
-      await db.execute("COMMIT");
-    } catch (err) {
-      await db.execute("ROLLBACK").catch(() => {});
-      throw err;
-    }
+    // One real transaction on a connection of its own, waiting for the mail
+    // helper if it is writing. Never BEGIN/COMMIT through the SQL plugin: its
+    // pool can put them on different connections, and the app locks itself out.
+    await invoke("db_apply_migration", {
+      version: migration.version,
+      description: migration.description,
+      statements: splitStatements(migration.sql),
+    });
   }
 
   console.log("All migrations applied.");

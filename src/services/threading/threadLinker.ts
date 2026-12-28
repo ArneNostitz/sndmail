@@ -183,11 +183,10 @@ export function correspondence(mails: PeopleMail[], own: ReadonlySet<string>): C
   };
   for (const mail of mails) {
     const from = normalizeEmail(mail.from_address ?? "");
-    // A server that sends in the user's name, such as a login mail, is nobody
-    if (!mail.mine && own.has(from)) continue;
     result.first = Math.min(result.first, mail.date);
     result.last = Math.max(result.last, mail.date);
     const isPerson = (address: string) => address !== "" && !own.has(address) && !AUTOMATIC.test(address);
+    // `isPerson` also drops a server that sends in the user's name
     if (!mail.mine && isPerson(from)) result.authors.add(from);
     for (const header of [mail.to_addresses, mail.cc_addresses]) {
       for (const address of extractEmailAddresses(header).map(normalizeEmail)) {
@@ -213,18 +212,19 @@ const overlap = (a: Set<string>, b: Set<string>) => [...a].filter((person) => b.
  *
  * Any of these says so:
  * - somebody wrote in one and is written to in the other,
- * - the user wrote to the same person in both,
+ * - the user wrote to the same person in both, and somebody answered in one,
  * - both went to the same group, give or take a few people.
  *
  * A stream of notifications passes none of them. It repeats its subject and its
- * sender, but goes to the user alone, and nobody writes back. Earlier rules
+ * sender, but goes to one address, and nobody writes back. That also holds for
+ * a server that sends its alerts through the user's own mailbox. Earlier rules
  * that only asked for a shared correspondent folded 243 login codes and
  * booking receipts into one.
  */
 export function isSameConversation(a: Correspondence, b: Correspondence): boolean {
   if (Math.max(a.first, b.first) - Math.min(a.last, b.last) > SUBJECT_MATCH_WINDOW_MS) return false;
   if (overlap(a.authors, b.recipients) > 0 || overlap(b.authors, a.recipients) > 0) return true;
-  if (overlap(a.writtenTo, b.writtenTo) > 0) return true;
+  if (a.authors.size + b.authors.size > 0 && overlap(a.writtenTo, b.writtenTo) > 0) return true;
   const groupA = new Set([...a.authors, ...a.recipients]);
   const groupB = new Set([...b.authors, ...b.recipients]);
   const shared = overlap(groupA, groupB);
@@ -241,7 +241,7 @@ export function isSameConversation(a: Correspondence, b: Correspondence): boolea
  * bare "Hallo" never qualifies.
  */
 export async function linkThreadsByPeople(accountId: string): Promise<number> {
-  const own = await ownAddressesFor(accountId);
+  const own = await ownAddresses();
   if (own.length === 0) return 0;
   const db = await getDb();
 
@@ -297,14 +297,14 @@ export async function linkThreadsByPeople(accountId: string): Promise<number> {
   return links.length === 0 ? 0 : foldLinked(accountId, links, "subject");
 }
 
-/** The account's address and its verified aliases, lowercased. */
-async function ownAddressesFor(accountId: string): Promise<string[]> {
+/** Every address of the user, lowercased: mail between two accounts has nobody else on it. */
+async function ownAddresses(): Promise<string[]> {
   const { getAllAccounts } = await import("@/services/db/accounts");
   const { collectOwnAddresses } = await import("@/services/accounts/ownAddresses");
   const accounts = await getAllAccounts();
   // collectOwnAddresses reads only id and email, which every account row has
   return collectOwnAddresses(
     accounts as unknown as Parameters<typeof collectOwnAddresses>[0],
-    [accountId],
+    accounts.map((account) => account.id),
   );
 }

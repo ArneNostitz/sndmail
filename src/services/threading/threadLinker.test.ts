@@ -39,7 +39,7 @@ describe("normalizeSubject", () => {
 });
 
 describe("isSameConversation", () => {
-  const own = new Set(["me@x.com"]);
+  const own = new Set(["me@x.com", "me@home.com"]);
   const DAY = 86_400_000;
   type Mail = [from: string, to: string, cc?: string, over?: Partial<PeopleMail>];
   const people = (mails: Mail[], day = 0) => correspondence(mails.map(([from, to, cc = "", over]) => ({
@@ -53,7 +53,10 @@ describe("isSameConversation", () => {
     ["one mail sent to a group twice", [["ann@y.at", "me@x.com, ben@y.at, cleo@y.at"]], [["ann@y.at", "ben@y.at", "me@x.com, cleo@y.at"]]],
     ["a group that lost one of its people",
       [["ann@y.at", "me@x.com, ben@y.at, cleo@y.at, dan@y.at"]], [["ann@y.at", "me@x.com, ben@y.at, cleo@y.at"]]],
-    ["the user writes to the same person twice", [["me@x.com", "ann@y.at"]], [["me@x.com", "ben@y.at", "ann@y.at"]]],
+    ["the user writes to the same person twice, answered once",
+      [["me@x.com", "ann@y.at"], ["ann.private@z.at", "me@x.com"]], [["me@x.com", "ann@y.at"]]],
+    ["an answer to mail from another of the user's accounts",
+      [["me@home.com", "ann@y.at", "me@x.com", { mine: 0 }]], [["ann@y.at", "me@home.com, me@x.com"]]],
     ["two exchanges with the same person",
       [["ann@y.at", "me@x.com"], ["me@x.com", "ann@y.at"]], [["ann@y.at", "me@x.com"], ["me@x.com", "ann@y.at"]]],
   ])("joins: %s", (_name, a, b) => {
@@ -67,6 +70,10 @@ describe("isSameConversation", () => {
     ["login mails sent in the user's name", [login], [login]],
     ["mail an app sends to others in the user's name",
       [["me@x.com", "ann@y.at", "", { mine: 0 }]], [["me@x.com", "ann@y.at", "", { mine: 0 }]]],
+    ["server alerts sent through the user's mailbox to one address",
+      [["me@x.com", "alerts@y.at"]], [["me@x.com", "alerts@y.at"]]],
+    ["mail between two of the user's accounts",
+      [["me@x.com", "me@home.com"], ["me@home.com", "me@x.com"]], [["me@x.com", "me@home.com"]]],
     ["a newsletter that names itself as recipient", [["news@y.at", "news@y.at"]], [["news@y.at", "news@y.at"]]],
     ["automatic addresses in Cc",
       [["notifications@github.com", "repo@noreply.github.com", "no-reply@github.com, me@x.com"]],

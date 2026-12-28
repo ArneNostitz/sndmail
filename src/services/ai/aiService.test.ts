@@ -14,7 +14,16 @@ vi.mock("@/services/db/aiCache", () => ({
   setAiCache: vi.fn(),
 }));
 
-import { classifyThreadsBySmartLabels } from "./aiService";
+import { classifyThreadsBySmartLabels, generateSmartReplies } from "./aiService";
+import type { DbMessage } from "@/services/db/messages";
+
+describe("generateSmartReplies", () => {
+  it("reads replies that contain a bracket themselves", async () => {
+    mockComplete.mockResolvedValueOnce('```json\n["See item [2].", "Sure", "OK"]\n```');
+    const messages = [{ id: "m1", body_text: "Hi", date: 0 } as DbMessage];
+    expect(await generateSmartReplies("t1", "a1", messages)).toEqual(["See item [2].", "Sure", "OK"]);
+  });
+});
 
 describe("classifyThreadsBySmartLabels", () => {
   beforeEach(() => {

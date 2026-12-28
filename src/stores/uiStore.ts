@@ -24,11 +24,9 @@ export type SettingsTab =
   | "composing"
   | "mail-rules"
   | "people"
-  | "plugins"
   | "accounts"
   | "shortcuts"
   | "ai"
-  | "semantic-search"
   | "about";
 
 export const SETTINGS_TABS: SettingsTab[] = [
@@ -37,11 +35,9 @@ export const SETTINGS_TABS: SettingsTab[] = [
   "composing",
   "mail-rules",
   "people",
-  "plugins",
   "accounts",
   "shortcuts",
   "ai",
-  "semantic-search",
   "about",
 ];
 

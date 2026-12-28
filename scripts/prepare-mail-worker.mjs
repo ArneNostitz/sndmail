@@ -21,6 +21,14 @@ const explicitTarget = process.env.SNDMAIL_WORKER_TARGET || process.env.CARGO_BU
 const requested = explicitTarget || host
 if (!requested) throw new Error('Cannot determine the worker build target')
 
+// Ask Cargo where it builds: CARGO_TARGET_DIR or a shared `target-dir` in the
+// user's Cargo config moves it, and src-tauri/target may then still hold an old
+// helper that would be packed without any error.
+const targetDir = JSON.parse(execFileSync(
+  'cargo', ['metadata', '--format-version', '1', '--no-deps', '--manifest-path', manifest],
+  { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+)).target_directory
+
 function build(target) {
   const args = ['build', '--release', '--manifest-path', manifest, '--bin', 'sndmail-worker']
   // Tauri sets TAURI_ENV_TARGET_TRIPLE even for a normal host build. Reuse
@@ -28,7 +36,7 @@ function build(target) {
   const useHostLayout = target === host
   if (!useHostLayout) args.push('--target', target)
   execFileSync('cargo', args, { stdio: 'inherit' })
-  return join(root, 'src-tauri', 'target', ...(useHostLayout ? [] : [target]), 'release', process.platform === 'win32' ? 'sndmail-worker.exe' : 'sndmail-worker')
+  return join(targetDir, ...(useHostLayout ? [] : [target]), 'release', process.platform === 'win32' ? 'sndmail-worker.exe' : 'sndmail-worker')
 }
 
 mkdirSync(outputDir, { recursive: true })
@@ -39,6 +47,11 @@ if (requested === 'universal-apple-darwin') {
   const arm = build('aarch64-apple-darwin')
   const intel = build('x86_64-apple-darwin')
   execFileSync('lipo', ['-create', '-output', output, arm, intel], { stdio: 'inherit' })
+  // Tauri joins only the main program for a universal build, but bundles every
+  // binary of the crate from this folder and stops when the helper is missing.
+  const universalDir = join(targetDir, 'universal-apple-darwin', 'release')
+  mkdirSync(universalDir, { recursive: true })
+  copyFileSync(output, join(universalDir, 'sndmail-worker'))
 } else {
   if (!targets.includes(requested)) throw new Error(`Rust target ${requested} is not installed`)
   copyFileSync(build(requested), output)

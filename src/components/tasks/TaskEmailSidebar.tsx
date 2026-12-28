@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { X, Mail, ExternalLink } from "lucide-react";
 import { getMessagesForThread, type DbMessage } from "@/services/db/messages";
 import { getThreadById, getThreadLabelIds } from "@/services/db/threads";
@@ -6,10 +6,21 @@ import { useThreadStore } from "@/stores/threadStore";
 import { navigateToThread } from "@/router/navigate";
 import { formatFullDate } from "@/utils/date";
 import { useTimeFormat } from "@/hooks/useTimeFormat";
-import { EmailRenderer } from "@/components/email/EmailRenderer";
+import { EmailRenderer, type EmailSelectionRequest } from "@/components/email/EmailRenderer";
+import { SubjectWithTodos } from "./SubjectWithTodos";
+import { useThreadTodos } from "@/hooks/useThreadTodos";
+import { useRevealTodo } from "@/hooks/useRevealTodo";
+import { resolveSourceMessages } from "@/services/tasks/taskSource";
+import { useTaskStore } from "@/stores/taskStore";
+import { useContextMenuStore } from "@/stores/contextMenuStore";
+import { getAllowlistedSenders } from "@/services/db/imageAllowlist";
+import { getSetting } from "@/services/db/settings";
+import type { DbTask } from "@/services/db/tasks";
 
 import { Tooltip } from "@/components/ui/Tooltip";
 interface TaskEmailSidebarProps {
+  /** The task being worked, whose own message and text are shown. */
+  task: DbTask;
   accountId: string;
   threadId: string;
   onClose: () => void;
@@ -17,9 +28,10 @@ interface TaskEmailSidebarProps {
 
 /**
  * Reference panel on the Tasks page: shows the email thread a selected task
- * was created from, so the task can be worked without leaving the page.
+ * was created from, so the task can be worked without leaving the page. A task
+ * made from selected text opens on the message that holds it, scrolled there.
  */
-export function TaskEmailSidebar({ accountId, threadId, onClose }: TaskEmailSidebarProps) {
+export function TaskEmailSidebar({ task, accountId, threadId, onClose }: TaskEmailSidebarProps) {
   // Repaint when the 12/24-hour preference changes
   useTimeFormat();
   const [messages, setMessages] = useState<DbMessage[]>([]);
@@ -69,13 +81,62 @@ export function TaskEmailSidebar({ accountId, threadId, onClose }: TaskEmailSide
         },
       ]);
     }
+    // The thread scrolls to the text once it has loaded
+    useTaskStore.getState().requestReveal(task);
     navigateToThread(threadId);
-  }, [accountId, threadId]);
+  }, [accountId, threadId, task]);
 
-  const lastMessage = messages[messages.length - 1];
+  const threadIds = useMemo(() => [threadId], [threadId]);
+  useThreadTodos(accountId, threadIds, messages);
+
+  const message = useMemo(() => {
+    const sourceId = resolveSourceMessages([task], messages)[0]?.source_message_id;
+    return messages.find((m) => m.id === sourceId) ?? messages[messages.length - 1];
+  }, [task, messages]);
+
+  // Same rules as the inbox, so an allowed sender's mail is not stripped here
+  const [showImages, setShowImages] = useState(false);
+  const sender = message?.from_address ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    setShowImages(false);
+    Promise.all([
+      getSetting("block_remote_images"),
+      sender ? getAllowlistedSenders(accountId, [sender]) : new Set<string>(),
+    ])
+      .then(([block, allowed]) => {
+        if (!cancelled) setShowImages(block === "false" || (!!sender && allowed.has(sender)));
+      })
+      .catch(() => {
+        // Images simply stay blocked
+      });
+    return () => { cancelled = true; };
+  }, [accountId, sender]);
+
+  // Go to the text when a task is picked, not again when it is edited
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [reveal, setReveal] = useState<DbTask | null>(null);
+  useEffect(() => {
+    if (!loading && task.source_anchor) setReveal({ ...task });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [task.id, loading]);
+  useRevealTodo(rootRef, reveal, () => setReveal(null));
+
+  const handleSelection = useCallback((request: EmailSelectionRequest) => {
+    if (!message) return;
+    useContextMenuStore.getState().openMenu("textSelection", request.position, {
+      accountId,
+      threadId: message.thread_id,
+      messageId: message.id,
+      rfcMessageId: message.message_id_header,
+      text: request.text,
+      contextMenu: request.contextMenu,
+      getAnchor: request.getAnchor,
+    });
+  }, [accountId, message]);
 
   return (
-    <div className="w-96 border-l border-border-primary bg-bg-primary/50 flex flex-col shrink-0 min-h-0">
+    <div ref={rootRef} className="w-96 border-l border-border-primary bg-bg-primary/50 flex flex-col shrink-0 min-h-0">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-border-secondary shrink-0">
         <h3 className="flex items-center gap-1.5 text-sm font-semibold text-text-primary">
@@ -103,30 +164,32 @@ export function TaskEmailSidebar({ accountId, threadId, onClose }: TaskEmailSide
       <div className="flex-1 overflow-y-auto min-h-0">
         {loading ? (
           <p className="text-xs text-text-tertiary text-center py-8">Loading...</p>
-        ) : !lastMessage ? (
+        ) : !message ? (
           <p className="text-xs text-text-tertiary text-center py-8">
             The linked email is no longer available
           </p>
         ) : (
           <div className="p-4">
             <h4 className="text-sm font-semibold text-text-primary mb-1">
-              {lastMessage.subject ?? "(No subject)"}
+              <SubjectWithTodos subject={message.subject} accountId={accountId} threadId={message.thread_id} />
             </h4>
             <p className="text-xs text-text-secondary">
-              {lastMessage.from_name ?? lastMessage.from_address ?? "Unknown"}
+              {message.from_name ?? message.from_address ?? "Unknown"}
             </p>
             <p className="text-xs text-text-tertiary mb-3">
-              {formatFullDate(lastMessage.date)}
+              {formatFullDate(message.date)}
               {messages.length > 1 && ` · ${messages.length} messages in thread`}
             </p>
             <div className="border-t border-border-secondary pt-3">
               <EmailRenderer
-                html={lastMessage.body_html}
-                text={lastMessage.body_text}
-                blockImages={true}
-                senderAddress={lastMessage.from_address}
+                html={message.body_html}
+                text={message.body_text}
+                key={message.id}
+                blockImages={!showImages}
+                onSelectionContextMenu={handleSelection}
+                senderAddress={message.from_address}
                 accountId={accountId}
-                messageId={lastMessage.id}
+                messageId={message.id}
               />
             </div>
           </div>

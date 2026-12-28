@@ -4,6 +4,11 @@
  *
  *   source ~/.config/matchmii/apple.env && npm run build:signed
  *
+ * For a package that also runs on Intel Macs (needs both macOS Rust targets):
+ *
+ *   SNDMAIL_WORKER_TARGET=universal-apple-darwin npm run build:signed -- \
+ *     --target universal-apple-darwin
+ *
  * Three rungs, in order:
  *
  *   Developer ID Application  — signs *and* notarises. The only combination
@@ -86,12 +91,16 @@ console.log(`→ signing: ${rung}\n`)
 // The identity has to reach the bundler through the config as well: an
 // `APPLE_SIGNING_IDENTITY` in the environment does not override a
 // `signingIdentity` already written there, and the config's is "-".
-const args = ['run', 'tauri', 'build']
+// Anything after `npm run build:signed --` goes to `tauri build`, for example
+// `--target universal-apple-darwin` for one app that runs on every Mac.
+const tauriArgs = process.argv.slice(2)
 if (env.APPLE_SIGNING_IDENTITY) {
-  args.push('--', '--config', JSON.stringify({
+  tauriArgs.push('--config', JSON.stringify({
     bundle: { macOS: { signingIdentity: env.APPLE_SIGNING_IDENTITY } },
   }))
 }
+const args = ['run', 'tauri', 'build']
+if (tauriArgs.length) args.push('--', ...tauriArgs)
 
 const result = spawnSync('npm', args, { stdio: 'inherit', env })
 process.exit(result.status ?? 1)

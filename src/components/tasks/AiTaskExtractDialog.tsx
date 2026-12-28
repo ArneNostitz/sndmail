@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback } from "react";
 import { X, Loader2, Sparkles, Calendar, Flag } from "lucide-react";
 import { extractTask } from "@/services/ai/taskExtraction";
 import { insertTask, getIncompleteTaskCount } from "@/services/db/tasks";
+import { dueInputs, makeDue } from "@/services/tasks/taskDue";
+import { notifyTasksChanged } from "@/services/tasks/taskSource";
 import type { TaskPriority } from "@/services/db/tasks";
 import type { DbMessage } from "@/services/db/messages";
 import { useTaskStore } from "@/stores/taskStore";
@@ -35,6 +37,7 @@ export function AiTaskExtractDialog({
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState<TaskPriority>("medium");
   const [dueDate, setDueDate] = useState("");
+  const [dueTime, setDueTime] = useState("");
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
@@ -46,10 +49,9 @@ export function AiTaskExtractDialog({
         setTitle(result.title);
         setDescription(result.description ?? "");
         setPriority(result.priority);
-        if (result.dueDate) {
-          const d = new Date(result.dueDate * 1000);
-          setDueDate(d.toISOString().split("T")[0] ?? "");
-        }
+        const due = dueInputs(result);
+        setDueDate(due.day);
+        setDueTime(due.time);
       } catch (err) {
         if (cancelled) return;
         setError(err instanceof Error ? err.message : "Failed to extract task");
@@ -65,13 +67,12 @@ export function AiTaskExtractDialog({
     if (!title.trim()) return;
     setCreating(true);
     try {
-      const dueDateTs = dueDate ? Math.floor(new Date(dueDate).getTime() / 1000) : null;
       const taskId = await insertTask({
         accountId,
         title: title.trim(),
         description: description.trim() || null,
         priority,
-        dueDate: dueDateTs,
+        ...makeDue(dueDate, dueTime),
         threadId,
         threadAccountId: accountId,
       });
@@ -80,13 +81,14 @@ export function AiTaskExtractDialog({
       const count = await getIncompleteTaskCount(accountId);
       useTaskStore.getState().setIncompleteCount(count);
 
+      notifyTasksChanged();
       onCreated?.(taskId);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create task");
       setCreating(false);
     }
-  }, [title, description, priority, dueDate, accountId, threadId, onCreated, onClose]);
+  }, [title, description, priority, dueDate, dueTime, accountId, threadId, onCreated, onClose]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -166,6 +168,17 @@ export function AiTaskExtractDialog({
                     value={dueDate}
                     onChange={(e) => setDueDate(e.target.value)}
                     className="w-full px-3 py-2 bg-bg-tertiary border border-border-primary rounded-lg text-sm text-text-primary outline-none focus:border-accent"
+                  />
+                </div>
+                <div className="flex-1">
+                  <label className="block text-xs font-medium text-text-secondary mb-1.5" htmlFor="ai-task-time">Time</label>
+                  <input
+                    id="ai-task-time"
+                    type="time"
+                    value={dueTime}
+                    disabled={!dueDate}
+                    onChange={(e) => setDueTime(e.target.value)}
+                    className="w-full px-3 py-2 bg-bg-tertiary border border-border-primary rounded-lg text-sm text-text-primary outline-none focus:border-accent disabled:opacity-50"
                   />
                 </div>
               </div>

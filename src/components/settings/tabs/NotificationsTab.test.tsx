@@ -53,11 +53,17 @@ describe("NotificationsTab", () => {
     expect(applyNotificationsEnabled).toHaveBeenCalledWith(true);
   });
 
-  it("records the mailboxes that may notify", async () => {
+  it("shows every mailbox as picked until one is switched off", async () => {
     render(<NotificationsTab />);
 
-    fireEvent.click(screen.getByRole("button", { name: "me@example.com" }));
+    // Never chosen means all of them notify
+    const mailbox = screen.getByRole("button", { name: "me@example.com" });
+    expect(mailbox).toHaveAttribute("aria-pressed", "true");
 
+    fireEvent.click(mailbox);
+    await waitFor(() => expect(setSetting).toHaveBeenCalledWith("notify_accounts", ""));
+
+    fireEvent.click(mailbox);
     await waitFor(() => expect(setSetting).toHaveBeenCalledWith("notify_accounts", "gmail-1"));
   });
 

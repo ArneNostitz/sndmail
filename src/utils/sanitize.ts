@@ -18,7 +18,7 @@ export function sanitizeHtml(html: string): string {
       "href", "src", "alt", "title", "width", "height", "class", "style",
       "target", "rel", "colspan", "rowspan", "cellpadding", "cellspacing",
       "border", "align", "valign", "bgcolor", "color", "dir", "lang",
-      "data-blocked-src",
+      "data-blocked-src", "srcset", "background", "poster",
     ],
   });
 }

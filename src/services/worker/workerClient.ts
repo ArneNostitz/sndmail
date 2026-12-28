@@ -3,11 +3,16 @@ import { getDb } from "@/services/db/connection";
 import { getSetting } from "@/services/db/settings";
 import { notify, reportError } from "@/stores/toastStore";
 import { useUIStore } from "@/stores/uiStore";
+import { explainIdleFailure, useIdleStatusStore, type IdleState } from "@/stores/idleStatusStore";
 import { drainWorkerPostprocessQueue } from "./postprocess";
 
 let workerOwnsSync = false;
+/** Set while a helper that was just started has yet to answer. */
+let helperStarting = false;
 const WORKER_SYNC_TIMEOUT_MS = 15 * 60 * 1_000;
 const WORKER_SYNC_POLL_MS = 500;
+/** How often the app looks at what the helper wrote. Local reads only. */
+const WORKER_OBSERVE_MS = 1_000;
 
 /** Install/attach once the frontend has migrated its database schema. */
 export async function attachBackgroundWorker(): Promise<boolean> {
@@ -19,17 +24,15 @@ export async function attachBackgroundWorker(): Promise<boolean> {
     return true;
   }
   try {
-    const alreadyReady = await invoke<boolean>("worker_is_ready");
-    const installed = alreadyReady || await invoke<boolean>("worker_ensure_installed");
+    // Asked even when a helper already answers: after an update it is still the
+    // old one, and this is what replaces it. A current helper is left running.
+    const installed = await invoke<boolean>("worker_ensure_installed");
     if (!installed) return false;
     // A registered worker is the sole background sync owner even while it is
     // warming or reporting an error. Starting JS sync then would race its DB.
     workerOwnsSync = true;
-    for (let attempt = 0; attempt < 10; attempt++) {
-      if (await invoke<boolean>("worker_is_ready")) return true;
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-    notify("warning", "Background mail is starting", "The helper is registered but has not opened the mail database yet. Check its status in Settings if this persists.", null);
+    // Not awaited: the window does not need the helper to show stored mail.
+    void watchHelperStart();
     return true;
   } catch (error) {
     reportError("Could not start background mail", error);
@@ -40,6 +43,64 @@ export async function attachBackgroundWorker(): Promise<boolean> {
     workerOwnsSync = registered || running;
     return workerOwnsSync;
   }
+}
+
+/** A fresh helper can need several seconds on a busy Mac; only more is a problem. */
+const WORKER_START_TIMEOUT_MS = 60_000;
+
+async function watchHelperStart(): Promise<void> {
+  helperStarting = true;
+  const deadline = Date.now() + WORKER_START_TIMEOUT_MS;
+  while (!(await invoke<boolean>("worker_is_ready").catch(() => false))) {
+    if (Date.now() >= deadline) {
+      helperStarting = false;
+      notify("warning", "Background mail did not start", "New mail and login codes will not arrive until it does. Quit sndmail and open it again.", null);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  helperStarting = false;
+  await warnIfNotificationsBlocked();
+}
+
+const HELPER_NOTIFICATION_SETTINGS =
+  "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.anydaysomething.sndmail.worker";
+
+/**
+ * macOS asks for the helper separately from the app, and a refusal is silent:
+ * login codes and new mail are found while sndmail is closed and never shown.
+ */
+async function warnIfNotificationsBlocked(): Promise<void> {
+  const blocked = async () => {
+    const db = await getDb();
+    const [status] = await db.select<{ permission: string }[]>(
+      "SELECT permission FROM worker_notification_status WHERE id = 1",
+    );
+    return status?.permission === "denied";
+  };
+  try {
+    if (await getSetting("notifications_enabled") === "false" || !(await blocked())) return;
+    // The record may predate a change in System Settings; a wake refreshes it
+    await wakeBackgroundWorker();
+    await new Promise((resolve) => setTimeout(resolve, 6_000));
+    if (!(await blocked())) return;
+  } catch (error) {
+    console.warn("Could not check the helper's notification permission:", error);
+    return;
+  }
+  notify(
+    "warning",
+    "macOS blocks notifications while sndmail is closed",
+    "Allow notifications for SndmailWorker to see login codes and new mail.",
+    null,
+    [{
+      label: "Open System Settings",
+      run: async () => {
+        const { openUrl } = await import("@tauri-apps/plugin-opener");
+        await openUrl(HELPER_NOTIFICATION_SETTINGS);
+      },
+    }],
+  );
 }
 
 export function backgroundWorkerOwnsSync(): boolean {
@@ -127,6 +188,25 @@ async function waitForWorkerSync(accountIds: string[], waitForResyncQueue: boole
   throw new Error(`The background mail helper did not confirm sync completion within 15 minutes.${suffix}`);
 }
 
+/** Mirror the helper's push connections, and say so once when one fails. */
+async function readPushStatus(db: Awaited<ReturnType<typeof getDb>>): Promise<void> {
+  const rows = await db.select<{ account_id: string; state: IdleState; error: string | null; email: string }[]>(
+    "SELECT p.account_id, p.state, p.error, a.email FROM worker_push_status p JOIN accounts a ON a.id = p.account_id",
+  );
+  for (const { account_id, state, error, email } of rows) {
+    const { statuses, reasons, setStatus } = useIdleStatusStore.getState();
+    const reason = state === "failed" ? error ?? undefined : undefined;
+    if (statuses[account_id] === state && reasons[account_id] === reason) continue;
+    setStatus(account_id, state, reason);
+    if (state === "failed") {
+      reportError(`${email} is not receiving new mail`, explainIdleFailure(reason), {
+        label: "Reconnect",
+        run: () => void wakeBackgroundWorker().catch(() => {}),
+      });
+    }
+  }
+}
+
 /** Refresh visible mail when the worker commits a completed account delta. */
 export function observeWorkerChanges(): () => void {
   let stopped = false;
@@ -155,16 +235,19 @@ export function observeWorkerChanges(): () => void {
           setSyncState("error", status?.error ?? `${failures?.count ?? 1} mailbox sync error`);
         } else if (await invoke<boolean>("worker_is_ready").catch(() => false)) {
           setSyncState("idle");
+        } else if (helperStarting) {
+          setSyncState("syncing", "Starting background mail");
         } else {
           setSyncState("error", "Background mail helper is unavailable");
         }
       }
+      if (!stopped) await readPushStatus(db);
       if (!stopped) void drainWorkerPostprocessQueue();
     } catch {
       // The worker creates its journal after the main schema is initialized.
     }
   };
   void poll();
-  const interval = window.setInterval(() => { if (!stopped) void poll(); }, 3_000);
+  const interval = window.setInterval(() => { if (!stopped) void poll(); }, WORKER_OBSERVE_MS);
   return () => { stopped = true; window.clearInterval(interval); };
 }

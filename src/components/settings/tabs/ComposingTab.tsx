@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
+import { DELETE_SCOPE_SETTING, type DeleteScope } from "@/stores/deleteScopeStore";
 import { useUIStore } from "@/stores/uiStore";
 import { getSetting, setSetting } from "@/services/db/settings";
 import { Section } from "../SettingsSection";
 import { SettingRow } from "../SettingRow";
 import { SelectField } from "../SelectField";
 import { ToggleRow } from "../ToggleRow";
-import { SignatureEditor } from "../SignatureEditor";
+import { ScheduledEmailsSection } from "../ScheduledEmailsSection";
 import { TemplateEditor } from "../TemplateEditor";
 
-/** Sending, read receipts, reply behaviour, signatures and templates. */
+/** Sending, read receipts, reply behaviour and templates. */
 export function ComposingTab() {
   const sendAndArchive = useUIStore((s) => s.sendAndArchive);
   const setSendAndArchive = useUIStore((s) => s.setSendAndArchive);
@@ -17,9 +18,13 @@ export function ComposingTab() {
   const markAsReadBehavior = useUIStore((s) => s.markAsReadBehavior);
   const setMarkAsReadBehavior = useUIStore((s) => s.setMarkAsReadBehavior);
 
+  const setSettingsTab = useUIStore((s) => s.setSettingsTab);
+
   const [undoSendDelay, setUndoSendDelay] = useState("5");
   const [requestReadReceipts, setRequestReadReceipts] = useState(false);
   const [readReceiptResponse, setReadReceiptResponse] = useState<"ask" | "always" | "never">("ask");
+
+  const [deleteScope, setDeleteScope] = useState<DeleteScope | "ask">("ask");
 
   useEffect(() => {
     async function load() {
@@ -29,6 +34,8 @@ export function ComposingTab() {
       if (receiptResponse === "always" || receiptResponse === "never") {
         setReadReceiptResponse(receiptResponse);
       }
+      const scope = await getSetting(DELETE_SCOPE_SETTING);
+      if (scope === "newest" || scope === "conversation") setDeleteScope(scope);
     }
     load();
   }, []);
@@ -47,6 +54,11 @@ export function ComposingTab() {
   const handleReadReceiptResponseChange = useCallback(async (value: "ask" | "always" | "never") => {
     setReadReceiptResponse(value);
     await setSetting("read_receipt_response", value);
+  }, []);
+
+  const handleDeleteScopeChange = useCallback(async (value: DeleteScope | "ask") => {
+    setDeleteScope(value);
+    await setSetting(DELETE_SCOPE_SETTING, value);
   }, []);
 
   return (
@@ -69,7 +81,18 @@ export function ComposingTab() {
           checked={sendAndArchive}
           onToggle={() => setSendAndArchive(!sendAndArchive)}
         />
+        <p className="text-xs text-text-tertiary">
+          Signatures belong to an account.{" "}
+          <button
+            onClick={() => setSettingsTab("accounts")}
+            className="text-accent hover:text-accent-hover transition-colors"
+          >
+            Open Accounts
+          </button>
+        </p>
       </Section>
+
+      <ScheduledEmailsSection />
 
       <Section title="Read receipts">
         <ToggleRow
@@ -113,13 +136,20 @@ export function ComposingTab() {
             onChange={setMarkAsReadBehavior}
           />
         </SettingRow>
+        <SettingRow label="Delete takes">
+          <SelectField
+            value={deleteScope}
+            options={[
+              { value: "ask", label: "Ask me" },
+              { value: "newest", label: "Newest email only" },
+              { value: "conversation", label: "Whole conversation" },
+            ]}
+            onChange={handleDeleteScopeChange}
+          />
+        </SettingRow>
       </Section>
 
-      <Section title="Signatures">
-        <SignatureEditor />
-      </Section>
-
-      <Section title="Templates">
+      <Section title="Templates" folded>
         <TemplateEditor />
       </Section>
     </>

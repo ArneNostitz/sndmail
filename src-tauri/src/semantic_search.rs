@@ -19,7 +19,7 @@ use sqlx::{
     SqlitePool,
 };
 
-use crate::semantic_documents::{build_passages, collect_messages, RawMessage};
+use crate::semantic_documents::{build_passages, collect_messages, live_message_ids};
 use crate::semantic_embed::Embedder;
 use crate::semantic_vectors::VectorStore;
 
@@ -32,6 +32,11 @@ const CANCELLED: &str = "Semantic search operation cancelled.";
 // dropped, keeping the idle footprint at zero. The next query reloads it.
 const EMBEDDER_IDLE: Duration = Duration::from_secs(120);
 const EMBEDDER_SWEEP: Duration = Duration::from_secs(30);
+// Consecutive failed passes before the engine gives up and asks for help. The
+// mail database is shared with the sync worker, so one busy moment is normal
+// and must not switch search off until the next launch.
+const MAX_PASS_FAILURES: u32 = 5;
+const PASS_RETRY: Duration = Duration::from_secs(30);
 
 // model.onnx comes from the Typesense mirror set (the model identity is
 // unchanged); tokenizer.json comes from the canonical intfloat repository.
@@ -276,7 +281,7 @@ impl SemanticSearchManager {
     fn new(app: &tauri::AppHandle) -> Self {
         let data = app.path().app_data_dir().ok();
         let root = data.as_ref().map(|p| p.join("semantic-search")).unwrap_or_default();
-        let supported = cfg!(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "aarch64", target_arch = "x86_64")))
+        let supported = cfg!(all(any(target_os = "macos", target_os = "linux"), any(target_arch = "aarch64", target_arch = "x86_64"), not(all(target_os = "macos", target_arch = "x86_64"))))
             && data.is_some();
         #[cfg(target_os = "macos")]
         let discovery = app.path().home_dir().ok().map(|p| p.join("Library/Application Support/universal-search/sndmail-runtime.json"));
@@ -664,24 +669,31 @@ impl SemanticSearchManager {
     // roughly half duty cycle so foreground work keeps the machine.
     async fn run(self: Arc<Self>, generation: u64, token: CancellationToken) {
         let mut first = true;
+        let mut failures = 0u32;
         loop {
             if !self.is_enabled(generation) { return; }
             if first {
                 self.publish(generation, |s| s.state = "indexing".into());
             }
+            let mut wait = semantic_interval();
             match self.index_pass(generation, &token).await {
                 Ok(()) => {
                     self.publish(generation, |s| { s.state = "ready".into(); s.message = None; });
                     first = false;
+                    failures = 0;
                 }
                 Err(error) if error == CANCELLED => return,
-                Err(error) => { self.fail(generation, error, false); return; }
+                Err(error) => {
+                    failures += 1;
+                    if failures >= MAX_PASS_FAILURES { self.fail(generation, error, false); return; }
+                    log::warn!("semantic index pass {failures} failed, retrying: {error}");
+                    wait = PASS_RETRY * failures;
+                }
             }
-            let interval = semantic_interval();
             tokio::select! {
                 biased;
                 _ = token.cancelled() => return,
-                _ = tokio::time::sleep(interval) => {}
+                _ = tokio::time::sleep(wait) => {}
             }
         }
     }
@@ -689,33 +701,36 @@ impl SemanticSearchManager {
     async fn index_pass(self: &Arc<Self>, generation: u64, token: &CancellationToken) -> Result<(), String> {
         let pool = self.read_database_pool().await?;
         let store = VectorStore::open(&self.root).await?;
-        let messages: Vec<RawMessage> = collect_messages(&pool).await?;
         let stored = store.message_fingerprints().await?;
-        let live: Vec<String> = messages.iter().map(|message| message.message_id.clone()).collect();
-        store.prune_messages(&live).await?;
-        for message in messages {
-            if token.is_cancelled() { return Err(CANCELLED.into()); }
-            let passages = build_passages(&message);
-            let fresh = passages.first().map(|passage| passage.message_fingerprint.clone());
-            let unchanged = fresh.as_ref().is_some_and(|fingerprint| {
-                stored.get(&message.message_id).is_some_and(|known| known == fingerprint)
-            });
-            if unchanged { continue; }
-            let texts: Vec<String> = passages.iter().map(|passage| passage.content.clone()).collect();
-            let vectors = if texts.is_empty() { Vec::new() } else {
-                let manager = self.clone();
-                let started = Instant::now();
-                let embedded = tauri::async_runtime::spawn_blocking(move || {
-                    let embedder = manager.embedder_handle()?;
-                    embedder.embed_passages(&texts)
-                }).await.map_err(|_| "Semantic indexing task failed.".to_string())??;
-                // Pace to about half duty cycle: sleep as long as the batch took.
-                tokio::time::sleep(started.elapsed()).await;
-                embedded
-            };
-            store.replace_message_passages(&message.message_id, &passages, &vectors).await?;
-            let indexed = store.count_passages().await?;
-            self.publish(generation, |s| s.indexed_documents = Some(indexed));
+        store.prune_messages(&live_message_ids(&pool).await?).await?;
+        let mut cursor = 0;
+        loop {
+            let messages = collect_messages(&pool, &mut cursor).await?;
+            if messages.is_empty() { break; }
+            for message in messages {
+                if token.is_cancelled() { return Err(CANCELLED.into()); }
+                let passages = build_passages(&message);
+                let fresh = passages.first().map(|passage| passage.message_fingerprint.clone());
+                let unchanged = fresh.as_ref().is_some_and(|fingerprint| {
+                    stored.get(&message.message_id).is_some_and(|known| known == fingerprint)
+                });
+                if unchanged { continue; }
+                let texts: Vec<String> = passages.iter().map(|passage| passage.content.clone()).collect();
+                let vectors = if texts.is_empty() { Vec::new() } else {
+                    let manager = self.clone();
+                    let started = Instant::now();
+                    let embedded = tauri::async_runtime::spawn_blocking(move || {
+                        let embedder = manager.embedder_handle()?;
+                        embedder.embed_passages(&texts)
+                    }).await.map_err(|_| "Semantic indexing task failed.".to_string())??;
+                    // Pace to about half duty cycle: sleep as long as the batch took.
+                    tokio::time::sleep(started.elapsed()).await;
+                    embedded
+                };
+                store.replace_message_passages(&message.message_id, &passages, &vectors).await?;
+                let indexed = store.count_passages().await?;
+                self.publish(generation, |s| s.indexed_documents = Some(indexed));
+            }
         }
         let indexed = store.count_passages().await?;
         self.publish(generation, |s| s.indexed_documents = Some(indexed));

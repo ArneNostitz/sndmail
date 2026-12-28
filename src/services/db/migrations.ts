@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { getDb } from "./connection";
 
 export const MIGRATIONS = [
@@ -869,6 +870,74 @@ export const MIGRATIONS = [
       UPDATE threads SET merged_into = NULL, merged_by = NULL WHERE merged_by = 'subject';
     `,
   },
+  {
+    version: 33,
+    description: "Record which messages the user really sent",
+    sql: `
+      -- The From header cannot say who sent a mail: servers send in the user's
+      -- name, and one address can both send and receive. in_sent records
+      -- whether the message was in the Sent folder (0 no, 1 yes, 2 in Sent and
+      -- Inbox, 3 sent from this app) and sent_by_me the verdict. NULL means
+      -- not known yet and readers fall back to comparing addresses.
+      ALTER TABLE messages ADD COLUMN in_sent INTEGER;
+      ALTER TABLE messages ADD COLUMN sent_by_me INTEGER;
+      -- Both columns sit behind the message bodies, so reading them from the
+      -- row walks every overflow page. The list asks for them per message.
+      CREATE INDEX IF NOT EXISTS idx_messages_sender_side
+        ON messages(account_id, thread_id, date, id, is_read_receipt, sent_by_me, from_address);
+      CREATE INDEX IF NOT EXISTS idx_messages_in_sent
+        ON messages(account_id, in_sent);
+    `,
+  },
+  {
+    version: 34,
+    description: "Tasks remember the text of the email they were made from",
+    sql: `
+      -- A task knew its conversation but not the words behind it. The message
+      -- and a description of the selected text (JSON, see utils/textAnchor.ts)
+      -- let the email mark the text and draw a line to its task.
+      ALTER TABLE tasks ADD COLUMN source_message_id TEXT;
+      ALTER TABLE tasks ADD COLUMN source_anchor TEXT;
+    `,
+  },
+  {
+    version: 35,
+    description: "Scheduled mail keeps its sender, receipt request and failure reason",
+    sql: `
+      -- Everything scheduled went out from the account's own address, whatever
+      -- the composer had picked, and a failure left no trace.
+      ALTER TABLE scheduled_emails ADD COLUMN from_email TEXT;
+      ALTER TABLE scheduled_emails ADD COLUMN request_read_receipt INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE scheduled_emails ADD COLUMN error_message TEXT;
+    `,
+  },
+  {
+    version: 36,
+    description: "Single messages can be in Trash",
+    sql: `
+      -- Labels belong to a conversation, so deleting one mail took the whole
+      -- conversation with it. This names the messages binned on their own.
+      CREATE TABLE IF NOT EXISTS trashed_messages (
+        account_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        PRIMARY KEY (account_id, message_id),
+        FOREIGN KEY (account_id, message_id) REFERENCES messages(account_id, id) ON DELETE CASCADE
+      ) WITHOUT ROWID;
+    `,
+  },
+  {
+    version: 37,
+    description: "A task is due on a day or at a time",
+    sql: `
+      -- due_date alone could not say whether midnight meant the moment or the
+      -- day. 1 is the exact moment, 0 the whole day, stored as local midnight.
+      -- Days picked in the AI dialog were stored as midnight UTC.
+      ALTER TABLE tasks ADD COLUMN due_has_time INTEGER NOT NULL DEFAULT 0;
+      UPDATE tasks SET due_has_time = 1 WHERE due_date IS NOT NULL AND due_date % 86400 != 0;
+      UPDATE tasks SET due_date = CAST(strftime('%s', date(due_date, 'unixepoch'), 'utc') AS INTEGER)
+        WHERE due_date IS NOT NULL AND due_has_time = 0;
+    `,
+  },
 ];
 
 /**
@@ -986,36 +1055,14 @@ export async function runMigrations(): Promise<void> {
       `Running migration v${migration.version}: ${migration.description}`,
     );
 
-    // Split SQL into individual statements, respecting BEGIN...END blocks
-    const statements = splitStatements(migration.sql);
-
-    // Use a transaction so migrations are all-or-nothing
-    await db.execute("BEGIN");
-    try {
-      for (const statement of statements) {
-        try {
-          await db.execute(statement);
-        } catch (err) {
-          // Tolerate "duplicate column" errors from ALTER TABLE ADD COLUMN
-          // in case a migration was partially applied previously
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.includes("duplicate column")) {
-            console.warn(`Skipping duplicate column in v${migration.version}: ${msg}`);
-          } else {
-            throw err;
-          }
-        }
-      }
-
-      await db.execute(
-        "INSERT OR IGNORE INTO _migrations (version, description) VALUES ($1, $2)",
-        [migration.version, migration.description],
-      );
-      await db.execute("COMMIT");
-    } catch (err) {
-      await db.execute("ROLLBACK").catch(() => {});
-      throw err;
-    }
+    // One real transaction on a connection of its own, waiting for the mail
+    // helper if it is writing. Never BEGIN/COMMIT through the SQL plugin: its
+    // pool can put them on different connections, and the app locks itself out.
+    await invoke("db_apply_migration", {
+      version: migration.version,
+      description: migration.description,
+      statements: splitStatements(migration.sql),
+    });
   }
 
   console.log("All migrations applied.");

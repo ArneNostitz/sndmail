@@ -108,9 +108,16 @@ pub async fn imap_fetch_new_uids(
 pub async fn imap_search_all_uids(
     config: ImapConfig,
     folder: String,
+    message_id: Option<String>,
 ) -> Result<Vec<u32>, String> {
     let mut session = imap_client::connect(&config).await?;
-    let uids = imap_client::search_all_uids(&mut session, &folder).await?;
+    let uids = match message_id {
+        Some(id) => {
+            let query = imap_client::message_id_query(&id);
+            imap_client::search_uids(&mut session, &folder, &query).await?
+        }
+        None => imap_client::search_all_uids(&mut session, &folder).await?,
+    };
     let _ = session.logout().await;
     Ok(uids)
 }

@@ -58,7 +58,7 @@ describe("buildSearchQuery", () => {
   });
 
   it("builds before: date filter", () => {
-    const ts = Math.floor(new Date(2024, 0, 15).getTime() / 1000);
+    const ts = new Date(2024, 0, 15).getTime();
     const parsed: ParsedSearchQuery = { freeText: "", before: ts };
     const { sql, params } = buildSearchQuery(parsed);
     expect(sql).toContain("m.date <");
@@ -66,7 +66,7 @@ describe("buildSearchQuery", () => {
   });
 
   it("builds after: date filter", () => {
-    const ts = Math.floor(new Date(2024, 5, 1).getTime() / 1000);
+    const ts = new Date(2024, 5, 1).getTime();
     const parsed: ParsedSearchQuery = { freeText: "", after: ts };
     const { sql, params } = buildSearchQuery(parsed);
     expect(sql).toContain("m.date >");
@@ -130,10 +130,10 @@ describe("buildSearchQuery", () => {
       const { sql, params } = buildSearchQuery({ freeText }, undefined, 2, { sort });
       const rankOrder = sort === "relevance" && freeText === "test" ? "rank ASC, " : "";
       expect(sql).toContain(
-        "LEFT JOIN threads search_thread ON search_thread.account_id = m.account_id AND search_thread.id = m.thread_id",
+        "LEFT JOIN threads search_thread ON search_thread.account_id = m.account_id AND search_thread.id = COALESCE(own_thread.merged_into, m.thread_id)",
       );
       expect(sql.replace(/\s+/g, " ").trim()).toContain(
-        `ORDER BY ${rankOrder}COALESCE(search_thread.last_message_at, m.date) ${direction}, m.account_id ASC, m.thread_id ASC, m.date DESC, m.id ASC LIMIT $${params.length}`,
+        `ORDER BY ${rankOrder}COALESCE(search_thread.last_message_at, m.date) ${direction}, m.account_id ASC, COALESCE(own_thread.merged_into, m.thread_id) ASC, m.date DESC, m.id ASC LIMIT $${params.length}`,
       );
       expect(params[params.length - 1]).toBe(2);
     });

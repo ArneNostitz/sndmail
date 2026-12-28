@@ -28,7 +28,8 @@ describe("SHORTCUTS", () => {
     for (const category of SHORTCUTS) {
       for (const item of category.items) {
         expect(item.id.trim().length).toBeGreaterThan(0);
-        expect(item.keys.trim().length).toBeGreaterThan(0);
+        expect(item.keys.length).toBeGreaterThan(0);
+        expect(item.keys.every((key) => key.trim())).toBe(true);
         expect(item.desc.trim().length).toBeGreaterThan(0);
       }
     }

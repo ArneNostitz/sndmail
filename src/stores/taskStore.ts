@@ -1,5 +1,17 @@
 import { create } from "zustand";
 import type { DbTask, TaskPriority } from "@/services/db/tasks";
+import type { TaskSelection } from "@/services/tasks/emailTask";
+
+/** Either a task to edit or the selected text to make one from. */
+export interface TaskDialogRequest {
+  key: number;
+  task?: DbTask;
+  selection?: TaskSelection;
+  /** Start in the date instead of the text. */
+  focusDue?: boolean;
+}
+
+let taskDialogKey = 0;
 
 export type TaskGroupBy = "none" | "priority" | "dueDate" | "tag";
 export type TaskFilterStatus = "all" | "incomplete" | "completed";
@@ -8,6 +20,11 @@ interface TaskState {
   tasks: DbTask[];
   threadTasks: DbTask[];
   selectedTaskId: string | null;
+  /** The task whose line to its email text is drawn. */
+  hoveredTaskId: string | null;
+  /** A task whose text the open email should scroll to. */
+  revealTask: DbTask | null;
+  taskDialog: TaskDialogRequest | null;
   incompleteCount: number;
   groupBy: TaskGroupBy;
   filterStatus: TaskFilterStatus;
@@ -20,6 +37,12 @@ interface TaskState {
   updateTaskInStore: (id: string, updates: Partial<DbTask>) => void;
   removeTask: (id: string) => void;
   setSelectedTaskId: (id: string | null) => void;
+  setHoveredTaskId: (id: string | null) => void;
+  /** Draw a task's line for a moment, as if it were hovered. */
+  flashTask: (id: string, ms: number) => void;
+  requestReveal: (task: DbTask | null) => void;
+  openTaskDialog: (request: Omit<TaskDialogRequest, "key">) => void;
+  closeTaskDialog: () => void;
   setIncompleteCount: (count: number) => void;
   setGroupBy: (groupBy: TaskGroupBy) => void;
   setFilterStatus: (status: TaskFilterStatus) => void;
@@ -27,10 +50,13 @@ interface TaskState {
   setSearchQuery: (query: string) => void;
 }
 
-export const useTaskStore = create<TaskState>((set) => ({
+export const useTaskStore = create<TaskState>((set, get) => ({
   tasks: [],
   threadTasks: [],
   selectedTaskId: null,
+  hoveredTaskId: null,
+  revealTask: null,
+  taskDialog: null,
   incompleteCount: 0,
   groupBy: "none",
   filterStatus: "incomplete",
@@ -74,6 +100,18 @@ export const useTaskStore = create<TaskState>((set) => ({
       };
     }),
   setSelectedTaskId: (selectedTaskId) => set({ selectedTaskId }),
+  setHoveredTaskId: (hoveredTaskId) => set({ hoveredTaskId }),
+  flashTask: (id, ms) => {
+    set({ hoveredTaskId: id });
+    setTimeout(() => {
+      if (get().hoveredTaskId === id) set({ hoveredTaskId: null });
+    }, ms);
+  },
+  // Copied so asking twice for the same task is two requests. A task made
+  // from a whole conversation has no text to go to.
+  requestReveal: (task) => set({ revealTask: task?.source_anchor ? { ...task } : null }),
+  openTaskDialog: (request) => set({ taskDialog: { ...request, key: ++taskDialogKey } }),
+  closeTaskDialog: () => set({ taskDialog: null }),
   setIncompleteCount: (incompleteCount) => set({ incompleteCount }),
   setGroupBy: (groupBy) => set({ groupBy }),
   setFilterStatus: (status) => set({ filterStatus: status }),

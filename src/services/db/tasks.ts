@@ -11,11 +11,17 @@ export interface DbTask {
   is_completed: number;
   completed_at: number | null;
   due_date: number | null;
+  /** 1: due at that moment. 0: any time that day. See services/tasks/taskDue.ts */
+  due_has_time: number;
   /** "task" or "reminder" — a follow-up that grew a bell. */
   kind: TaskKind;
   parent_id: string | null;
   thread_id: string | null;
   thread_account_id: string | null;
+  /** The message whose text the task was made from, when it was. */
+  source_message_id: string | null;
+  /** That text, as the JSON of a `TextAnchor`. */
+  source_anchor: string | null;
   sort_order: number;
   recurrence_rule: string | null;
   next_recurrence_at: number | null;
@@ -62,15 +68,12 @@ export async function getTaskThreadIds(
   if (accountIds.length === 0 || threadIds.length === 0) return new Set();
   const db = await getDb();
   const accountPlaceholders = accountIds.map((_, i) => `$${i + 1}`).join(",");
-  const threadPlaceholders = threadIds
-    .map((_, i) => `$${accountIds.length + i + 1}`)
-    .join(",");
   const rows = await db.select<{ thread_id: string }[]>(
     `SELECT DISTINCT thread_id FROM tasks
      WHERE is_completed = 0 AND thread_id IS NOT NULL
        AND thread_account_id IN (${accountPlaceholders})
-       AND thread_id IN (${threadPlaceholders})`,
-    [...accountIds, ...threadIds],
+       AND thread_id IN (SELECT value FROM json_each($${accountIds.length + 1}))`,
+    [...accountIds, JSON.stringify(threadIds)],
   );
   return new Set(rows.map((r) => r.thread_id));
 }
@@ -96,6 +99,21 @@ export async function getTasksForThread(
   );
 }
 
+/** Tasks of a conversation that spans several threads, as a merged one does. */
+export async function getTasksForThreads(
+  accountId: string,
+  threadIds: string[],
+): Promise<DbTask[]> {
+  if (threadIds.length === 0) return [];
+  const db = await getDb();
+  const placeholders = threadIds.map((_, i) => `$${i + 2}`).join(", ");
+  return db.select<DbTask[]>(
+    `SELECT * FROM tasks WHERE thread_account_id = $1 AND thread_id IN (${placeholders})
+     ORDER BY is_completed ASC, sort_order ASC, created_at DESC`,
+    [accountId, ...threadIds],
+  );
+}
+
 export async function getSubtasks(parentId: string): Promise<DbTask[]> {
   const db = await getDb();
   return db.select<DbTask[]>(
@@ -113,9 +131,13 @@ export async function insertTask(task: {
   description?: string | null;
   priority?: TaskPriority;
   dueDate?: number | null;
+  /** False for a whole day, `dueDate` then being its local midnight. */
+  dueHasTime?: boolean;
   parentId?: string | null;
   threadId?: string | null;
   threadAccountId?: string | null;
+  sourceMessageId?: string | null;
+  sourceAnchor?: string | null;
   sortOrder?: number;
   recurrenceRule?: string | null;
   tagsJson?: string;
@@ -124,8 +146,8 @@ export async function insertTask(task: {
   const db = await getDb();
   const id = task.id ?? crypto.randomUUID();
   await db.execute(
-    `INSERT INTO tasks (id, account_id, title, description, priority, due_date, parent_id, thread_id, thread_account_id, sort_order, recurrence_rule, tags_json, kind)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+    `INSERT INTO tasks (id, account_id, title, description, priority, due_date, parent_id, thread_id, thread_account_id, sort_order, recurrence_rule, tags_json, kind, source_message_id, source_anchor, due_has_time)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
     [
       id,
       task.accountId,
@@ -140,6 +162,9 @@ export async function insertTask(task: {
       task.recurrenceRule ?? null,
       task.tagsJson ?? "[]",
       task.kind ?? "task",
+      task.sourceMessageId ?? null,
+      task.sourceAnchor ?? null,
+      task.dueDate && (task.dueHasTime ?? true) ? 1 : 0,
     ],
   );
   return id;
@@ -152,6 +177,7 @@ export async function updateTask(
     description?: string | null;
     priority?: TaskPriority;
     dueDate?: number | null;
+    dueHasTime?: boolean;
     sortOrder?: number;
     recurrenceRule?: string | null;
     nextRecurrenceAt?: number | null;
@@ -178,6 +204,10 @@ export async function updateTask(
   if (updates.dueDate !== undefined) {
     sets.push(`due_date = $${idx++}`);
     params.push(updates.dueDate);
+  }
+  if (updates.dueHasTime !== undefined) {
+    sets.push(`due_has_time = $${idx++}`);
+    params.push(updates.dueHasTime ? 1 : 0);
   }
   if (updates.sortOrder !== undefined) {
     sets.push(`sort_order = $${idx++}`);

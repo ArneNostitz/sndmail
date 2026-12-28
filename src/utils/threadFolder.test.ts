@@ -21,16 +21,11 @@ describe("threadFolder", () => {
     expect(threadFolder(["SENT", "INBOX"]).id).toBe("inbox");
   });
 
-  it("names a user label when the thread is filed under one", () => {
-    const names = new Map([["Label_12", "Receipts"]]);
-    expect(threadFolder(["Label_12", "STARRED"], names)).toEqual({ id: "label", name: "Receipts" });
-  });
-
   it("ignores markers and categories that are not a place", () => {
     expect(threadFolder(["STARRED", "IMPORTANT", "CATEGORY_PROMOTIONS"]).id).toBe("archive");
   });
 
-  it("calls an unknown label archived when it has no name to show", () => {
+  it("calls a thread with only a user label archived", () => {
     expect(threadFolder(["Label_99"])).toEqual({ id: "archive", name: "Archive" });
   });
 

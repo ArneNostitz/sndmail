@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
-import { ChatThread, isOwnMessage } from "./ChatThread";
+import { ChatThread } from "./ChatThread";
 import type { DbMessage } from "@/services/db/messages";
 
 // The message body renders a sandboxed iframe and fetches attachments —
@@ -61,20 +61,6 @@ function makeMessage(overrides: Partial<DbMessage> = {}): DbMessage {
 
 const own = new Set(["me@example.com"]);
 
-describe("isOwnMessage", () => {
-  it("matches the user's own address case-insensitively", () => {
-    expect(isOwnMessage(makeMessage({ from_address: "ME@Example.com" }), own)).toBe(true);
-  });
-
-  it("does not match the other side", () => {
-    expect(isOwnMessage(makeMessage(), own)).toBe(false);
-  });
-
-  it("does not match a message with no sender", () => {
-    expect(isOwnMessage(makeMessage({ from_address: null }), own)).toBe(false);
-  });
-});
-
 describe("ChatThread", () => {
   const messages = [
     makeMessage({ id: "m1", from_address: "sam@example.com", from_name: "Sam" }),
@@ -89,6 +75,13 @@ describe("ChatThread", () => {
     expect(rows[0]!.className).toContain("mr-[25px]");
     expect(rows[1]!.className).toContain("border-l-2");
     expect(rows[1]!.className).toContain("ml-[25px]");
+  });
+
+  it("puts mail a server sent in the user's name on the other side", () => {
+    const { container } = render(
+      <ChatThread messages={[makeMessage({ from_address: "me@example.com", sent_by_me: 0 })]} ownAddresses={own} blockImages={false} />,
+    );
+    expect(container.querySelector("[data-message-id]")!.className).toContain("border-r-2");
   });
 
   it("keeps every message at the full width of the pane", () => {

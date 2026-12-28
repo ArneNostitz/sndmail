@@ -1,16 +1,16 @@
 import { create } from "zustand";
 
 /**
- * Whether instant delivery is actually live for an account.
+ * Whether an account's push connection is up. Nothing else brings new mail,
+ * so a "failed" one has to be visible.
  *
- * "off"        — the setting is off, or the account cannot idle at all
- * "connecting" — a watcher has been asked for and has not reported back
+ * "off"        — nothing watches the account (yet)
+ * "connecting" — being dialled, or dropped and about to be dialled again
  * "connected"  — the server is holding our IDLE connection open
- * "failed"     — the last attempt was refused; the timer covers the account
+ * "failed"     — refused, or unreachable several times in a row
  *
- * The setting being on says nothing about any of this — a Gmail account
- * authorised without the mail scope is refused every time — so the state is
- * driven by what the Rust watcher reports, not by what was requested.
+ * Driven by what the watcher reports: the background helper through
+ * `worker_push_status`, or the in-app watcher through its events.
  */
 export type IdleState = "off" | "connecting" | "connected" | "failed";
 
@@ -39,13 +39,13 @@ export const useIdleStatusStore = create<IdleStatusStore>((set) => ({
 export function describeIdleState(state: IdleState | undefined): string {
   switch (state) {
     case "connected":
-      return "Instant delivery on";
+      return "New mail arrives instantly";
     case "connecting":
       return "Connecting…";
     case "failed":
-      return "Checking on a timer";
+      return "Not receiving new mail";
     default:
-      return "Instant delivery off";
+      return "Not connected";
   }
 }
 
@@ -55,8 +55,17 @@ export function describeIdleState(state: IdleState | undefined): string {
  */
 export function explainIdleFailure(reason: string | undefined): string {
   if (!reason) return "The server refused the connection.";
+  if (/credential unavailable/i.test(reason)) {
+    return "sndmail could not unlock the stored login for this account.";
+  }
   if (/AUTHENTICATIONFAILED|invalid credentials|auth/i.test(reason)) {
-    return "The server refused the login. For Gmail this means the account needs re-authorising to grant IMAP access.";
+    return "The server refused the login. A Gmail account needs to be re-authorized, any other account needs its password checked.";
+  }
+  if (/not support IMAP IDLE/i.test(reason)) {
+    return "This server cannot push new mail. Use refresh to fetch it.";
+  }
+  if (/network unavailable|provider unavailable/i.test(reason)) {
+    return "The mail server cannot be reached. sndmail keeps trying.";
   }
   if (/timed out|timeout/i.test(reason)) {
     return "The server did not answer in time.";

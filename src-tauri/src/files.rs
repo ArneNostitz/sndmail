@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 /// Strip path separators and control characters so a hostile attachment
 /// filename cannot escape the destination directory.
-fn sanitize_filename(name: &str, fallback: &str) -> String {
+pub(crate) fn sanitize_filename(name: &str, fallback: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| match c {

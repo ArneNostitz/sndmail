@@ -163,12 +163,14 @@ export async function imapFetchNewUids(
 /**
  * Search for all UIDs in a folder using UID SEARCH ALL.
  * Returns real UIDs — avoids the sparse UID gap problem with generateUidRange.
+ * With `messageId`, only the messages carrying that Message-ID header.
  */
 export async function imapSearchAllUids(
   config: ImapConfig,
-  folder: string
+  folder: string,
+  messageId?: string
 ): Promise<number[]> {
-  return invoke<number[]>('imap_search_all_uids', { config, folder });
+  return invoke<number[]>('imap_search_all_uids', { config, folder, messageId: messageId ?? null });
 }
 
 /**

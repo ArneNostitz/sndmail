@@ -23,6 +23,7 @@ mod semantic_search;
 mod semantic_vectors;
 mod smtp;
 mod task_apps;
+mod window_frame;
 #[path = "worker/login.rs"]
 mod worker_login;
 #[path = "worker/profiles.rs"]
@@ -495,6 +496,11 @@ pub fn run() {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.set_decorations(false);
                 }
+            }
+
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                window_frame::restore(&window);
             }
 
             // Start hidden in tray if launched with --hidden (autostart)

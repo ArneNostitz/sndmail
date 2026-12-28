@@ -1433,6 +1433,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         description:
           "Closing the window hides sndmail in the tray; choose Quit to close the main app. On macOS, the Background mail helper starts at login and keeps syncing after you quit sndmail. Toggle it in Settings > Accounts; changing the setting relaunches the app to transfer sync ownership.",
         tips: [
+          { text: "On macOS, sndmail opens at the size and place where you left the window." },
           { text: "Right-click the tray icon to show the window, check mail, or quit sndmail." },
           { text: "Background mail helper is enabled by default on macOS and starts at login." },
           { text: "The helper keeps syncing after the main app quits; disable it in Settings > Accounts." },

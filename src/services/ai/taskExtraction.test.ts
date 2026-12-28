@@ -47,12 +47,13 @@ beforeEach(() => {
 describe("taskExtraction", () => {
   it("parses valid JSON response", async () => {
     vi.mocked(extractTaskFromThread).mockResolvedValue(
-      '{"title": "Review document", "description": "Review the attached doc", "dueDate": 1735689600, "priority": "high"}',
+      '{"title": "Review document", "description": "Review the attached doc", "dueDate": "2026-12-30T15:30", "priority": "high"}',
     );
     const result = await extractTask("t1", "acc1", [makeMessage()]);
     expect(result.title).toBe("Review document");
     expect(result.description).toBe("Review the attached doc");
-    expect(result.dueDate).toBe(1735689600);
+    expect(result.dueDate).toBe(new Date(2026, 11, 30, 15, 30).getTime() / 1000);
+    expect(result.dueHasTime).toBe(true);
     expect(result.priority).toBe("high");
   });
 

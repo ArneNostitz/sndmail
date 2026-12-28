@@ -28,6 +28,13 @@ import { InlineReply } from "./InlineReply";
 import { ContactSidebar, DetailsPlaceholder } from "./ContactSidebar";
 import { ResizableDetailsPane } from "@/components/layout/ResizableDetailsPane";
 import { TaskSidebar } from "@/components/tasks/TaskSidebar";
+import { ThreadTasksSection } from "@/components/tasks/ThreadTasksSection";
+import { SubjectWithTodos } from "@/components/tasks/SubjectWithTodos";
+import { TodoLinkLines } from "@/components/tasks/TodoLinkLines";
+import { useThreadTodos } from "@/hooks/useThreadTodos";
+import { useRevealTodo } from "@/hooks/useRevealTodo";
+import { useTaskStore } from "@/stores/taskStore";
+import { SHOW_TODO_EVENT } from "@/services/tasks/taskSource";
 import { AiTaskExtractDialog } from "@/components/tasks/AiTaskExtractDialog";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { MessageSkeleton } from "@/components/ui/Skeleton";
@@ -484,8 +491,30 @@ export function ThreadView({ thread }: ThreadViewProps) {
       threadId: msg.thread_id,
       text: request.text,
       contextMenu: request.contextMenu,
+      messageId: msg.id,
+      rfcMessageId: msg.message_id_header,
+      getAnchor: request.getAnchor,
     });
   }, [openMenu]);
+
+  // Tasks made from this conversation: marked in the text, listed beside it
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const todoThreadIds = useMemo(() => [thread.id, ...mergedIds], [thread.id, mergedIds]);
+  useThreadTodos(threadAccountId, todoThreadIds, messages);
+  const revealTask = useTaskStore((s) => s.revealTask);
+  const revealHere = !loading && !!revealTask && revealTask.thread_account_id === threadAccountId &&
+    !!revealTask.thread_id && todoThreadIds.includes(revealTask.thread_id);
+  useRevealTodo(rootRef, revealHere ? revealTask : null, () => useTaskStore.getState().requestReveal(null));
+
+  // A task just made, or its text clicked, needs a list open to be seen in
+  useEffect(() => {
+    const handler = () => {
+      const ui = useUIStore.getState();
+      if (!ui.contactSidebarVisible && !ui.taskSidebarVisible) ui.setContactSidebarVisible(true);
+    };
+    window.addEventListener(SHOW_TODO_EVENT, handler);
+    return () => window.removeEventListener(SHOW_TODO_EVENT, handler);
+  }, []);
 
   const handleExport = useCallback(async () => {
     if (messages.length === 0) return;
@@ -569,7 +598,8 @@ export function ThreadView({ thread }: ThreadViewProps) {
   const peerName = pinnedPeer?.name ?? (peerMessage ? peerMessage.from_name : null);
 
   return (
-    <div className="flex h-full w-full min-w-0 flex-1 @container relative">
+    <div ref={rootRef} className="flex h-full w-full min-w-0 flex-1 @container relative">
+      <TodoLinkLines rootRef={rootRef} />
       <div className="flex flex-col flex-1 min-w-0">
         {/* Unified action bar */}
         <ActionBar
@@ -623,7 +653,11 @@ export function ThreadView({ thread }: ThreadViewProps) {
         <div className="px-5 py-4 border-b border-border-secondary flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h1 className="text-xl font-semibold tracking-tight text-text-primary flex items-center gap-2">
-              {thread.subject ?? "(No subject)"}
+              <SubjectWithTodos
+                subject={thread.subject}
+                accountId={threadAccountId}
+                threadId={thread.id}
+              />
               {thread.isMuted && (
                 <Tooltip content="Muted"><span className="text-text-secondary shrink-0" >
                   <VolumeX size={16} />
@@ -756,6 +790,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
             onClick={toggleContactSidebar}
           />
           <ResizableDetailsPane>
+            <ThreadTasksSection accountId={threadAccountId}>
             <ContactSidebar
               email={peerAddress}
               name={peerName}
@@ -764,12 +799,15 @@ export function ThreadView({ thread }: ThreadViewProps) {
               ownAddresses={ownAddresses}
               onClose={toggleContactSidebar}
             />
+            </ThreadTasksSection>
           </ResizableDetailsPane>
         </>
       )}
       {contactSidebarVisible && (!peerAddress || !threadAccountId) && (
         <ResizableDetailsPane>
-          <DetailsPlaceholder onClose={toggleContactSidebar} />
+          <ThreadTasksSection accountId={threadAccountId}>
+            <DetailsPlaceholder onClose={toggleContactSidebar} />
+          </ThreadTasksSection>
         </ResizableDetailsPane>
       )}
 

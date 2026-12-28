@@ -5,6 +5,9 @@ import type { DbAttachment } from "@/services/db/attachments";
 import type { MessageScanResult } from "@/utils/phishingDetector";
 import { useComposerStore } from "@/stores/composerStore";
 import { dispatchEmailNavigation } from "@/services/links/emailNavigation";
+import { act } from "@testing-library/react";
+import { useTaskStore } from "@/stores/taskStore";
+import type { DbTask } from "@/services/db/tasks";
 
 // Mock dependencies
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -165,11 +168,11 @@ describe("EmailRenderer", () => {
     doc.dispatchEvent(event);
 
     expect(event.defaultPrevented).toBe(true);
-    expect(onSelectionContextMenu).toHaveBeenCalledWith({
+    expect(onSelectionContextMenu).toHaveBeenCalledWith(expect.objectContaining({
       position: { x: 24, y: 32 },
       text: "Follow up with the venue",
       contextMenu: true,
-    });
+    }));
   });
 
   it("offers task actions as soon as email text is selected", () => {
@@ -191,10 +194,10 @@ describe("EmailRenderer", () => {
 
     doc.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 18, clientY: 26 }));
 
-    expect(onSelectionContextMenu).toHaveBeenCalledWith({
+    expect(onSelectionContextMenu).toHaveBeenCalledWith(expect.objectContaining({
       position: { x: 18, y: 26 },
       text: "Send the signed contract today",
-    });
+    }));
   });
 
   it("offers task actions when the iframe reports a selection change", () => {
@@ -217,10 +220,48 @@ describe("EmailRenderer", () => {
 
     doc.dispatchEvent(new Event("selectionchange"));
 
-    expect(onSelectionContextMenu).toHaveBeenCalledWith({
+    expect(onSelectionContextMenu).toHaveBeenCalledWith(expect.objectContaining({
       position: { x: 12, y: 12 },
       text: "Confirm the appointment for Tuesday",
-    });
+    }));
+  });
+
+  it("marks the text of a task without rewriting the document, and links both ways", () => {
+    const html = "<p>Please <b>sign the</b> contract today</p>";
+    const onSelectionContextMenu = vi.fn();
+    const { container } = render(
+      <EmailRenderer html={html} text={null} accountId="a" messageId="m" onSelectionContextMenu={onSelectionContextMenu} />,
+    );
+    const doc = container.querySelector("iframe")!.contentDocument!;
+    const paragraph = doc.querySelector("p")!;
+    const range = doc.createRange();
+    range.setStart(doc.querySelector("b")!.firstChild!, 0);
+    range.setEnd(paragraph.lastChild!, " contract".length);
+    doc.getSelection()!.removeAllRanges();
+    doc.getSelection()!.addRange(range);
+    doc.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    const anchor = onSelectionContextMenu.mock.lastCall![0].getAnchor();
+    expect(anchor).toMatchObject({ text: "sign the contract", prefix: "Please", suffix: "today" });
+
+    const task = {
+      id: "t1", thread_account_id: "a", source_message_id: "m",
+      source_anchor: JSON.stringify(anchor), is_completed: 0,
+    } as DbTask;
+    act(() => useTaskStore.getState().setThreadTasks([task]));
+    const marks = [...doc.querySelectorAll<HTMLElement>('mark[data-sndmail-todo="t1"]')];
+    expect(marks.map((mark) => mark.textContent).join("")).toBe("sign the contract");
+    expect(doc.querySelector("p")).toBe(paragraph);
+    expect(doc.getSelection()!.toString()).toBe("");
+
+    marks[0]!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    expect(useTaskStore.getState().hoveredTaskId).toBe("t1");
+    marks[0]!.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: paragraph }));
+    expect(useTaskStore.getState().hoveredTaskId).toBeNull();
+    marks[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(useTaskStore.getState().selectedTaskId).toBe("t1");
+
+    act(() => useTaskStore.getState().setThreadTasks([]));
+    expect(paragraph.outerHTML).toBe(html);
   });
 
   it("blocks email scripts through CSP before message markup and preserves link destinations", () => {

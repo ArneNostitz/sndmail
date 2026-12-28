@@ -1,3 +1,4 @@
+import { dayInput } from "@/services/tasks/taskDue";
 import { getActiveProvider } from "./providerManager";
 import { getAiCache, setAiCache } from "@/services/db/aiCache";
 import { AiError, isTemporaryProviderUnavailableMessage } from "./errors";
@@ -241,7 +242,10 @@ export async function extractTaskFromThread(
   const emailBudget = Math.max(0, 6000 - selected.length);
   const combined = `<email_content>Subject: ${subject}\n\n${formatted}</email_content>`
     .slice(0, emailBudget) + selected;
-  return callAi(EXTRACT_TASK_PROMPT, combined);
+  // "By Friday" means nothing to a model that does not know the date
+  const today = new Date();
+  const weekday = today.toLocaleDateString("en-US", { weekday: "long" });
+  return callAi(`${EXTRACT_TASK_PROMPT}\n\nToday is ${weekday}, ${dayInput(today)}.`, combined);
 }
 
 export async function testConnection(): Promise<boolean> {

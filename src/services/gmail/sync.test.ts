@@ -49,7 +49,7 @@ vi.mock("@/services/gmail/sentPrune", () => ({
 }));
 vi.mock("@/services/threading/threadLinker", () => ({
   linkSplitThreads: vi.fn(() => Promise.resolve(0)),
-  linkThreadsBySubject: vi.fn(() => Promise.resolve(0)),
+  linkThreadsByPeople: vi.fn(() => Promise.resolve(0)),
 }));
 vi.mock("@/services/ai/categorizationManager", () => ({
   categorizeNewThreads: vi.fn(),

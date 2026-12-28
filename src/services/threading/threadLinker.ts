@@ -67,6 +67,12 @@ export async function linkSplitThreads(accountId: string): Promise<number> {
 
   if (links.length === 0) return 0;
 
+  return foldLinked(accountId, links, "header");
+}
+
+/** Merge every group of conversations the links tie together. */
+async function foldLinked(accountId: string, links: CrossLink[], reason: "header" | "subject"): Promise<number> {
+  const db = await getDb();
   const roots = [...new Set(links.flatMap((link) => [link.child_root, link.parent_root]))];
   const conversations = await db.select<Conversation[]>(
     `SELECT t.id, t.last_message_at,
@@ -88,7 +94,7 @@ export async function linkSplitThreads(accountId: string): Promise<number> {
   for (const [target, ...sources] of connected(conversations.map((c) => c.id), links)) {
     if (!target || sources.length === 0) continue;
     try {
-      await mergeThreads(accountId, target, sources, "header");
+      await mergeThreads(accountId, target, sources, reason);
       merged += sources.length;
     } catch (err) {
       console.error("Failed to rejoin split threads:", err);
@@ -146,180 +152,149 @@ const SUBJECT_MATCH_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 /** Subjects too generic to join two threads on their own. */
 const GENERIC_SUBJECT = /^(hi|hello|hey|hallo|servus|moin|thanks|danke|fyi|info|update|invoice|rechnung|reminder|erinnerung|newsletter|question|frage|)$/i;
 
-export interface SubjectCandidate {
-  id: string;
-  subject: string | null;
-  last_message_at: number;
-  peers: string | null;
-  /** Messages in the thread written by the user. */
-  own_count: number;
-  /** Messages in the thread written by anyone else. */
-  foreign_count: number;
+/** One email, as far as the people on it are concerned. */
+export interface PeopleMail {
+  from_address: string | null;
+  to_addresses: string | null;
+  cc_addresses: string | null;
+  date: number;
+  /** Whether the user really sent it, see `isSentByMe`. */
+  mine: number;
 }
+
+/** Everyone on the emails of one conversation that carry the same subject. */
+export interface Correspondence {
+  /** Who wrote, the user left out. */
+  authors: Set<string>;
+  /** Who a mail by somebody else went to, in To or Cc. */
+  recipients: Set<string>;
+  /** Who the user wrote to. */
+  writtenTo: Set<string>;
+  first: number;
+  last: number;
+}
+
+/** Senders nobody corresponds with, whatever they put in To or Cc. */
+const AUTOMATIC = /(^|[._+-])(no[._-]?reply|do[._-]?not[._-]?reply|notifications?|mailer-daemon|newsletter)([._+-]|@)/i;
+
+export function correspondence(mails: PeopleMail[], own: ReadonlySet<string>): Correspondence {
+  const result: Correspondence = {
+    authors: new Set(), recipients: new Set(), writtenTo: new Set(), first: Infinity, last: -Infinity,
+  };
+  for (const mail of mails) {
+    const from = normalizeEmail(mail.from_address ?? "");
+    // A server that sends in the user's name, such as a login mail, is nobody
+    if (!mail.mine && own.has(from)) continue;
+    result.first = Math.min(result.first, mail.date);
+    result.last = Math.max(result.last, mail.date);
+    const isPerson = (address: string) => address !== "" && !own.has(address) && !AUTOMATIC.test(address);
+    if (!mail.mine && isPerson(from)) result.authors.add(from);
+    for (const header of [mail.to_addresses, mail.cc_addresses]) {
+      for (const address of extractEmailAddresses(header).map(normalizeEmail)) {
+        // A newsletter often names itself as the recipient
+        if (address === from || !isPerson(address)) continue;
+        result.recipients.add(address);
+        if (mail.mine) result.writtenTo.add(address);
+      }
+    }
+  }
+  return result;
+}
+
+/** From this many people besides the user on, a mail is a group mail. */
+const GROUP_SIZE = 2;
+
+const overlap = (a: Set<string>, b: Set<string>) => [...a].filter((person) => b.has(person)).length;
 
 /**
- * Whether two same-subject threads are one conversation.
+ * Whether two same-subject threads are one conversation, going by who is on
+ * them. From, To and Cc count alike: people move between those fields with
+ * every answer.
  *
- * Both sides need the user *and* someone else. "The user wrote in it" alone
- * was not enough: a magic-link mail arrives *from the user's own address*
- * (the sender rewrites it), so every "Dein MatchMii-Login" counted as the
- * user's own words and the rule folded them together a second time. A
- * thread with only the user's address in it — however many messages — is a
- * notification stream, not an exchange.
+ * Any of these says so:
+ * - somebody wrote in one and is written to in the other,
+ * - the user wrote to the same person in both,
+ * - both went to the same group, give or take a few people.
+ *
+ * A stream of notifications passes none of them. It repeats its subject and its
+ * sender, but goes to the user alone, and nobody writes back. Earlier rules
+ * that only asked for a shared correspondent folded 243 login codes and
+ * booking receipts into one.
  */
-export function qualifiesForSubjectMerge(
-  target: SubjectCandidate,
-  candidate: SubjectCandidate,
-  own: Set<string>,
-  windowMs: number = SUBJECT_MATCH_WINDOW_MS,
-): boolean {
-  const isExchange = (t: SubjectCandidate) => t.own_count > 0 && t.foreign_count > 0;
-  if (!isExchange(target) || !isExchange(candidate)) return false;
-  if (Math.abs(candidate.last_message_at - target.last_message_at) > windowMs) return false;
-  // The shared correspondent has to be someone other than the user — the
-  // user is on every thread they are in, so counting them made any two of
-  // their exchanges look like one
-  const others = (t: SubjectCandidate) =>
-    (t.peers ?? "").split(",").filter((p) => p && !own.has(p));
-  const targetPeers = new Set(others(target));
-  return others(candidate).some((peer) => targetPeers.has(peer));
-}
-
-/**
- * Join threads that share a normalised subject and a correspondent.
- *
- * The headers do not always link — a client can start a fresh Message-ID
- * chain, and then only the subject and the people on it say the exchange
- * continued. Deliberately narrower than it could be: the subject has to match
- * exactly once decoration is stripped, the two must be within a month, a bare
- * "Hallo" never qualifies — and the user must have written in both.
- *
- * That last one is what separates a conversation from a stream of
- * notifications. "Dein MatchMii-Login" arrives with the same subject from the
- * same sender every time, and a shared-correspondent test is trivially true
- * for it; the first version of this rule folded 243 such threads, login codes
- * and booking receipts among them, into their oldest sibling. Something the
- * user replied to is a conversation. Something that merely repeats is not.
- */
-export async function linkThreadsBySubject(accountId: string): Promise<number> {
-  const db = await getDb();
-
-  const own = await ownAddressesFor(accountId);
-  if (own.length === 0) return 0;
-  const ownSet = new Set(own);
-  const ownPlaceholders = own.map((_, i) => `$${i + 2}`).join(", ");
-
-  const rows = await db.select<SubjectCandidate[]>(
-    `SELECT t.id, t.subject, t.last_message_at,
-            (SELECT GROUP_CONCAT(DISTINCT LOWER(m.from_address))
-             FROM messages m
-             WHERE m.account_id = t.account_id AND m.thread_id = t.id) AS peers,
-            (SELECT COUNT(*) FROM messages m
-             WHERE m.account_id = t.account_id AND m.thread_id = t.id
-               AND ${sentByMeSql("m", ownPlaceholders)}) AS own_count,
-            (SELECT COUNT(*) FROM messages m
-             WHERE m.account_id = t.account_id AND m.thread_id = t.id
-               AND NOT ${sentByMeSql("m", ownPlaceholders)}) AS foreign_count
-     FROM threads t
-     WHERE t.account_id = $1 AND t.merged_into IS NULL AND t.subject IS NOT NULL
-       AND COALESCE(t.merged_by, '') <> 'separated'
-     ORDER BY t.last_message_at ASC`,
-    [accountId, ...own],
-  );
-
-  return mergeBySubject(accountId, rows, (a, b) => qualifiesForSubjectMerge(a, b, ownSet));
-}
-
-/** How many people besides the user make a mail a group mail. */
-const GROUP_SIZE = 5;
-
-export interface GroupMailCandidate {
-  id: string;
-  subject: string | null;
-  last_message_at: number;
-  /** Everyone who wrote in it, comma-separated. */
-  authors: string | null;
-  /** Everyone it went to, as raw headers. */
-  recipients: string | null;
-}
-
-/**
- * Whether two same-subject threads are one round of group mail.
- *
- * Somebody sends the same mail to the same people twice, and each copy gets
- * its own answers. The user need not have written anything, so what tells it
- * from a notification stream is the people: both went to the same group, the
- * same person wrote in both, and in both somebody else answered.
- */
-export function qualifiesForGroupMerge(
-  target: GroupMailCandidate,
-  candidate: GroupMailCandidate,
-  own: Set<string>,
-): boolean {
-  if (Math.abs(candidate.last_message_at - target.last_message_at) > SUBJECT_MATCH_WINDOW_MS) return false;
-  const people = (list: string | null) =>
-    new Set(extractEmailAddresses(list).map(normalizeEmail).filter((address) => !own.has(address)));
-  const [authorsA, authorsB] = [people(target.authors), people(candidate.authors)];
-  if (authorsA.size < 2 || authorsB.size < 2) return false;
-  if (![...authorsA].some((author) => authorsB.has(author))) return false;
-
-  const groupA = new Set([...authorsA, ...people(target.recipients)]);
-  const groupB = new Set([...authorsB, ...people(candidate.recipients)]);
-  const shared = [...groupA].filter((person) => groupB.has(person)).length;
+export function isSameConversation(a: Correspondence, b: Correspondence): boolean {
+  if (Math.max(a.first, b.first) - Math.min(a.last, b.last) > SUBJECT_MATCH_WINDOW_MS) return false;
+  if (overlap(a.authors, b.recipients) > 0 || overlap(b.authors, a.recipients) > 0) return true;
+  if (overlap(a.writtenTo, b.writtenTo) > 0) return true;
+  const groupA = new Set([...a.authors, ...a.recipients]);
+  const groupB = new Set([...b.authors, ...b.recipients]);
+  const shared = overlap(groupA, groupB);
   return shared >= GROUP_SIZE && shared >= 0.75 * Math.max(groupA.size, groupB.size);
 }
 
-/** Join a group mail that was sent twice. See `qualifiesForGroupMerge`. */
-export async function linkGroupMail(accountId: string): Promise<number> {
+/**
+ * Join threads that have the same subject and the same people on them.
+ *
+ * The headers do not always link: a client can start a fresh Message-ID chain,
+ * and somebody can send the same mail to a group twice. Then only the subject
+ * and the people say that it is one conversation. The subject has to match
+ * exactly once decoration is stripped, the two must be within a month, and a
+ * bare "Hallo" never qualifies.
+ */
+export async function linkThreadsByPeople(accountId: string): Promise<number> {
+  const own = await ownAddressesFor(accountId);
+  if (own.length === 0) return 0;
   const db = await getDb();
-  const own = new Set(await ownAddressesFor(accountId));
-  const recipients = "COALESCE(m.to_addresses, '') || ',' || COALESCE(m.cc_addresses, '')";
-  // Counting the @ first keeps all other mail from being sent over
-  const rows = await db.select<GroupMailCandidate[]>(
-    `SELECT t.id, t.subject, t.last_message_at,
-            GROUP_CONCAT(m.from_address) AS authors,
-            GROUP_CONCAT(${recipients}) AS recipients
+
+  const threads = await db.select<{ id: string; root: string; subject: string }[]>(
+    `SELECT t.id, COALESCE(t.merged_into, t.id) AS root, t.subject
      FROM threads t
-     JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id AND m.is_read_receipt = 0
-     WHERE t.account_id = $1 AND t.merged_into IS NULL AND t.subject IS NOT NULL
+     WHERE t.account_id = $1 AND t.subject IS NOT NULL
        AND COALESCE(t.merged_by, '') <> 'separated'
        AND NOT EXISTS (SELECT 1 FROM thread_labels tl WHERE tl.account_id = t.account_id
-                         AND tl.thread_id = t.id AND tl.label_id IN ('TRASH', 'SPAM', 'DRAFT'))
-     GROUP BY t.id
-     HAVING COUNT(*) > 1
-        AND MAX(LENGTH(${recipients}) - LENGTH(REPLACE(${recipients}, '@', ''))) >= ${GROUP_SIZE}
-     ORDER BY t.last_message_at ASC`,
+                         AND tl.thread_id = t.id AND tl.label_id IN ('TRASH', 'SPAM', 'DRAFT'))`,
     [accountId],
   );
-  return mergeBySubject(accountId, rows, (a, b) => qualifiesForGroupMerge(a, b, own));
-}
-
-/** Fold each thread into the oldest one with its subject, where `qualifies` agrees. */
-async function mergeBySubject<T extends { id: string; subject: string | null }>(
-  accountId: string,
-  rows: T[],
-  qualifies: (target: T, candidate: T) => boolean,
-): Promise<number> {
-  const groups = new Map<string, T[]>();
-  for (const row of rows) {
-    const key = normalizeSubject(row.subject);
+  // Subject, then conversation, then the threads of it that carry the subject
+  const bySubject = new Map<string, Map<string, string[]>>();
+  for (const { id, root, subject } of threads) {
+    const key = normalizeSubject(subject);
     if (key.length < 6 || GENERIC_SUBJECT.test(key)) continue;
-    groups.set(key, [...(groups.get(key) ?? []), row]);
+    const roots = bySubject.get(key) ?? new Map<string, string[]>();
+    roots.set(root, [...(roots.get(root) ?? []), id]);
+    bySubject.set(key, roots);
+  }
+  // Only subjects that occur twice are worth reading the addresses for
+  const groups = [...bySubject.values()].filter((roots) => roots.size > 1);
+  if (groups.length === 0) return 0;
+
+  const ownPlaceholders = own.map((_, i) => `$${i + 3}`).join(", ");
+  const mails = await db.select<(PeopleMail & { thread_id: string })[]>(
+    `SELECT m.thread_id, m.from_address, m.to_addresses, m.cc_addresses, m.date,
+            ${sentByMeSql("m", ownPlaceholders)} AS mine
+     FROM messages m
+     WHERE m.account_id = $1 AND m.is_read_receipt = 0
+       AND m.thread_id IN (SELECT value FROM json_each($2))`,
+    [accountId, JSON.stringify(groups.flatMap((roots) => [...roots.values()].flat())), ...own],
+  );
+  const byThread = new Map<string, PeopleMail[]>();
+  for (const mail of mails) {
+    const list = byThread.get(mail.thread_id);
+    if (list) list.push(mail);
+    else byThread.set(mail.thread_id, [mail]);
   }
 
-  let merged = 0;
-  for (const [target, ...rest] of groups.values()) {
-    if (!target) continue;
-    const sources = rest.filter((candidate) => qualifies(target, candidate));
-    if (sources.length === 0) continue;
-    try {
-      await mergeThreads(accountId, target.id, sources.map((s) => s.id), "subject");
-      merged += sources.length;
-    } catch (err) {
-      console.error("Failed to join threads by subject:", err);
-    }
+  const ownSet = new Set(own);
+  const links: CrossLink[] = [];
+  for (const roots of groups) {
+    const parts = [...roots].map(([root, ids]) =>
+      ({ root, people: correspondence(ids.flatMap((id) => byThread.get(id) ?? []), ownSet) }));
+    parts.forEach((a, i) => {
+      for (const b of parts.slice(i + 1)) {
+        if (isSameConversation(a.people, b.people)) links.push({ child_root: b.root, parent_root: a.root });
+      }
+    });
   }
-  return merged;
+  return links.length === 0 ? 0 : foldLinked(accountId, links, "subject");
 }
 
 /** The account's address and its verified aliases, lowercased. */

@@ -1,0 +1,170 @@
+[
+  {
+    "name": "code in the subject",
+    "subject": "493028 is your verification code",
+    "body": null,
+    "code": "493028"
+  },
+  {
+    "name": "common body phrasing",
+    "subject": null,
+    "body": "Your verification code is 728193. It expires in 10 minutes.",
+    "code": "728193"
+  },
+  {
+    "name": "code split for readability",
+    "subject": null,
+    "body": "Security code: 123 456",
+    "code": "123456"
+  },
+  {
+    "name": "code split with a dash",
+    "subject": null,
+    "body": "Your login code: 123-456",
+    "code": "123456"
+  },
+  {
+    "name": "German",
+    "subject": null,
+    "body": "Ihr Bestätigungscode lautet 884201.",
+    "code": "884201"
+  },
+  {
+    "name": "German security code",
+    "subject": null,
+    "body": "Dein Sicherheitscode: 5512",
+    "code": "5512"
+  },
+  {
+    "name": "alphanumeric code",
+    "subject": null,
+    "body": "Your login code is A1B2C3",
+    "code": "A1B2C3"
+  },
+  {
+    "name": "nearest code wins",
+    "subject": null,
+    "body": "Order 55512345 shipped. Your security code is 664120. Ref 99887766.",
+    "code": "664120"
+  },
+  {
+    "name": "order number",
+    "subject": "Order 4851209 confirmed",
+    "body": "Your parcel is on the way.",
+    "code": null
+  },
+  {
+    "name": "year",
+    "subject": null,
+    "body": "Your security code expires in 2026",
+    "code": null
+  },
+  {
+    "name": "password changed notice",
+    "subject": "Your password was changed",
+    "body": "If this was not you, contact us on 8005551234.",
+    "code": null
+  },
+  {
+    "name": "repeated digit placeholder",
+    "subject": null,
+    "body": "Your verification code is 000000",
+    "code": null
+  },
+  {
+    "name": "nothing",
+    "subject": null,
+    "body": null,
+    "code": null
+  },
+  {
+    "name": "bare label above the code",
+    "subject": "Dein MatchMii-Login",
+    "body": "Tipp auf den Knopf — oder gib den Code in der App ein.\nAnmelden\nODER DIESER CODE\n221818\nBeides gilt 15 Minuten.",
+    "code": "221818"
+  },
+  {
+    "name": "bare label on the same line",
+    "subject": null,
+    "body": "Hallo\nCode: 884201\nDanke",
+    "code": "884201"
+  },
+  {
+    "name": "promo code",
+    "subject": null,
+    "body": "Use promo code 556677 for 20% off",
+    "code": null
+  },
+  {
+    "name": "promo total",
+    "subject": null,
+    "body": "Promo code applied. Total: 1899",
+    "code": null
+  },
+  {
+    "name": "order code",
+    "subject": null,
+    "body": "Your order code is 4851209",
+    "code": null
+  },
+  {
+    "name": "tracking code",
+    "subject": null,
+    "body": "Tracking code 998877 — on its way",
+    "code": null
+  },
+  {
+    "name": "code inside a longer word",
+    "subject": null,
+    "body": "Postcode 102030 is where we ship",
+    "code": null
+  },
+  {
+    "name": "four digits on a bare label",
+    "subject": null,
+    "body": "Code 1234",
+    "code": null
+  },
+  {
+    "name": "otp inside a tracking token",
+    "subject": "Im September haben Sie erneut die Chance",
+    "body": "(https://x.example/?u=4d560eede&id=05e9824dc2&t=b&e=87b4442e8f&c=ccc19e5aotp1d)\nMein Grundeinkommen e.V. (gemeinnützig)\nLeipziger Str. 56, 10117 Berlin\nImpressum",
+    "code": null
+  },
+  {
+    "name": "postal code beside real code wording",
+    "subject": null,
+    "body": "Your security code was sent. Leipziger Str. 56, 10117 Berlin",
+    "code": null
+  },
+  {
+    "name": "number near the word code in prose",
+    "subject": null,
+    "body": "Use the code from the app; ref 123456 was logged earlier.",
+    "code": null
+  },
+  {
+    "name": "keyword inside a word",
+    "subject": null,
+    "body": "The hotplate 665544 model",
+    "code": null
+  },
+  {
+    "name": "OTP as a word",
+    "subject": null,
+    "body": "Your OTP is 665544",
+    "code": "665544"
+  },
+  {
+    "name": "another number on the line above",
+    "subject": null,
+    "body": "Your verification code\n517\n482913",
+    "code": "482913"
+  },
+  {
+    "name": "phone number near the code wording",
+    "subject": null,
+    "body": "Did not ask for a verification code? Call 800 555 1234.",
+    "code": null
+  }
+]

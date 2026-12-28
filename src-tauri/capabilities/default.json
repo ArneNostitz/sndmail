@@ -43,6 +43,9 @@
           "url": "tel:*"
         },
         {
+          "url": "x-apple.systempreferences:com.apple.Notifications-Settings.extension*"
+        },
+        {
           "url": "sms:*"
         },
         {
@@ -122,7 +125,6 @@
         }
       ]
     },
-    "updater:default",
     "process:allow-restart",
     "os:default"
   ]

@@ -248,8 +248,8 @@ describe("uiStore", () => {
     });
 
     it("openSettings should support the semantic search tab", () => {
-      useUIStore.getState().openSettings("semantic-search");
-      expect(useUIStore.getState().settingsTab).toBe("semantic-search");
+      useUIStore.getState().openSettings("ai");
+      expect(useUIStore.getState().settingsTab).toBe("ai");
     });
 
     it("openSettings should keep the current tab when none is given", () => {

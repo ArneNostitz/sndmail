@@ -3,7 +3,7 @@
 sndmail can run an optional local semantic search engine. It is not a separate
 service: the engine runs inside the sndmail process itself, with no servers,
 ports, or helper processes of any kind. The controls live in Settings →
-Semantic Search, which also manages the model download. Mail and embeddings
+AI & Search, which also manages the model download. Mail and embeddings
 never leave the machine; downloading model files does not upload mail.
 
 ## Lifecycle
@@ -26,7 +26,7 @@ never leave the machine; downloading model files does not upload mail.
   after roughly two idle minutes, so an enabled-but-idle sndmail holds no
   model memory.
 - Model download, readiness, indexing progress, and errors are shown in
-  Settings → Semantic Search. The engine indexes sndmail mail, not arbitrary
+  Settings → AI & Search. The engine indexes sndmail mail, not arbitrary
   folders.
 - Supported on macOS and Linux, x64 and arm64. Other platforms report
   unsupported.

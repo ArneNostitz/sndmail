@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { reportError } from "@/stores/toastStore";
+import { notify, reportError } from "@/stores/toastStore";
 import { CSSTransition } from "react-transition-group";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -18,22 +18,30 @@ import { TemplatePicker } from "./TemplatePicker";
 import { FromSelector } from "./FromSelector";
 import { useComposerStore } from "@/stores/composerStore";
 import { useAccountStore } from "@/stores/accountStore";
-import { useUIStore } from "@/stores/uiStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
-import { matchesKey } from "@/hooks/useKeyboardShortcuts";
-import { sendEmail, archiveThread, deleteDraft as deleteDraftAction } from "@/services/emailActions";
+import { matchesKey } from "@/utils/shortcutKeys";
+import { deleteDraft as deleteDraftAction } from "@/services/emailActions";
+import { sendAfterUndoDelay } from "@/services/composer/pendingSend";
 import { buildRawEmail } from "@/utils/emailBuilder";
-import { upsertContact } from "@/services/db/contacts";
 import { getSetting } from "@/services/db/settings";
 import { insertScheduledEmail } from "@/services/db/scheduledEmails";
 import { getDefaultSignature } from "@/services/db/signatures";
 import { collectIdentities, identitiesForAccount, type Identity } from "@/services/accounts/identities";
 import { resolveFromAddress } from "@/utils/resolveFromAddress";
-import { startAutoSave, stopAutoSave } from "@/services/composer/draftAutoSave";
+import {
+  startAutoSave,
+  stopAutoSave,
+  finishAutoSave,
+  cancelAutoSave,
+} from "@/services/composer/draftAutoSave";
+import { resolveReplyHeaders, resolveSenderName } from "@/services/composer/outgoingHeaders";
+import { popOutComposer } from "@/services/composer/popOut";
 import { getTemplatesForAccount, type DbTemplate } from "@/services/db/templates";
 import { readFileAsBase64 } from "@/utils/fileUtils";
 import { interpolateVariables } from "@/utils/templateVariables";
 import { sanitizeHtml } from "@/utils/sanitize";
+import { appendSignature } from "@/utils/signatureBlock";
+import { formatDateTime } from "@/utils/date";
 
 import { Tooltip } from "@/components/ui/Tooltip";
 export function Composer() {
@@ -144,17 +152,17 @@ export function Composer() {
       },
       handleKeyDown: (_view, event) => {
         if (!editor) return false;
-        if (matchesKey(keyMap["composer.bold"] ?? "Ctrl+B", event)) {
+        if (matchesKey(keyMap["composer.bold"], event)) {
           event.preventDefault();
           editor.chain().focus().toggleBold().run();
           return true;
         }
-        if (matchesKey(keyMap["composer.italic"] ?? "Ctrl+I", event)) {
+        if (matchesKey(keyMap["composer.italic"], event)) {
           event.preventDefault();
           editor.chain().focus().toggleItalic().run();
           return true;
         }
-        if (matchesKey(keyMap["composer.underline"] ?? "Ctrl+U", event)) {
+        if (matchesKey(keyMap["composer.underline"], event)) {
           event.preventDefault();
           editor.chain().focus().toggleUnderline().run();
           return true;
@@ -310,11 +318,10 @@ export function Composer() {
     }
   }, [addAttachment]);
 
-  const getFullHtml = useCallback(() => {
-    const editorHtml = editor?.getHTML() ?? "";
-    if (!signatureHtml) return editorHtml;
-    return `${editorHtml}<div style="margin-top:16px;border-top:1px solid #e5e5e5;padding-top:12px">${sanitizeHtml(signatureHtml)}</div>`;
-  }, [editor, signatureHtml]);
+  const getFullHtml = useCallback(
+    () => appendSignature(editor?.getHTML() ?? "", signatureHtml),
+    [editor, signatureHtml],
+  );
 
   const handleSend = useCallback(async () => {
     if (!sendAccountId || !sendAccount || sendingRef.current) return;
@@ -322,83 +329,74 @@ export function Composer() {
     if (state.to.length === 0) return;
 
     sendingRef.current = true;
-    stopAutoSave();
+    cancelAutoSave();
 
-    const html = getFullHtml();
-    const senderEmail = state.fromEmail ?? sendAccount.email;
-    const raw = buildRawEmail({
-      from: senderEmail,
-      to: state.to,
-      cc: state.cc.length > 0 ? state.cc : undefined,
-      bcc: state.bcc.length > 0 ? state.bcc : undefined,
-      subject: state.subject,
-      htmlBody: html,
-      inReplyTo: state.inReplyToMessageId ?? undefined,
-      threadId: state.threadId ?? undefined,
-      requestReadReceipt: state.requestReadReceipt || undefined,
-      attachments: state.attachments.length > 0
-        ? state.attachments.map((a) => ({
-            filename: a.filename,
-            mimeType: a.mimeType,
-            content: a.content,
-          }))
-        : undefined,
-    });
+    try {
+      const html = getFullHtml();
+      const senderEmail = state.fromEmail ?? sendAccount.email;
+      const raw = buildRawEmail({
+        from: senderEmail,
+        fromName: await resolveSenderName(sendAccountId, senderEmail, sendAccount),
+        to: state.to,
+        cc: state.cc.length > 0 ? state.cc : undefined,
+        bcc: state.bcc.length > 0 ? state.bcc : undefined,
+        subject: state.subject,
+        htmlBody: html,
+        ...(await resolveReplyHeaders(sendAccountId, state.mode, state.inReplyToMessageId)),
+        threadId: state.threadId ?? undefined,
+        requestReadReceipt: state.requestReadReceipt || undefined,
+        attachments: state.attachments.length > 0
+          ? state.attachments.map((a) => ({
+              filename: a.filename,
+              mimeType: a.mimeType,
+              content: a.content,
+            }))
+          : undefined,
+      });
 
-    // Get undo send delay
-    const delaySetting = await getSetting("undo_send_delay_seconds");
-    const delay = parseInt(delaySetting ?? "5", 10) * 1000;
-    const currentDraftId = state.draftId;
-
-    let sendTimer: ReturnType<typeof setTimeout> | null = null;
-    let sendStarted = false;
-    const sendNow = async () => {
-      if (sendStarted) return;
-      sendStarted = true;
-      useComposerStore.getState().clearUndoSend();
-      try {
-        await sendEmail(sendAccountId, raw, state.threadId ?? undefined);
-
-        // Delete draft if it was saved
-        if (currentDraftId) {
-          try { await deleteDraftAction(sendAccountId, currentDraftId); } catch { /* ignore */ }
-        }
-
-        // Send & archive: remove from inbox if replying to a thread
-        if (useUIStore.getState().sendAndArchive && state.threadId) {
-          try { await archiveThread(sendAccountId, state.threadId, []); } catch { /* ignore */ }
-        }
-
-        // Update contacts frequency
-        for (const addr of [...state.to, ...state.cc, ...state.bcc]) {
-          await upsertContact(addr, null);
-        }
-      } catch (err) {
-        reportError("Email not sent", err);
-      } finally {
-        useComposerStore.getState().clearUndoSend();
-        sendingRef.current = false;
-      }
-    };
-    const cancelSend = () => {
-      if (sendTimer) clearTimeout(sendTimer);
+      await sendAfterUndoDelay({
+        accountId: sendAccountId,
+        raw,
+        draft: {
+          mode: state.mode,
+          to: state.to,
+          cc: state.cc,
+          bcc: state.bcc,
+          subject: state.subject,
+          bodyHtml: editor?.getHTML() ?? "",
+          threadId: state.threadId,
+          inReplyToMessageId: state.inReplyToMessageId,
+          originalRecipients: state.originalRecipients,
+          fromEmail: senderEmail,
+          accountId: sendAccountId,
+          draftId: state.draftId,
+          attachments: state.attachments,
+          requestReadReceipt: state.requestReadReceipt,
+        },
+      });
+      closeComposer();
+    } catch (err) {
+      reportError("Email not sent", err);
+      startAutoSave(sendAccountId);
+    } finally {
+      // Only guards this one hand-over. The next message must be free to go
+      // while this one waits out its undo delay.
       sendingRef.current = false;
+    }
+  }, [sendAccountId, sendAccount, closeComposer, getFullHtml, editor]);
+
+  // Caught before the editor sees it: TipTap answers ⌘↩ with a line break
+  useEffect(() => {
+    if (!isOpen || showSchedule) return;
+    const handler = (e: KeyboardEvent) => {
+      if (!matchesKey(useShortcutStore.getState().keyMap["app.send"], e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void handleSend();
     };
-    const skipSend = () => {
-      if (sendTimer) clearTimeout(sendTimer);
-      void sendNow();
-    };
-
-    // Show undo send UI
-    state.setUndoSendVisible(true);
-    state.setUndoSendDeadline(Date.now() + delay, delay);
-    state.setUndoSendActions(cancelSend, skipSend);
-
-    sendTimer = setTimeout(() => void sendNow(), delay);
-
-    state.setUndoSendTimer(sendTimer);
-    closeComposer();
-  }, [sendAccountId, sendAccount, closeComposer, getFullHtml]);
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, [isOpen, showSchedule, handleSend]);
 
   const handleSchedule = useCallback(async (scheduledAt: number) => {
     if (!sendAccountId || !sendAccount) return;
@@ -415,39 +413,35 @@ export function Composer() {
         })))
       : null;
 
-    await insertScheduledEmail({
-      accountId: sendAccountId,
-      toAddresses: state.to.join(", "),
-      ccAddresses: state.cc.length > 0 ? state.cc.join(", ") : null,
-      bccAddresses: state.bcc.length > 0 ? state.bcc.join(", ") : null,
-      subject: state.subject,
-      bodyHtml: html,
-      replyToMessageId: state.inReplyToMessageId,
-      threadId: state.threadId,
-      scheduledAt,
-      signatureId: null,
-    });
-
-    // Store attachment data if present
-    if (attachmentData) {
-      // The insertScheduledEmail doesn't have an attachmentPaths param,
-      // so we update it separately via the existing column
-      const { getDb } = await import("@/services/db/connection");
-      const db = await getDb();
-      // Get the most recently inserted scheduled email for this account
-      const rows = await db.select<{ id: string }[]>(
-        "SELECT id FROM scheduled_emails WHERE account_id = $1 ORDER BY created_at DESC LIMIT 1",
-        [sendAccountId],
-      );
-      if (rows[0]) {
-        await db.execute(
-          "UPDATE scheduled_emails SET attachment_paths = $1 WHERE id = $2",
-          [attachmentData, rows[0].id],
-        );
-      }
+    // Before the insert, so no save lands after the draft is deleted
+    cancelAutoSave();
+    try {
+      await insertScheduledEmail({
+        accountId: sendAccountId,
+        fromEmail: state.fromEmail ?? sendAccount.email,
+        toAddresses: state.to.join(", "),
+        ccAddresses: state.cc.length > 0 ? state.cc.join(", ") : null,
+        bccAddresses: state.bcc.length > 0 ? state.bcc.join(", ") : null,
+        subject: state.subject,
+        bodyHtml: html,
+        // The sender adds reply headers to whatever carries an original
+        replyToMessageId: state.mode === "forward" ? null : state.inReplyToMessageId,
+        threadId: state.threadId,
+        scheduledAt,
+        attachments: attachmentData,
+        requestReadReceipt: state.requestReadReceipt,
+      });
+    } catch (err) {
+      reportError("Email not scheduled", err);
+      startAutoSave(sendAccountId);
+      return;
     }
+    notify(
+      "success",
+      `Scheduled for ${formatDateTime(scheduledAt * 1000)}`,
+      "Edit or delete it in Settings > Composing.",
+    );
 
-    stopAutoSave();
     // Delete the draft if exists
     if (state.draftId) {
       try {
@@ -460,7 +454,7 @@ export function Composer() {
   }, [sendAccountId, sendAccount, closeComposer, getFullHtml]);
 
   const handleDiscard = useCallback(async () => {
-    stopAutoSave();
+    cancelAutoSave();
     // Delete the draft if it was saved
     const currentDraftId = useComposerStore.getState().draftId;
     if (currentDraftId && sendAccountId) {
@@ -472,45 +466,39 @@ export function Composer() {
   }, [sendAccountId, closeComposer]);
 
   const handlePopOutComposer = useCallback(async () => {
+    const { subject: title, composeSession: session } = useComposerStore.getState();
+    let moved = false;
     try {
-      const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-      const state = useComposerStore.getState();
-      const params = new URLSearchParams();
-      params.set("compose", "true");
-      params.set("mode", state.mode);
-      if (state.to.length > 0) params.set("to", state.to.join(","));
-      if (state.cc.length > 0) params.set("cc", state.cc.join(","));
-      if (state.bcc.length > 0) params.set("bcc", state.bcc.join(","));
-      if (state.subject) params.set("subject", state.subject);
-      if (state.threadId) params.set("threadId", state.threadId);
-      if (state.inReplyToMessageId) params.set("inReplyToMessageId", state.inReplyToMessageId);
-      if (state.draftId) params.set("draftId", state.draftId);
-      if (state.fromEmail) params.set("fromEmail", state.fromEmail);
-      // The popped-out window must send through the same mailbox
-      if (sendAccountId) params.set("accountId", sendAccountId);
-      // Encode body as base64 to safely pass HTML
-      const bodyHtml = editor?.getHTML() ?? "";
-      if (bodyHtml) params.set("body", btoa(unescape(encodeURIComponent(bodyHtml))));
-
-      const windowLabel = `compose-${Date.now()}`;
-      const existing = await WebviewWindow.getByLabel(windowLabel);
-      if (existing) {
-        await existing.setFocus();
-        return;
-      }
-
-      new WebviewWindow(windowLabel, {
-        url: `index.html?${params.toString()}`,
-        title: state.subject || "New Message",
-        width: 700,
-        height: 650,
-        center: true,
+      moved = await popOutComposer(title || "New Message", async () => {
+        await finishAutoSave();
+        const state = useComposerStore.getState();
+        if (!state.isOpen || state.composeSession !== session) return null;
+        return {
+          mode: state.mode,
+          to: state.to,
+          cc: state.cc,
+          bcc: state.bcc,
+          subject: state.subject,
+          bodyHtml: editor?.getHTML() ?? "",
+          threadId: state.threadId,
+          inReplyToMessageId: state.inReplyToMessageId,
+          originalRecipients: state.originalRecipients,
+          fromEmail: state.fromEmail,
+          // The popped-out window must send through the same mailbox
+          accountId: sendAccountId,
+          draftId: state.draftId,
+          attachments: state.attachments,
+          requestReadReceipt: state.requestReadReceipt,
+        };
       });
-
-      stopAutoSave();
-      closeComposer();
     } catch (err) {
-      console.error("Failed to pop out composer:", err);
+      reportError("Could not open the composer window", err);
+    }
+    if (moved) {
+      cancelAutoSave();
+      closeComposer();
+    } else if (useComposerStore.getState().isOpen && sendAccountId) {
+      startAutoSave(sendAccountId);
     }
   }, [editor, sendAccountId, closeComposer]);
 

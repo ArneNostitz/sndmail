@@ -8,26 +8,22 @@ import { reportError } from "@/stores/toastStore";
 import { accountColor } from "@/constants/accountColors";
 import { getSetting, getSecureSetting, setSecureSetting, setSetting } from "@/services/db/settings";
 import { validateClientId, validateClientSecret } from "@/services/gmail/clientCredentials";
-import { forceFullSync, triggerSync } from "@/services/gmail/syncManager";
-import {
-  backgroundWorkerOwnsSync,
-  requestWorkerResync,
-  wakeBackgroundWorker,
-  wakeBackgroundWorkerAndWait,
-} from "@/services/worker/workerClient";
+import { forceFullSync } from "@/services/gmail/syncManager";
 import { refreshAfterAccountAdded } from "@/services/accounts/accountLifecycle";
 import { AddAccount } from "@/components/accounts/AddAccount";
 import { Section } from "../SettingsSection";
 import { SettingRow } from "../SettingRow";
 import { SelectField } from "../SelectField";
-import { ToggleRow } from "../ToggleRow";
+import { BackgroundHelperSection } from "../BackgroundHelperSection";
+import { CommonplaceSection } from "../CommonplaceSection";
+import { PushStatus } from "../PushStatus";
 import { AccountDetail, PROVIDER_LABELS } from "../AccountDetail";
 import { SyncOfflineSection } from "../SyncOfflineSection";
 
 /**
  * The account list, and — once a row is picked — that account's detail pane.
- * The Google API key, instant delivery and sync settings belong to the list
- * level because they are not about one mailbox.
+ * What is not about one mailbox sits below the list, folded where most people
+ * never need it.
  */
 export function AccountsTab() {
   const accounts = useAccountStore((s) => s.accounts);
@@ -37,13 +33,11 @@ export function AccountsTab() {
   const [detailAccountId, setDetailAccountId] = useState<string | null>(null);
   const detailAccount = accounts.find((a) => a.id === detailAccountId) ?? null;
   const [showAddAccount, setShowAddAccount] = useState(false);
-  const [imapIdle, setImapIdle] = useState(true);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [apiSettingsSaved, setApiSettingsSaved] = useState(false);
-  const [syncOperation, setSyncOperation] = useState<"sync" | "resync" | null>(null);
+  const [resyncing, setResyncing] = useState(false);
   const [syncPeriodDays, setSyncPeriodDays] = useState("365");
-  const isSyncing = syncOperation !== null;
   const clientIdError = clientId.trim() ? validateClientId(clientId) : null;
   const clientSecretError = clientSecret.trim() ? validateClientSecret(clientSecret) : null;
 
@@ -56,7 +50,6 @@ export function AccountsTab() {
 
   useEffect(() => {
     async function load() {
-      setImapIdle((await getSetting("imap_idle")) !== "false");
       setClientId((await getSetting("google_client_id")) ?? "");
       setClientSecret((await getSecureSetting("google_client_secret")) ?? "");
       setSyncPeriodDays((await getSetting("sync_period_days")) ?? "365");
@@ -81,31 +74,16 @@ export function AccountsTab() {
     setTimeout(() => setApiSettingsSaved(false), 2000);
   }, [clientId, clientSecret]);
 
-  const handleManualSync = useCallback(async () => {
-    const activeIds = accounts.filter((a) => a.isActive).map((a) => a.id);
-    if (activeIds.length === 0) return;
-    setSyncOperation("sync");
-    try {
-      if (backgroundWorkerOwnsSync()) await wakeBackgroundWorkerAndWait(activeIds);
-      else await triggerSync(activeIds);
-    } catch (error) {
-      reportError("Could not sync mail", error);
-    } finally {
-      setSyncOperation(null);
-    }
-  }, [accounts]);
-
   const handleForceFullSync = useCallback(async () => {
     const activeIds = accounts.filter((a) => a.isActive).map((a) => a.id);
     if (activeIds.length === 0) return;
-    setSyncOperation("resync");
+    setResyncing(true);
     try {
-      if (backgroundWorkerOwnsSync()) await requestWorkerResync(activeIds);
-      else await forceFullSync(activeIds);
+      await forceFullSync(activeIds);
     } catch (error) {
-      reportError("Full resync failed", error);
+      reportError("Could not download mail again", error);
     } finally {
-      setSyncOperation(null);
+      setResyncing(false);
     }
   }, [accounts]);
 
@@ -167,6 +145,9 @@ export function AccountsTab() {
                     <span className="block text-xs text-text-tertiary truncate">
                       {account.email}
                     </span>
+                    {account.provider !== "caldav" && (
+                      <span className="block mt-1"><PushStatus accountId={account.id} /></span>
+                    )}
                   </span>
                   <ChevronRight
                     size={15}
@@ -178,34 +159,51 @@ export function AccountsTab() {
           </div>
         )}
         <p className="text-xs text-text-tertiary">
-          Select an account to manage its aliases, signatures, folders, calendar and sharing.
+          New mail is pushed by the server the moment it arrives. Select an account for its signatures, aliases and folders.
         </p>
       </Section>
 
-      <Section title="Instant delivery">
-        <ToggleRow
-          label="Let servers push new mail"
-          description="Hold one quiet connection per mailbox so new mail — and login codes — show up within seconds, Gmail included. No server or setup needed. Falls back to the timer wherever a server refuses."
-          checked={imapIdle}
-          onToggle={async () => {
-            const next = !imapIdle;
-            setImapIdle(next);
-            await setSetting("imap_idle", next ? "true" : "false");
-            if (backgroundWorkerOwnsSync()) {
-              // The helper reads the setting on its next cycle and opens or
-              // closes its IDLE sockets — Gmail and IMAP alike.
-              await wakeBackgroundWorker().catch(() => {});
-              return;
-            }
-            const { startIdleWatchers, stopIdleWatchers } =
-              await import("@/services/imap/idleManager");
-            if (next) await startIdleWatchers();
-            else await stopIdleWatchers();
-          }}
-        />
+      <BackgroundHelperSection />
+
+      <Section title="Mail on this computer" folded>
+        <SettingRow label="Keep mail from">
+          <SelectField
+            value={syncPeriodDays}
+            options={[
+              { value: "30", label: "Last 30 days" },
+              { value: "90", label: "Last 90 days" },
+              { value: "180", label: "Last 180 days" },
+              { value: "365", label: "Last 1 year" },
+            ]}
+            onChange={async (val) => {
+              setSyncPeriodDays(val);
+              await setSetting("sync_period_days", val);
+            }}
+          />
+        </SettingRow>
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <span className="text-sm text-text-secondary">Download all mail again</span>
+            <p className="text-xs text-text-tertiary mt-0.5">
+              Needed after changing the period, or when mail is missing.
+            </p>
+          </div>
+          <Button
+            variant="secondary"
+            size="md"
+            icon={<RefreshCw size={14} className={resyncing ? "animate-spin" : ""} />}
+            onClick={handleForceFullSync}
+            disabled={resyncing || accounts.length === 0}
+            className="bg-bg-tertiary text-text-primary border border-border-primary"
+          >
+            {resyncing ? "Downloading..." : "Download again"}
+          </Button>
+        </div>
       </Section>
 
-      <Section title="Google API">
+      <SyncOfflineSection />
+
+      <Section title="Google API" folded>
         <div className="space-y-3">
           <TextField
             label="Client ID"
@@ -236,65 +234,7 @@ export function AccountsTab() {
         </div>
       </Section>
 
-      <Section title="Sync">
-        <div className="flex items-center justify-between">
-          <span className="text-sm text-text-secondary">
-            Check for new mail
-          </span>
-          <Button
-            variant="primary"
-            size="md"
-            icon={<RefreshCw size={14} className={isSyncing ? "animate-spin" : ""} />}
-            onClick={handleManualSync}
-            disabled={isSyncing || accounts.length === 0}
-          >
-            {syncOperation === "sync" ? "Checking mail..." : "Sync now"}
-          </Button>
-        </div>
-        <div className="flex items-center justify-between">
-          <div>
-            <span className="text-sm text-text-secondary">
-              Full resync
-            </span>
-            <p className="text-xs text-text-tertiary mt-0.5">
-              Re-download all emails from scratch
-            </p>
-          </div>
-          <Button
-            variant="secondary"
-            size="md"
-            icon={<RefreshCw size={14} className={isSyncing ? "animate-spin" : ""} />}
-            onClick={handleForceFullSync}
-            disabled={isSyncing || accounts.length === 0}
-            className="bg-bg-tertiary text-text-primary border border-border-primary"
-          >
-            {syncOperation === "resync" ? "Re-syncing..." : "Full resync"}
-          </Button>
-        </div>
-      </Section>
-
-      <Section title="Sync Period">
-        <SettingRow label="Sync emails from">
-          <SelectField
-            value={syncPeriodDays}
-            options={[
-              { value: "30", label: "Last 30 days" },
-              { value: "90", label: "Last 90 days" },
-              { value: "180", label: "Last 180 days" },
-              { value: "365", label: "Last 1 year" },
-            ]}
-            onChange={async (val) => {
-              setSyncPeriodDays(val);
-              await setSetting("sync_period_days", val);
-            }}
-          />
-        </SettingRow>
-        <p className="text-xs text-text-tertiary">
-          Changes apply on the next full resync.
-        </p>
-      </Section>
-
-      <SyncOfflineSection />
+      <CommonplaceSection />
 
       {showAddAccount && (
         <AddAccount

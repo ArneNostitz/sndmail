@@ -14,6 +14,7 @@ import type { DbMessage } from "@/services/db/messages";
 import type { DbAttachment } from "@/services/db/attachments";
 
 import { Tooltip } from "@/components/ui/Tooltip";
+import { useTodoRevealInMessage } from "@/hooks/useTodoRevealInMessage";
 interface ChatMessageProps {
   message: DbMessage;
   /** Written by the user — accent rule on the left, gutter on that side. */
@@ -80,6 +81,10 @@ export const ChatMessage = memo(function ChatMessage({
     [message.body_html, message.body_text, previousSentMessage?.body_html, previousSentMessage?.body_text],
   );
 
+  useTodoRevealInMessage(message, trimmed, () => {
+    if (collapsed) onToggleCollapse();
+  }, () => setShowFull(true));
+
   const referencedCids = useMemo(() => {
     const cids = new Set<string>();
     const source = showFull ? message.body_html : trimmed.html;
@@ -124,6 +129,8 @@ export const ChatMessage = memo(function ChatMessage({
       } ${isSpam ? "bg-red-500/8 dark:bg-red-500/10" : isMine ? "bg-accent-light/40" : ""}`}
       onContextMenu={onContextMenu}
       data-message-id={message.id}
+      data-thread-id={message.thread_id}
+      data-account-id={message.account_id}
     >
       {/* Who and when, bundled into one line, turned towards the sender's side */}
       <div className={`flex items-center gap-2 mb-2 ${isMine ? "flex-row-reverse" : ""}`}>

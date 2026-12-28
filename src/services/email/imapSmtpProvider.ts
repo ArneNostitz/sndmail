@@ -1,3 +1,4 @@
+import { IN_SENT } from "@/services/accounts/sentByMe";
 import type { EmailProvider, EmailFolder, SyncResult } from "./types";
 import type { ParsedMessage } from "../gmail/messageParser";
 import { buildImapConfig, buildSmtpConfig } from "../imap/imapConfigBuilder";
@@ -13,13 +14,15 @@ import {
   imapFetchRawMessage,
   imapTestConnection,
   imapAppendMessage,
+  imapSearchAllUids,
   smtpSendEmail,
   smtpTestConnection,
   type ImapConfig,
   type SmtpConfig,
 } from "../imap/tauriCommands";
 import { getAccount, type DbAccount } from "../db/accounts";
-import { findSpecialFolder } from "../imap/messageHelper";
+import { findSpecialFolder, resolveFolderPath } from "../imap/messageHelper";
+import { base64UrlEncode, readBuiltEmail } from "@/utils/emailBuilder";
 import { ensureFreshToken } from "../oauth/oauthTokenManager";
 import { upsertMessage } from "../db/messages";
 import { upsertThread, setThreadLabels, getThreadLabelIds } from "../db/threads";
@@ -63,39 +66,17 @@ function parseBasicHeaders(raw: string): Map<string, string> {
   return headers;
 }
 
-/**
- * Extract a plain-text snippet from a raw RFC 2822 email body.
- */
-function extractSnippet(raw: string, maxLen = 200): string {
-  const bodyStart = raw.indexOf("\r\n\r\n");
-  if (bodyStart === -1) return "";
+const DRAFT_ID_PREFIX = "imap-draft:";
 
-  let body = raw.slice(bodyStart + 4);
-
-  // For multipart messages, try to find the text/plain part
-  const contentType = parseBasicHeaders(raw).get("content-type") ?? "";
-  const boundaryMatch = contentType.match(/boundary="?([^";\s]+)"?/);
-  if (boundaryMatch) {
-    const boundary = boundaryMatch[1]!;
-    const parts = body.split(`--${boundary}`);
-    for (const part of parts) {
-      if (part.toLowerCase().includes("content-type: text/plain")) {
-        const partBodyStart = part.indexOf("\r\n\r\n");
-        if (partBodyStart !== -1) {
-          body = part.slice(partBodyStart + 4);
-          break;
-        }
-      }
-    }
-  }
-
-  // Strip HTML tags if present, trim, and truncate
-  return body
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, maxLen);
+/** Put `messageId` in place of the message's own Message-ID header. */
+function withMessageId(rawBase64Url: string, messageId: string): string {
+  const raw = base64UrlDecode(rawBase64Url);
+  const headerEnd = raw.indexOf("\r\n\r\n");
+  const head = headerEnd === -1 ? raw : raw.slice(0, headerEnd);
+  const body = headerEnd === -1 ? "" : raw.slice(headerEnd);
+  const lines = head.split("\r\n").filter((l) => !/^message-id:/i.test(l));
+  lines.push(`Message-ID: ${messageId}`);
+  return base64UrlEncode(lines.join("\r\n") + body);
 }
 
 /**
@@ -271,12 +252,24 @@ export class ImapSmtpProvider implements EmailProvider {
   ): Promise<void> {
     const config = await this.getImapConfig();
     const grouped = this.groupByFolder(_messageIds);
-    const archiveFolder =
-      (await findSpecialFolder(this.accountId, "\\Archive")) ?? "Archive";
+    // Gmail over IMAP has no \Archive folder; All Mail is where archived mail lives
+    const special =
+      (await findSpecialFolder(this.accountId, "\\Archive")) ??
+      (await findSpecialFolder(this.accountId, "\\All"));
+    const archiveFolder = special ?? "Archive";
 
-    for (const [folder, uids] of grouped) {
-      if (folder === archiveFolder) continue;
-      await imapMoveMessages(config, folder, uids, archiveFolder);
+    try {
+      for (const [folder, uids] of grouped) {
+        if (folder === archiveFolder) continue;
+        await imapMoveMessages(config, folder, uids, archiveFolder);
+      }
+    } catch (err) {
+      if (!special) {
+        throw new Error(
+          `No Archive folder was found on the server. Create a folder named "Archive", then sync and try again. (${String(err)})`,
+        );
+      }
+      throw err;
     }
   }
 
@@ -301,8 +294,12 @@ export class ImapSmtpProvider implements EmailProvider {
   ): Promise<void> {
     const config = await this.getImapConfig();
     const grouped = this.groupByFolder(_messageIds);
+    const trashFolder =
+      (await findSpecialFolder(this.accountId, "\\Trash")) ?? "Trash";
 
     for (const [folder, uids] of grouped) {
+      // Copies in other folders (the user's reply in Sent) are not in Trash
+      if (folder !== trashFolder) continue;
       await imapDeleteMessages(config, folder, uids);
     }
   }
@@ -357,10 +354,11 @@ export class ImapSmtpProvider implements EmailProvider {
   ): Promise<void> {
     const config = await this.getImapConfig();
     const grouped = this.groupByFolder(_messageIds);
+    const destination = await resolveFolderPath(this.accountId, folderPath);
 
     for (const [folder, uids] of grouped) {
-      if (folder === folderPath) continue;
-      await imapMoveMessages(config, folder, uids, folderPath);
+      if (folder === destination) continue;
+      await imapMoveMessages(config, folder, uids, destination);
     }
   }
 
@@ -438,12 +436,11 @@ export class ImapSmtpProvider implements EmailProvider {
   ): Promise<void> {
     const raw = base64UrlDecode(rawBase64Url);
     const headers = parseBasicHeaders(raw);
-    const snippet = extractSnippet(raw);
+    const { fromName, fromAddress, subject, bodyText, bodyHtml } = readBuiltEmail(raw);
+    const snippet = (bodyText ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
 
-    const from = headers.get("from") ?? "";
     const to = headers.get("to") ?? "";
     const cc = headers.get("cc") ?? null;
-    const subject = headers.get("subject") ?? null;
     const messageIdHeader = headers.get("message-id") ?? null;
     const inReplyTo = headers.get("in-reply-to") ?? null;
     const references = headers.get("references") ?? null;
@@ -476,15 +473,6 @@ export class ImapSmtpProvider implements EmailProvider {
       await setThreadLabels(this.accountId, effectiveThreadId, ["SENT"]);
     }
 
-    // Extract sender name from "Name <email>" format
-    const fromNameMatch = from.match(/^([^<]*)<[^>]+>/);
-    const fromName = fromNameMatch ? fromNameMatch[1]!.trim() : null;
-    const fromAddress = from.replace(/.*<([^>]+)>.*/, "$1").trim();
-
-    // Parse body for HTML and text
-    const bodyStart = raw.indexOf("\r\n\r\n");
-    const bodyHtml = bodyStart !== -1 ? raw.slice(bodyStart + 4) : null;
-
     await upsertMessage({
       id: messageId,
       accountId: this.accountId,
@@ -501,28 +489,28 @@ export class ImapSmtpProvider implements EmailProvider {
       isRead: true,
       isStarred: false,
       bodyHtml: bodyHtml ? bodyHtml.slice(0, 50000) : null, // Limit stored body size
-      bodyText: snippet,
+      bodyText,
       rawSize: raw.length,
       internalDate: now,
       messageIdHeader,
       referencesHeader: references,
       inReplyToHeader: inReplyTo,
+      inSent: IN_SENT.sentFromApp,
+      sentByMe: true,
     });
   }
+
+  /*
+   * A draft id has to keep naming the server copy across saves, and the server
+   * gives every APPENDed copy a new UID. So all copies of one draft share a
+   * Message-ID, and the id is that Message-ID.
+   */
 
   async createDraft(
     rawBase64Url: string,
     _threadId?: string,
   ): Promise<{ draftId: string }> {
-    const config = await this.getImapConfig();
-    const draftsFolder =
-      (await findSpecialFolder(this.accountId, "\\Drafts")) ?? "Drafts";
-
-    await imapAppendMessage(config, draftsFolder, rawBase64Url, "(\\Draft)");
-
-    // IMAP APPEND does not return the new UID, so generate a pseudo draft ID
-    const draftId = `imap-draft-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    return { draftId };
+    return this.serialDraft(() => this.appendNewDraft(rawBase64Url));
   }
 
   async updateDraft(
@@ -530,31 +518,92 @@ export class ImapSmtpProvider implements EmailProvider {
     rawBase64Url: string,
     _threadId?: string,
   ): Promise<{ draftId: string }> {
-    // Delete the old draft first, then create a new one
-    try {
-      await this.deleteDraft(draftId);
-    } catch {
-      // Old draft may already be gone; continue with creating the new one
-    }
+    return this.serialDraft(async () => {
+      const config = await this.getImapConfig();
+      const copies = await this.findDraftCopies(config, draftId);
+      if (!copies) return this.appendNewDraft(rawBase64Url);
 
-    return this.createDraft(rawBase64Url, _threadId);
+      // Append before deleting, so a failure never loses the draft
+      await imapAppendMessage(
+        config,
+        copies.folder,
+        withMessageId(rawBase64Url, copies.messageId),
+        "(\\Draft)",
+      );
+      if (copies.uids.length > 0) {
+        try {
+          await imapDeleteMessages(config, copies.folder, copies.uids);
+        } catch (err) {
+          // The new copy is saved; the next save or delete finds this one again
+          console.warn("[IMAP] Failed to remove the previous draft copy:", err);
+        }
+      }
+      return { draftId };
+    });
   }
 
   async deleteDraft(draftId: string): Promise<void> {
-    // Try to parse draft ID to get folder + UID info
-    // Draft IDs from IMAP are in message ID format: imap-{accountId}-{folder}-{uid}
-    const { folder, uid } = this.parseImapMessageId(draftId);
-
-    if (uid !== null && folder) {
+    await this.serialDraft(async () => {
       const config = await this.getImapConfig();
-      await imapDeleteMessages(config, folder, [uid]);
-    } else {
-      // Generated draft IDs (imap-draft-...) can't be mapped back to a server UID
-      console.warn(
-        `Draft ${draftId} has a generated ID and cannot be deleted from server. ` +
-          "It will be cleaned up on next sync.",
-      );
+      const copies = await this.findDraftCopies(config, draftId);
+      if (!copies) {
+        console.warn(`Draft ${draftId} cannot be mapped to a server copy.`);
+        return;
+      }
+      if (copies.uids.length > 0) {
+        await imapDeleteMessages(config, copies.folder, copies.uids);
+      }
+    });
+  }
+
+  private draftQueue: Promise<unknown> = Promise.resolve();
+
+  /** One draft operation at a time: a discard must not overtake a running save. */
+  private serialDraft<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.draftQueue.then(run);
+    this.draftQueue = result.catch(() => {});
+    return result;
+  }
+
+  private async draftsFolder(): Promise<string> {
+    return (await findSpecialFolder(this.accountId, "\\Drafts")) ?? "Drafts";
+  }
+
+  private async appendNewDraft(rawBase64Url: string): Promise<{ draftId: string }> {
+    const config = await this.getImapConfig();
+    const messageId =
+      parseBasicHeaders(base64UrlDecode(rawBase64Url)).get("message-id") ??
+      `<${crypto.randomUUID()}@sndmail.local>`;
+    await imapAppendMessage(
+      config,
+      await this.draftsFolder(),
+      withMessageId(rawBase64Url, messageId),
+      "(\\Draft)",
+    );
+    return { draftId: DRAFT_ID_PREFIX + messageId };
+  }
+
+  /**
+   * The server copies a draft id stands for. Ids of synced drafts are message
+   * ids (imap-{accountId}-{folder}-{uid}): that UID is the original, and later
+   * saves get a Message-ID derived from the id.
+   */
+  private async findDraftCopies(
+    config: ImapConfig,
+    draftId: string,
+  ): Promise<{ folder: string; messageId: string; uids: number[] } | null> {
+    if (draftId.startsWith(DRAFT_ID_PREFIX)) {
+      const messageId = draftId.slice(DRAFT_ID_PREFIX.length);
+      const folder = await this.draftsFolder();
+      const uids = await imapSearchAllUids(config, folder, messageId);
+      return { folder, messageId, uids };
     }
+
+    const { folder, uid } = this.parseImapMessageId(draftId);
+    if (uid === null || !folder) return null;
+    const messageId = `<${base64UrlEncode(draftId)}@draft.sndmail.local>`;
+    const later = await imapSearchAllUids(config, folder, messageId);
+    return { folder, messageId, uids: [uid, ...later] };
   }
 
   // ---- Connection ----

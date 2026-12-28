@@ -105,3 +105,18 @@ export function useSearchQuery(): string {
   }
   return "";
 }
+
+/**
+ * The senders and hosts whose mail is open as one thread, as the raw search
+ * param — a string, so it is a stable dependency. Empty when none is.
+ */
+export function usePeopleParam(): string {
+  const matches = useMatchesSafe();
+  for (const match of matches) {
+    const search = (match as { search?: Record<string, unknown> }).search;
+    if (search && typeof search["people"] === "string") {
+      return search["people"];
+    }
+  }
+  return "";
+}

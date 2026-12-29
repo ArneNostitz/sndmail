@@ -86,6 +86,44 @@ function findAnalysis(
   return scanResult.links.find((l) => normalise(l.url) === target) ?? null;
 }
 
+/**
+ * One look for every bubble. Whatever font, size and colour a mail client
+ * wrote into the message is overruled, so an Outlook reply and a phone reply
+ * read the same, and black text never lands on a coloured bubble.
+ */
+function bubbleStyles(mine: boolean, isDark: boolean): string {
+  return `
+    body {
+      box-sizing: border-box;
+      width: fit-content;
+      max-width: 100%;
+      padding: 9px 14px;
+      line-height: 1.45;
+      color: ${mine ? "#ffffff" : isDark ? "#f4f4f5" : "#18181b"};
+      background: transparent;
+    }
+    body * {
+      max-width: 100% !important;
+      font-family: inherit !important;
+      font-size: inherit !important;
+      line-height: inherit !important;
+      color: inherit !important;
+    }
+    body *:not(mark) { background: transparent !important; }
+    div, p { width: auto !important; min-width: 0 !important; }
+    [style*="nowrap"] { white-space: normal !important; }
+    pre, code { white-space: pre-wrap !important; }
+    p { margin: 0 !important; }
+    * + p, p + * { margin-top: 0.6em !important; }
+    p.MsoNormal { margin: 0 !important; }
+    ul, ol { margin: 0.3em 0; padding-left: 1.4em; }
+    a { ${mine || isDark ? "" : "color: #2563eb !important;"} text-decoration: underline; text-underline-offset: 2px; }
+    /* A hint under the link would be cut off by the bubble's edge */
+    a[data-sndmail-tooltip]::after { display: none !important; }
+    mark[data-sndmail-search-match="true"] { color: #18181b !important; }
+  `;
+}
+
 interface EmailRendererProps {
   html: string | null;
   text: string | null;
@@ -103,6 +141,19 @@ interface EmailRendererProps {
   onSelectionContextMenu?: (request: EmailSelectionRequest) => void;
   /** Run the body across the message's own 1rem side padding, edge to edge. */
   fullBleed?: boolean;
+  /** Set for a chat bubble: plain text in the bubble's colours, as wide as its words. */
+  bubble?: ChatBubble;
+}
+
+export interface ChatBubble {
+  mine: boolean;
+  /** The column the bubble sits in, which limits how wide it may grow. */
+  lane: React.RefObject<HTMLElement | null>;
+}
+
+/** Widest a bubble gets: always short of the column, and still a readable line. */
+export function bubbleMaxWidth(laneWidth: number): number {
+  return Math.min(Math.round(laneWidth * 0.8), 680);
 }
 
 export function EmailRenderer({
@@ -118,6 +169,7 @@ export function EmailRenderer({
   highlightTerms,
   onSelectionContextMenu,
   fullBleed = false,
+  bubble,
 }: EmailRendererProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const observerRef = useRef<ResizeObserver | null>(null);
@@ -301,6 +353,9 @@ export function EmailRenderer({
     confirm: setPendingLink,
   }), [rendererId, runNavigationAction, showDataActions]);
 
+  const bubbleMine = bubble?.mine;
+  const laneRef = bubble?.lane;
+
   // Write content directly into iframe document — synchronous, no srcDoc async parsing
   useLayoutEffect(() => {
     const iframe = iframeRef.current;
@@ -316,7 +371,19 @@ export function EmailRenderer({
 
     const applyHeight = (activeDocument: Document) => {
       if (!activeDocument.body) return;
-      fitEmailPadding(activeDocument);
+      if (laneRef) {
+        // Measured at the widest it may be, then drawn in to the text. Both in
+        // one go, so the wide state is never painted.
+        const max = bubbleMaxWidth(laneRef.current?.clientWidth ?? 0);
+        if (max > 0) {
+          iframe.style.width = `${max}px`;
+          const width = Math.ceil(activeDocument.body.getBoundingClientRect().width);
+          if (width > 0) iframe.style.width = `${Math.min(width, max)}px`;
+        }
+      } else {
+        iframe.style.removeProperty("width");
+        fitEmailPadding(activeDocument);
+      }
       const h = activeDocument.body.scrollHeight;
       if (h > 0) iframe.style.height = h + "px";
     };
@@ -439,6 +506,7 @@ export function EmailRenderer({
         rafRef.current = requestAnimationFrame(() => applyHeight(activeDocument));
       });
       resizeObserver.observe(activeDocument.body);
+      if (laneRef?.current) resizeObserver.observe(laneRef.current);
       observerRef.current = resizeObserver;
       applyHeight(activeDocument);
     };
@@ -451,8 +519,10 @@ export function EmailRenderer({
     // Plain text: blend with app theme (dark text on light bg, light text on dark bg)
     // HTML emails: always render on a light background since senders design for white/light
     const plainTextDark = isDark && isPlainText;
-    const htmlDark = isDark && !isPlainText;
+    const htmlDark = isDark && !isPlainText && bubbleMine === undefined;
     const accent = getComputedStyle(document.documentElement).getPropertyValue("--color-accent").trim() || "#6366f1";
+    // On the user's own bubble the accent is the background
+    const markColor = bubbleMine ? "#ffffff" : accent;
     doc.write(`<!DOCTYPE html>
 <html>
 <head>
@@ -514,18 +584,19 @@ export function EmailRenderer({
       padding: 0 1px;
     }
     mark[${TODO_MARK_ATTR}] {
-      background: color-mix(in srgb, ${accent} 14%, transparent);
-      box-shadow: inset 0 -2px 0 color-mix(in srgb, ${accent} 55%, transparent);
+      background: color-mix(in srgb, ${markColor} 14%, transparent);
+      box-shadow: inset 0 -2px 0 color-mix(in srgb, ${markColor} 55%, transparent);
       color: inherit;
       cursor: pointer;
     }
     mark[${TODO_MARK_ATTR}][data-done] {
       background: transparent;
-      box-shadow: inset 0 -1px 0 color-mix(in srgb, ${accent} 35%, transparent);
+      box-shadow: inset 0 -1px 0 color-mix(in srgb, ${markColor} 35%, transparent);
     }
     mark[${TODO_MARK_ATTR}][data-active] {
-      background: color-mix(in srgb, ${accent} 32%, transparent);
+      background: color-mix(in srgb, ${markColor} 32%, transparent);
     }
+    ${bubbleMine === undefined ? "" : bubbleStyles(bubbleMine, isDark)}
   </style>
 </head>
 <body>${bodyHtml}</body>
@@ -541,7 +612,7 @@ export function EmailRenderer({
       cancelAnimationFrame(rafRef.current);
       cancelAnimationFrame(bindRaf);
     };
-  }, [bodyHtml, isDark, isPlainText, rendererId, highlightKey, shouldBlock]);
+  }, [bodyHtml, isDark, isPlainText, rendererId, highlightKey, shouldBlock, bubbleMine, laneRef]);
 
   // A task made, finished or deleted while the message is open
   const appliedTodosKeyRef = useRef(todosKey);
@@ -674,7 +745,7 @@ export function EmailRenderer({
         key={shouldBlock ? "blocked" : "open"}
         ref={iframeRef}
         sandbox={EMAIL_FRAME_SANDBOX}
-        className={`border-0 ${fullBleed ? "-mx-4 w-[calc(100%+2rem)] max-w-none" : `w-full ${isDark && !isPlainText ? "rounded-md" : ""}`}`}
+        className={`border-0 ${bubble ? "block" : fullBleed ? "-mx-4 w-[calc(100%+2rem)] max-w-none" : `w-full ${isDark && !isPlainText ? "rounded-md" : ""}`}`}
         style={{ overflow: "hidden" }}
         title="Email content"
       />

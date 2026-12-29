@@ -1,13 +1,17 @@
-import { useCallback, useMemo, useState } from "react";
+import { Fragment, useCallback, useMemo, useState } from "react";
 import { ChevronsDownUp, ChevronsUpDown } from "lucide-react";
 import { ChatMessage } from "./ChatMessage";
 import type { EmailSelectionRequest } from "./EmailRenderer";
 import { isSentByMe } from "@/services/accounts/sentByMe";
+import { formatDayHeading, isSameDay } from "@/utils/date";
 import type { DbMessage } from "@/services/db/messages";
+
+/** Messages this close together from one sender read as one turn. */
+const SAME_TURN_MS = 60 * 60 * 1000;
 
 interface ChatThreadProps {
   messages: DbMessage[];
-  /** Lowercased addresses belonging to the user — these take the left rule. */
+  /** Lowercased addresses belonging to the user — these go on the right. */
   ownAddresses: Set<string>;
   blockImages?: boolean | null;
   allowlistedSenders?: Set<string>;
@@ -28,9 +32,9 @@ interface ChatThreadProps {
 }
 
 /**
- * A thread rendered as a conversation: the user's messages ruled on the left,
- * everyone else's on the right, each stripped down to the words that were
- * actually written and each still the full width of the pane.
+ * A thread rendered as a chat: the user's messages in bubbles on the right,
+ * everyone else's on the left, each stripped down to the words that were
+ * actually written, with a heading wherever a new day starts.
  *
  * Every message starts open — the point of the view is to read the exchange
  * in one pass — with a single control to fold them all away again.
@@ -100,12 +104,25 @@ export function ChatThread({
       {rendered.map(({ msg, mine }, index) => {
         const isSearchMatch = searchMessageIds?.has(msg.id) ?? false;
         const previousSentMessage = [...messages.slice(0, index)].reverse().find((candidate) => isSentByMe(candidate, ownAddresses));
+        const before = rendered[index - 1];
+        const newDay = !before || !isSameDay(new Date(before.msg.date), new Date(msg.date));
+        const continues = !newDay && before.mine === mine
+          && before.msg.from_address === msg.from_address
+          && Math.abs(msg.date - before.msg.date) <= SAME_TURN_MS;
         return (
-          <div key={msg.id} ref={(element) => messageRef?.(index, element)}
-            className={focusedMessageId === msg.id ? "ring-2 ring-inset ring-accent/50" : undefined}>
+          <Fragment key={msg.id}>
+          {newDay && (
+            <div className="px-4 pt-4 pb-1 text-center text-[0.6875rem] font-medium text-text-tertiary">
+              {formatDayHeading(msg.date)}
+            </div>
+          )}
+          <div ref={(element) => messageRef?.(index, element)}
+            className={focusedMessageId === msg.id ? "rounded-lg ring-2 ring-inset ring-accent/50" : undefined}>
           <ChatMessage
             message={msg}
             isMine={mine}
+            continues={continues}
+            timeOnly
             collapsed={isSearchMatch || focusedMessageId === msg.id ? false : isCollapsed(msg.id)}
             onToggleCollapse={() => toggleOne(msg.id)}
             blockImages={blockImages}
@@ -124,6 +141,7 @@ export function ChatThread({
             }
           />
           </div>
+          </Fragment>
         );
       })}
     </div>

@@ -74,6 +74,16 @@
   --color-app-bg: #18181b;
 }
 
+/*
+ * Chat bubbles. The user's is the accent, darkened enough that white text
+ * stays readable on the amber and orange themes; in dark mode the accents are
+ * pastel, so it takes their deep counterpart instead.
+ */
+.chat-bubble-mine { background: color-mix(in srgb, var(--color-accent) 84%, black); color: #fff; }
+.chat-bubble-theirs { background: #ececf0; color: #18181b; }
+.dark .chat-bubble-mine { background: color-mix(in srgb, var(--color-accent-light) 88%, white); }
+.dark .chat-bubble-theirs { background: #3a3a40; color: #f4f4f5; }
+
 /* Font scale — set on <html> like .dark */
 html.font-scale-small { font-size: 82%; }
 html.font-scale-default { font-size: 100%; }

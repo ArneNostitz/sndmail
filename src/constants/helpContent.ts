@@ -242,10 +242,10 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Chat view",
         summary: "Read a thread as a back-and-forth conversation.",
         description:
-          "Chat view turns an open thread into a conversation while keeping it email: every message stays the full width of the pane, marked by a coloured rule down one edge — left for yours, right for theirs — with the avatar, name, and timestamp on one line above it. Each message is stripped down to what was actually written; the quoted mail being replied to, signatures, and forwarded headers are hidden, so you read the exchange instead of the same text five times over. Messages start expanded; \"Collapse all\" folds the whole thread down to one-line previews.",
+          "Chat view turns an open thread into a chat: your messages in coloured bubbles on the right, everyone else's on the left, each only as wide as its text. Each message is stripped down to what was actually written; the quoted mail being replied to, closing lines, signatures, and forwarded headers are hidden, so what stays is a clear message. Newsletters and mails with tables keep their own design on a wide card. Messages start expanded; \"Collapse all\" folds the whole thread down to one-line previews.",
         tips: [
           { text: "Toggle chat view from the button in the thread's action bar." },
-          { text: "\"View full\" under a message brings back its quotes and signature." },
+          { text: "Point at a message and click \"View full\" to bring back its quotes and signature." },
           { text: "\"Collapse all\" folds every message; click a folded one to open just it." },
           { text: "Switch back to the classic message list any time — the choice is remembered." },
         ],

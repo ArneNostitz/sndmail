@@ -25,7 +25,10 @@ app does, say how Google data is used, link the privacy policy on the same domai
 | Features, Google, ask | Trust, then intent | Plain lists, one straight line, an email to send |
 
 Every feature named on the page exists in the app. Check them against `src/constants/helpContent.ts` when it changes.
-`page.js` holds the tour. Below 540px of height, or without JavaScript, everything is laid out as a normal page.
+`page.js` holds the tour. Each feature is a small film (`data-play` on the figure): a pointer moves to
+the real button and clicks it, then the next screenshot shows. The coordinates are places in the picture, printed by
+`shots/final.js` as `MARK` lines (minus the crop's origin in `shots/crop.py`). When the visitor does nothing, a "Scroll"
+button appears. With reduced motion the films wait for "Play". Below 540px of height, or without JavaScript, everything is laid out as a normal page.
 
 The logo is the app icon's own shape (`public/brand/sndmail-opening-animation.svg`), never redrawn or respaced.
 

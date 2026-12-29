@@ -31,7 +31,7 @@
 <main>
 
 <!-- The page is an inbox: ten emails, one per feature, archived as you scroll. -->
-<section id="inbox" data-sc-act="pin" data-sc-span="12.5" aria-label="A tour of sndmail as an inbox">
+<section id="inbox" data-sc-act="pin" data-sc-span="9.5" aria-label="A tour of sndmail as an inbox">
   <div data-sc-stage class="sky">
     <div class="cloud cloud--a" aria-hidden="true"></div>
     <div class="cloud cloud--b" aria-hidden="true"></div>
@@ -69,7 +69,7 @@
 
         <div class="reader">
           <article class="mail mail--hello">
-            <img class="peek" src="/shots/app.webp" width="2720" height="1760" alt="" fetchpriority="high">
+            <img class="peek" src="/shots/app-2.webp" width="2720" height="1760" alt="" fetchpriority="high">
             <img class="icon" src="/logo.png" width="104" height="104" alt="sndmail logo">
             <h1>Email that stays on your Mac</h1>
             <p class="say">sndmail is a free, open-source email and calendar app. It talks to Gmail, iCloud, Outlook or any IMAP mailbox directly and keeps your mail on your own computer.</p>
@@ -81,58 +81,113 @@
             <p class="from"><i aria-hidden="true">O</i><b>One window</b> <span>to you</span></p>
             <h2>Everything in one window</h2>
             <p class="say">Folders and labels on the left, your mail in the middle, tasks and the person you’re writing with on the right. All your accounts share one inbox.</p>
-            <figure class="film" style="--pos:0% 0%"><div class="film__box"><img src="/shots/app.webp" width="2720" height="1760" alt="sndmail with its sidebar, the inbox, an open email and the details pane. A line connects a task to a sentence in the email." decoding="async"></div><figcaption><span data-at="0">The real app, with made-up mail</span></figcaption></figure>
+            <figure class="film" style="--pos:0% 0%" data-play="hover 1241 145">
+            <div class="film__box">
+              <img src="/shots/app-1.webp" width="2720" height="1760" alt="sndmail with its sidebar, the inbox, an open email and the details pane" decoding="async">
+              <img src="/shots/app-2.webp" width="2720" height="1760" alt="A line connects a task to a sentence in the email" decoding="async">
+            </div>
+            <figcaption><span>The real app, with made-up mail</span><span>Point at a task, and a line shows where it came from</span></figcaption></figure>
           </article>
 
           <article class="mail">
             <p class="from"><i aria-hidden="true">C</i><b>Clean-up</b> <span>to you</span></p>
             <h2>Nine newsletters, one click</h2>
             <p class="say">Unsubscribe right from the email. Then show everything that sender ever sent you, and delete it in one go. You have eight seconds to change your mind.</p>
-            <figure class="film" style="--pos:0% 0%"><div class="film__box"><img src="/shots/clean-1.webp" width="1512" height="840" alt="A newsletter open in sndmail, with an Unsubscribe link under the sender" decoding="async"><img src="/shots/clean-2.webp" width="1512" height="840" alt="The link now says Unsubscribed" decoding="async" data-at="0.14"><img src="/shots/clean-3.webp" width="1512" height="840" alt="The list shows nine emails, all from the same sender" decoding="async" data-at="0.3"><img src="/shots/clean-4.webp" width="1512" height="840" alt="The button has turned into a red bin" decoding="async" data-at="0.46"><img src="/shots/clean-5.webp" width="1512" height="840" alt="The rows fade, each marked Moving to Trash" decoding="async" data-at="0.6"><img src="/shots/clean-6.webp" width="1512" height="840" alt="The list is empty, with an Undo button" decoding="async" data-at="0.8"></div><figcaption><span data-at="0">A newsletter you never asked for</span><span data-at="0.14">Click Unsubscribe, done</span><span data-at="0.3">Show all emails from this sender: nine</span><span data-at="0.46">Hold ⌥ and the button deletes them all</span><span data-at="0.6">Every row says what is happening to it</span><span data-at="0.8">Gone. Undo brings all nine back</span></figcaption></figure>
+            <figure class="film" style="--pos:0% 0%" data-play="click 400 225; click 156 50; key ⌥ 196 50; click 196 50; show; point 437 388">
+            <div class="film__box">
+              <img src="/shots/clean-1.webp" width="1512" height="840" alt="A newsletter open in sndmail, with an Unsubscribe link under the sender" decoding="async">
+              <img src="/shots/clean-2.webp" width="1512" height="840" alt="The link now says Unsubscribed" decoding="async">
+              <img src="/shots/clean-3.webp" width="1512" height="840" alt="The list shows nine emails, all from the same sender" decoding="async">
+              <img src="/shots/clean-4.webp" width="1512" height="840" alt="The button has turned into a red bin" decoding="async">
+              <img src="/shots/clean-5.webp" width="1512" height="840" alt="The rows fade, each marked Moving to Trash" decoding="async">
+              <img src="/shots/clean-6.webp" width="1512" height="840" alt="The list is empty, with an Undo button" decoding="async">
+            </div>
+            <figcaption><span>A newsletter you never asked for</span><span>Click Unsubscribe, done</span><span>Show all emails from this sender: nine</span><span>Hold ⌥, and the button becomes a bin</span><span>One click deletes all nine</span><span>Every one of them is gone</span><span>Changed your mind? Undo brings them back</span></figcaption></figure>
           </article>
 
           <article class="mail">
             <p class="from"><i aria-hidden="true">L</i><b>Labels</b> <span>to you</span></p>
             <h2>Two letters and it’s filed</h2>
             <p class="say">Press L, type the start of a label, press Return. sndmail uses your Gmail labels, and other mailboxes keep their folders.</p>
-            <figure class="film" style="--pos:0% 100%"><div class="film__box"><img src="/shots/label-1.webp" width="1512" height="840" alt="A small menu with the labels Workshop, Design, Money, Travel and Home" decoding="async"><img src="/shots/label-2.webp" width="1512" height="840" alt="Typing Home leaves one label in the menu" decoding="async" data-at="0.3"><img src="/shots/label-3.webp" width="1512" height="840" alt="The email now carries the labels Travel and Home" decoding="async" data-at="0.6"></div><figcaption><span data-at="0">Press L on any email</span><span data-at="0.3">Type to find a label, or to make a new one</span><span data-at="0.6">It shows in the list straight away</span></figcaption></figure>
+            <figure class="film" style="--pos:0% 100%" data-play="key L; key Home; click 182 279">
+            <div class="film__box">
+              <img src="/shots/label-1.webp" width="1512" height="840" alt="An open email with the label Travel" decoding="async">
+              <img src="/shots/label-2.webp" width="1512" height="840" alt="A small menu with the labels Workshop, Design, Money, Travel and Home" decoding="async">
+              <img src="/shots/label-3.webp" width="1512" height="840" alt="Typing Home leaves one label in the menu" decoding="async">
+              <img src="/shots/label-4.webp" width="1512" height="840" alt="The email now carries the labels Travel and Home" decoding="async">
+            </div>
+            <figcaption><span>Any email, open or in the list</span><span>Press L</span><span>Type to find a label, or to make a new one</span><span>It shows in the list straight away</span></figcaption></figure>
           </article>
 
           <article class="mail">
             <p class="from"><i aria-hidden="true">T</i><b>Tasks</b> <span>to you</span></p>
             <h2>Any sentence can be a task</h2>
             <p class="say">Select the part that matters. The task stays tied to those exact words, and it syncs with Apple Reminders and Todoist.</p>
-            <figure class="film" style="--pos:0% 0%"><div class="film__box"><img src="/shots/task-1.webp" width="1560" height="872" alt="A line runs from a sentence in an email to the task Send Anna the guest list" decoding="async"><img src="/shots/task-2.webp" width="1512" height="840" alt="The task page with four tasks" decoding="async" data-at="0.24"><img src="/shots/task-3.webp" width="1512" height="840" alt="The first task is ticked, crossed out and moved to the bottom" decoding="async" data-at="0.42"><img src="/shots/task-4.webp" width="1512" height="840" alt="The pointer is on another task, with a bin next to it" decoding="async" data-at="0.6"><img src="/shots/task-5.webp" width="1512" height="840" alt="That task is gone" decoding="async" data-at="0.76"></div><figcaption><span data-at="0">A line shows where a task came from</span><span data-at="0.24">All your tasks, from every account</span><span data-at="0.42">Tick it: done</span><span data-at="0.6">Changed your mind about dessert?</span><span data-at="0.76">Deleted</span></figcaption></figure>
+            <figure class="film" style="--pos:0% 0%" data-play="hover 661 91; click 758 17; click 33 126; hover 727 297; click 727 297">
+            <div class="film__box">
+              <img src="/shots/task-1.webp" width="1560" height="866" alt="An email with two tasks in the pane next to it" decoding="async">
+              <img src="/shots/task-2.webp" width="1560" height="866" alt="A line runs from a sentence in the email to the task Send Anna the guest list" decoding="async">
+              <img src="/shots/task-3.webp" width="1512" height="840" alt="The task page with four tasks" decoding="async">
+              <img src="/shots/task-4.webp" width="1512" height="840" alt="The first task is ticked, crossed out and moved to the bottom" decoding="async">
+              <img src="/shots/task-5.webp" width="1512" height="840" alt="The pointer is on another task, with a bin next to it" decoding="async">
+              <img src="/shots/task-6.webp" width="1512" height="840" alt="That task is gone" decoding="async">
+            </div>
+            <figcaption><span>An email, and the two tasks made from it</span><span>Point at one, and a line shows where it came from</span><span>All your tasks, from every account</span><span>Tick it: done</span><span>Changed your mind about dessert?</span><span>Deleted</span></figcaption></figure>
           </article>
 
           <article class="mail">
             <p class="from"><i aria-hidden="true">A</i><b>Always on</b> <span>to you</span></p>
             <h2>The code is copied before you ask</h2>
             <p class="say">A small helper keeps receiving mail while the window is closed. When a login code arrives, it’s copied for you and ready to paste.</p>
-            <figure class="film film--code" style="--pos:0% 0%"><div class="film__box"><img src="/shots/code.webp" width="1200" height="680" alt="An email with a sign-in code, and a Copy code button above it" decoding="async"></div>
-            <div class="note" data-at=".16"><img src="/logo-120.png" width="40" height="40" alt=""><div><b>Code copied: 481920</b><small>From Riverside Library, ready to paste</small></div></div>
-            <img class="helper" data-at=".46" src="/shots/helper.webp" width="1360" height="200" alt="The setting Background mail helper: receive mail and login codes while the sndmail window is closed" decoding="async"></figure>
+            <figure class="film film--code" style="--pos:0% 0%" data-play="pop; click 157 216; pop">
+            <div class="film__box">
+              <img src="/shots/code-1.webp" width="1200" height="666" alt="An email with a sign-in code, and a Copy code button above it" decoding="async">
+              <img src="/shots/code-2.webp" width="1200" height="666" alt="The button now says Copied" decoding="async">
+            </div>
+            <div class="note" data-pop><img src="/logo-120.png" width="40" height="40" alt=""><div><b>Code copied: 481920</b><small>From Riverside Library, ready to paste</small></div></div>
+            <img class="helper" data-pop src="/shots/helper.webp" width="1360" height="200" alt="The setting Background mail helper: receive mail and login codes while the sndmail window is closed" decoding="async">
+            <figcaption><span>A login email arrives</span><span>The code is copied at once</span><span>Need it again? Click the code</span><span>The helper does this while the window is closed</span></figcaption></figure>
           </article>
 
           <article class="mail">
             <p class="from"><i aria-hidden="true">P</i><b>People</b> <span>to you</span></p>
             <h2>Everything Theo ever sent you</h2>
             <p class="say">Every email from one person or a whole company, as a list or as one long thread. All the files they sent are next to it.</p>
-            <figure class="film" style="--pos:100% 0%"><div class="film__box"><img src="/shots/sender-1.webp" width="1512" height="840" alt="The list shows only the three conversations with Theo Park" decoding="async"><img src="/shots/sender-2.webp" width="1560" height="866" alt="A page called All emails from, with Theo’s emails one after the other" decoding="async" data-at="0.32"><img src="/shots/sender-3.webp" width="1560" height="866" alt="Shared files: four files from Theo Park with their size and date" decoding="async" data-at="0.64"></div><figcaption><span data-at="0">All emails from Theo in the list</span><span data-at="0.32">Or all of them as one thread</span><span data-at="0.64">And every file, in the details pane</span></figcaption></figure>
+            <figure class="film" style="--pos:0% 0%" data-play="click 156 30; show; point 644 350; click 656 79">
+            <div class="film__box">
+              <img src="/shots/sender-1.webp" width="1512" height="840" alt="An email from Theo Park, with the whole inbox next to it" decoding="async">
+              <img src="/shots/sender-2.webp" width="1512" height="840" alt="The list shows only the three conversations with Theo Park" decoding="async">
+              <img src="/shots/sender-3.webp" width="1560" height="866" alt="The details pane: files from Theo Park with their size and date" decoding="async">
+              <img src="/shots/sender-4.webp" width="1560" height="866" alt="A page called All emails from, with Theo’s emails one after the other" decoding="async">
+            </div>
+            <figcaption><span>An email from Theo</span><span>One click: every email from Theo in the list</span><span>Next to the email, the details about Theo</span><span>With every file Theo ever sent</span><span>Or all the emails as one long page</span></figcaption></figure>
           </article>
 
           <article class="mail">
             <p class="from"><i aria-hidden="true">V</i><b>Chat view</b> <span>to you</span></p>
             <h2>Email that reads like a chat</h2>
-            <p class="say">Their side, your side. Quotes, signatures and “Sent from my iPhone” are folded away, and one click brings the full email back.</p>
-            <figure class="film" style="--pos:0% 0%"><div class="film__box"><img src="/shots/chat.webp" width="1560" height="1120" alt="A conversation about a bike trip, with the other person on the left and your answers in blue on the right" decoding="async"></div><figcaption><span data-at="0">The same emails, without the clutter</span></figcaption></figure>
+            <p class="say">Their side, your side. Quotes, signatures and “Sent from my iPhone” are taken out, so you read only what was written. One click brings the full email back.</p>
+            <figure class="film" style="--pos:0% 0%" data-play="show; click 752 22; click 669 359">
+            <div class="film__box">
+              <img src="/shots/chat-1.webp" width="1560" height="866" alt="One short sentence, followed by a signature, a legal note and quoted emails" decoding="async">
+              <img src="/shots/chat-2.webp" width="1560" height="866" alt="The conversation as a normal list of emails, each with quotes and signature" decoding="async">
+              <img src="/shots/chat-3.webp" width="1560" height="866" alt="The menu of the conversation, with Chat view" decoding="async">
+              <img src="/shots/chat-4.webp" width="1560" height="866" alt="The same conversation with only what each person wrote, the other side on the left and yours in blue" decoding="async">
+            </div>
+            <figcaption><span>One short message, and everything that came with it</span><span>Five emails like that in one conversation</span><span>Open the menu and choose Chat view</span><span>Signatures, quotes and footers are gone. What stays is the message</span></figcaption></figure>
           </article>
 
           <article class="mail">
             <p class="from"><i aria-hidden="true">Y</i><b>Your addresses</b> <span>to you</span></p>
             <h2>One of you, many addresses</h2>
             <p class="say">Bring all your accounts and their aliases. A reply goes out from the address the email was sent to, and you can pick another one every time.</p>
-            <figure class="film" style="--pos:0% 0%"><div class="film__box"><img src="/shots/alias.webp" width="1240" height="688" alt="The account menu lists two accounts and three further addresses" decoding="async"></div><figcaption><span data-at="0">Two accounts, three more addresses</span></figcaption></figure>
+            <figure class="film" style="--pos:0% 0%" data-play="click 205 16; click 217 249">
+            <div class="film__box">
+              <img src="/shots/alias-1.webp" width="1240" height="688" alt="The app with two accounts in one inbox" decoding="async">
+              <img src="/shots/alias-2.webp" width="1240" height="688" alt="The account menu lists two accounts and three further addresses" decoding="async">
+              <img src="/shots/alias-3.webp" width="1240" height="688" alt="The address hello@mara.example is chosen" decoding="async">
+            </div>
+            <figcaption><span>Two accounts in one inbox</span><span>Click the account to see every address</span><span>Pick one, and you write as that address</span></figcaption></figure>
           </article>
 
           <article class="mail">
@@ -144,7 +199,13 @@
               <button type="button" data-key="arrowup"><kbd>↑</kbd>Previous email</button>
               <button type="button" data-key="e"><kbd>E</kbd>Archive</button>
             </div>
-            <figure class="film" style="--pos:100% 40%"><div class="film__box"><img src="/shots/keys-1.webp" width="1432" height="796" alt="The shortcut settings. Archive is on E" decoding="async"><img src="/shots/keys-2.webp" width="1432" height="796" alt="Next to Archive it says Press keys" decoding="async" data-at="0.34"><img src="/shots/keys-3.webp" width="1432" height="796" alt="Archive is now on E and on Y" decoding="async" data-at="0.64"></div><figcaption><span data-at="0">Every action has a key</span><span data-at="0.34">Press + and then the key you want</span><span data-at="0.64">Now Y archives too</span></figcaption></figure>
+            <figure class="film" style="--pos:100% 40%" data-play="click 630 146; key Y">
+            <div class="film__box">
+              <img src="/shots/keys-1.webp" width="1432" height="796" alt="The shortcut settings. Archive is on E" decoding="async">
+              <img src="/shots/keys-2.webp" width="1432" height="796" alt="Next to Archive it says Press keys" decoding="async">
+              <img src="/shots/keys-3.webp" width="1432" height="796" alt="Archive is now on E and on Y" decoding="async">
+            </div>
+            <figcaption><span>Every action has a key</span><span>Press + next to Archive</span><span>Then the key you want: now Y archives too</span></figcaption></figure>
           </article>
         </div>
       </div>
@@ -158,6 +219,7 @@
       <h2>Inbox empty.</h2>
       <p>That’s how it should feel.</p>
     </div>
+    <button type="button" class="nudge" id="nudge" tabindex="-1"><i aria-hidden="true"></i>Scroll</button>
   </div>
 </section>
 

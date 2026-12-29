@@ -32,13 +32,15 @@ t('theo3',B,'Printing on recycled paper',['INBOX','lbl-design'],[
 ],{att:[['Paper samples.jpg','image/jpeg',1800000],['Price list 2027.pdf','application/pdf',120000]]});
 t('bank',A,'Your March statement is ready',['INBOX','lbl-money'],[m('Nordbank','service@nordbank.example',D(0,8,15),wrap(p('Dear Mara Winter,\n\nyour statement for the account ending in 4402 is ready in online banking.\n\nYour Nordbank team')))],{});
 t('train',A,'Your tickets to Hamburg',['INBOX','lbl-travel'],[m('Railway Direct','tickets@railway-direct.example',D(0,7,40),wrap(p('Good morning,\n\nhere are your tickets for Tuesday, 23 March. Departure 8:02 from platform 7, seat 45 in coach 12.\n\nHave a good trip!')))],{star:1,att:[['Tickets.pdf','application/pdf',96000]]});
+const sig='<p style="margin:0">--</p><p style="margin:0 0 10px;color:#6b7280;font-size:13px"><b>Nora Brandt</b><br>Brandt Werk, wood and metal<br>Hafenstrasse 12, 20457 Hamburg<br>Phone +49 40 5550 0142</p><p style="color:#9ca3af;font-size:11px">This email may contain confidential information. If you are not the right recipient, please delete it. Please think of the trees before printing.</p>';
+const q=(when,who,...l)=>`<p style="margin:12px 0 6px">On ${when}, ${who} wrote:</p><blockquote style="margin:0 0 0 6px;padding-left:12px;border-left:2px solid #d1d5db;color:#6b7280">${l.map(x=>`<p style="margin:0 0 8px">${x}</p>`).join('')}</blockquote>`;
 t('chat',A,'Bikes this weekend?',['INBOX'],[
- m('Nora Brandt','nora@brandtwerk.example',D(1,12,4),wrap(p('The weather looks perfect. Bikes on Sunday?'))),
- mine(A,'Nora Brandt <nora@brandtwerk.example>',D(1,12,9),wrap(p('Yes! Lake or river?'))),
- m('Nora Brandt','nora@brandtwerk.example',D(1,12,30),wrap(p('River. There is a bakery at kilometre 20 with very good plum cake.')+'<p>Sent from my iPhone</p><p>On Mon, 8 Mar 2027 at 12:09, Mara Winter wrote:</p><blockquote>Yes! Lake or river?</blockquote>')),
- mine(A,'Nora Brandt <nora@brandtwerk.example>',D(1,12,41),wrap(p('Sold. I will pump up the tyres.'))),
- m('Nora Brandt','nora@brandtwerk.example',D(1,18,2),wrap(p('Here is the route. We start at the old bridge at ten.')+'<p>On Mon, 8 Mar 2027 at 12:41, Mara Winter wrote:</p><blockquote>Sold. I will pump up the tyres.</blockquote>')),
-],{att:[['River route.pdf','application/pdf',310000]]});
+ m('Nora Brandt','nora@brandtwerk.example',D(1,12,4),wrap(p('The weather looks perfect. Bikes on Sunday?')+sig)),
+ mine(A,'Nora Brandt <nora@brandtwerk.example>',D(1,12,9),wrap(p('Yes! Lake or river?')+q('Mon, 8 Mar 2027 at 12:04','Nora Brandt','The weather looks perfect. Bikes on Sunday?'))),
+ m('Nora Brandt','nora@brandtwerk.example',D(1,12,30),wrap(p('River. There is a bakery on the way with very good plum cake.')+sig+q('Mon, 8 Mar 2027 at 12:09','Mara Winter','Yes! Lake or river?'))),
+ mine(A,'Nora Brandt <nora@brandtwerk.example>',D(1,12,41),wrap(p('Sold. I will pump up the tyres.')+q('Mon, 8 Mar 2027 at 12:30','Nora Brandt','River. There is a bakery on the way with very good plum cake.'))),
+ m('Nora Brandt','nora@brandtwerk.example',D(1,18,2),wrap(p('We start at ten, at the old bridge.')+sig+q('Mon, 8 Mar 2027 at 12:41','Mara Winter','Sold. I will pump up the tyres.','On Mon, 8 Mar 2027 at 12:30, Nora Brandt wrote:','River. There is a bakery on the way with very good plum cake.'))),
+]);
 t('jonas',A,'Dinner on Saturday?',['INBOX'],[
  m('Jonas Weber','jonas@weberei.example',D(1,19,12),wrap(p('We are cooking on Saturday, and there is far too much pasta for two. Are you in?\n\nJonas'))),
  mine(A,'Jonas Weber <jonas@weberei.example>',D(1,20,3),wrap(p('Always. I will bring dessert.'))),

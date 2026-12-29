@@ -160,7 +160,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Several Gmail accounts: choose External and press Publish app. Google then warns once per account that the app is not verified." },
           { text: "Turn on both the Gmail API and the Google Calendar API." },
           { text: "Choose Desktop app as the type, then download the JSON file. Google shows the secret only once." },
-          { text: "The key stays on your computer. Change it in Settings > Accounts > Google API." },
+          { text: "The key stays on your computer. Change it, or open the guide again, in Settings > Accounts > Google API." },
         ],
         relatedSettingsTab: "accounts",
       },

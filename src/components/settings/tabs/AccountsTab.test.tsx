@@ -80,4 +80,12 @@ describe("AccountsTab", () => {
     await waitFor(() => expect(useUIStore.getState().settingsAddAccountPending).toBe(false));
     expect(await screen.findByText("Add Account")).toBeInTheDocument();
   });
+
+  it("opens the Google setup guide again after the first setup", async () => {
+    render(<AccountsTab />);
+
+    fireEvent.click(screen.getByText("Google API"));
+    fireEvent.click(screen.getByRole("button", { name: "Show setup guide" }));
+    expect(await screen.findByText("Connect Gmail")).toBeInTheDocument();
+  });
 });

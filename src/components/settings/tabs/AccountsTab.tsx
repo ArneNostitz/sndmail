@@ -11,6 +11,7 @@ import { validateClientId, validateClientSecret } from "@/services/gmail/clientC
 import { forceFullSync } from "@/services/gmail/syncManager";
 import { refreshAfterAccountAdded } from "@/services/accounts/accountLifecycle";
 import { AddAccount } from "@/components/accounts/AddAccount";
+import { SetupClientId } from "@/components/accounts/SetupClientId";
 import { Section } from "../SettingsSection";
 import { SettingRow } from "../SettingRow";
 import { SelectField } from "../SelectField";
@@ -34,6 +35,7 @@ export function AccountsTab() {
   const [detailAccountId, setDetailAccountId] = useState<string | null>(null);
   const detailAccount = accounts.find((a) => a.id === detailAccountId) ?? null;
   const [showAddAccount, setShowAddAccount] = useState(false);
+  const [showGoogleGuide, setShowGoogleGuide] = useState(false);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [apiSettingsSaved, setApiSettingsSaved] = useState(false);
@@ -49,14 +51,18 @@ export function AccountsTab() {
     clearAddAccountRequest();
   }, [addAccountPending, clearAddAccountRequest]);
 
+  const loadGoogleClient = useCallback(async () => {
+    setClientId((await getSetting("google_client_id")) ?? "");
+    setClientSecret((await getSecureSetting("google_client_secret")) ?? "");
+  }, []);
+
   useEffect(() => {
     async function load() {
-      setClientId((await getSetting("google_client_id")) ?? "");
-      setClientSecret((await getSecureSetting("google_client_secret")) ?? "");
+      await loadGoogleClient();
       setSyncPeriodDays((await getSetting("sync_period_days")) ?? "365");
     }
     load();
-  }, []);
+  }, [loadGoogleClient]);
 
   const handleSaveApiSettings = useCallback(async () => {
     const trimmedId = clientId.trim();
@@ -224,18 +230,37 @@ export function AccountsTab() {
             placeholder="GOCSPX-..."
             {...(clientSecretError ? { error: clientSecretError } : {})}
           />
-          <Button
-            variant="primary"
-            size="md"
-            onClick={handleSaveApiSettings}
-            disabled={!clientId.trim() || !!clientIdError || !!clientSecretError}
-          >
-            {apiSettingsSaved ? "Saved!" : "Save"}
-          </Button>
+          <div className="flex gap-2">
+            <Button
+              variant="primary"
+              size="md"
+              onClick={handleSaveApiSettings}
+              disabled={!clientId.trim() || !!clientIdError || !!clientSecretError}
+            >
+              {apiSettingsSaved ? "Saved!" : "Save"}
+            </Button>
+            <Button variant="secondary" size="md" onClick={() => setShowGoogleGuide(true)}>
+              Show setup guide
+            </Button>
+          </div>
+          <p className="text-xs text-text-tertiary">
+            With a new key, Gmail accounts you already added have to sign in again.
+          </p>
         </div>
       </Section>
 
       {!IS_APP_STORE && <CommonplaceSection />}
+
+      {showGoogleGuide && (
+        <SetupClientId
+          zIndex="z-[60]"
+          onCancel={() => setShowGoogleGuide(false)}
+          onComplete={() => {
+            setShowGoogleGuide(false);
+            void loadGoogleClient();
+          }}
+        />
+      )}
 
       {showAddAccount && (
         <AddAccount

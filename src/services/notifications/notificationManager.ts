@@ -9,6 +9,7 @@ import { useComposerStore } from "../../stores/composerStore";
 import { navigateToLabel } from "../../router/navigate";
 import { normalizeEmail } from "@/utils/emailUtils";
 import { reportError } from "@/stores/toastStore";
+import { IS_APP_STORE } from "@/constants/appStore";
 import {
   nativeNotificationsAvailable,
   requestNativePermission,
@@ -104,7 +105,14 @@ export async function initNotifications(options: { quietNativeFailure?: boolean 
     try {
       // The first call shows the system prompt; a refusal there is the OS
       // saying no, and the plugin path would be refused just the same
-      const granted = await requestNativePermission();
+      const granted = await requestNativePermission().catch((err) => {
+        // Once someone has said "Don't Allow", macOS answers every later
+        // request with an error, the same one an unsigned build gets. A store
+        // build is always signed, so there it is the user's own choice.
+        if (!IS_APP_STORE) throw err;
+        console.warn("Notifications are not allowed:", err);
+        return false;
+      });
       if (!granted) {
         backend = "off";
         nativeFailure = null;

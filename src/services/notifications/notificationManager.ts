@@ -9,7 +9,6 @@ import { useComposerStore } from "../../stores/composerStore";
 import { navigateToLabel } from "../../router/navigate";
 import { normalizeEmail } from "@/utils/emailUtils";
 import { reportError } from "@/stores/toastStore";
-import { IS_APP_STORE } from "@/constants/appStore";
 import {
   nativeNotificationsAvailable,
   requestNativePermission,
@@ -105,14 +104,7 @@ export async function initNotifications(options: { quietNativeFailure?: boolean 
     try {
       // The first call shows the system prompt; a refusal there is the OS
       // saying no, and the plugin path would be refused just the same
-      const granted = await requestNativePermission().catch((err) => {
-        // Once someone has said "Don't Allow", macOS answers every later
-        // request with an error, the same one an unsigned build gets. A store
-        // build is always signed, so there it is the user's own choice.
-        if (!IS_APP_STORE) throw err;
-        console.warn("Notifications are not allowed:", err);
-        return false;
-      });
+      const granted = await requestNativePermission();
       if (!granted) {
         backend = "off";
         nativeFailure = null;
@@ -466,6 +458,9 @@ export function notifyOneTimeCode(opts: {
  * the press is concerned — Copy code puts it on the clipboard.
  */
 export async function sendTestNotification(): Promise<NotificationBackend> {
+  // The user may have just allowed notifications in System Settings, and macOS
+  // tells nobody. A test is the moment to ask again.
+  if (backend === "off") await applyNotificationsEnabled(true);
   if (backend === "off") return backend;
   await show({
     title: hasButtons() ? "Code: 123456" : "sndmail notifications are working",

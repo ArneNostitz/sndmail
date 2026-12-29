@@ -96,7 +96,7 @@ export function NotificationsTab() {
           }}
         />
         {notificationsEnabled && (
-          <NotificationButtonsRow backend={notificationBackend} />
+          <NotificationButtonsRow backend={notificationBackend} onBackendChange={setNotificationBackend} />
         )}
       </Section>
 

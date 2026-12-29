@@ -74,17 +74,12 @@ export function formatRelativeDate(timestamp: number): string {
 export function formatThreadListDate(timestamp: number): string {
   const date = new Date(timestamp);
   const now = new Date();
-  const formatTime = (value: Date) => value.toLocaleTimeString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-    ...hourCycleOption(),
-  });
 
-  if (isSameDay(date, now)) return formatTime(date);
+  if (isSameDay(date, now)) return formatTime(timestamp);
 
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
-  if (isSameDay(date, yesterday)) return `Yesterday, ${formatTime(date)}`;
+  if (isSameDay(date, yesterday)) return `Yesterday, ${formatTime(timestamp)}`;
 
   const options: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
   if (date.getFullYear() !== now.getFullYear()) options.year = "numeric";
@@ -114,7 +109,32 @@ export function formatFullDate(timestamp: number): string {
   });
 }
 
-function isSameDay(a: Date, b: Date): boolean {
+/** Clock time alone, for a message whose day is said once above it. */
+export function formatTime(timestamp: number): string {
+  return new Date(timestamp).toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+    ...hourCycleOption(),
+  });
+}
+
+/** The heading over one day of a conversation. */
+export function formatDayHeading(timestamp: number): string {
+  const date = new Date(timestamp);
+  const now = new Date();
+  if (isSameDay(date, now)) return "Today";
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (isSameDay(date, yesterday)) return "Yesterday";
+  return date.toLocaleDateString(undefined, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    ...(date.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}),
+  });
+}
+
+export function isSameDay(a: Date, b: Date): boolean {
   return (
     a.getFullYear() === b.getFullYear() &&
     a.getMonth() === b.getMonth() &&

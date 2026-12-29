@@ -8,20 +8,26 @@ import {
   transformText,
   type TransformType,
 } from "@/services/ai/aiService";
+import { getMessagesForThread } from "@/services/db/messages";
+import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
+import { splitAtQuote } from "@/utils/splitAtQuote";
 
 interface AiAssistPanelProps {
   editor: Editor | null;
   isReplyMode: boolean;
-  threadMessages?: string[];
 }
 
-export function AiAssistPanel({ editor, isReplyMode, threadMessages }: AiAssistPanelProps) {
+export function AiAssistPanel({ editor, isReplyMode }: AiAssistPanelProps) {
   const [prompt, setPrompt] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [available, setAvailable] = useState<boolean | null>(null);
   const setBodyHtml = useComposerStore((s) => s.setBodyHtml);
+  const threadId = useComposerStore((s) => s.threadId);
+  const composerAccountId = useComposerStore((s) => s.accountId);
+  const activeAccountId = useAccountStore((s) => s.activeAccountId);
+  const accountId = composerAccountId ?? activeAccountId;
 
   // Check availability on mount
   useEffect(() => {
@@ -31,9 +37,11 @@ export function AiAssistPanel({ editor, isReplyMode, threadMessages }: AiAssistP
   if (available === null) return null;
   if (!available) return null;
 
+  // Replaces what the user wrote; mail quoted below it stays as it was
   const applyToEditor = (html: string) => {
     if (!editor) return;
-    editor.chain().focus().setContent(html).run();
+    const { quote } = splitAtQuote(editor.getHTML());
+    editor.chain().focus().setContent(html + (quote ? `<p></p>${quote}` : "")).run();
     setBodyHtml(editor.getHTML());
   };
 
@@ -53,11 +61,13 @@ export function AiAssistPanel({ editor, isReplyMode, threadMessages }: AiAssistP
   };
 
   const handleGenerateReply = async () => {
-    if (loading || !threadMessages?.length) return;
+    if (loading || !threadId || !accountId) return;
     setLoading(true);
     setError(null);
     try {
-      const result = await generateReply(threadMessages, prompt.trim() || undefined);
+      const messages = await getMessagesForThread(accountId, threadId);
+      if (messages.length === 0) throw new Error("This conversation is no longer available");
+      const result = await generateReply(messages, prompt.trim() || undefined);
       applyToEditor(result);
       setPrompt("");
     } catch (err) {
@@ -69,8 +79,8 @@ export function AiAssistPanel({ editor, isReplyMode, threadMessages }: AiAssistP
 
   const handleTransform = async (type: TransformType) => {
     if (!editor || loading) return;
-    const html = editor.getHTML();
-    if (!html || html === "<p></p>") return;
+    const html = splitAtQuote(editor.getHTML()).own;
+    if (!html.replace(/<[^>]*>/g, "").trim()) return;
     setLoading(true);
     setError(null);
     try {
@@ -110,7 +120,7 @@ export function AiAssistPanel({ editor, isReplyMode, threadMessages }: AiAssistP
         {isReplyMode ? (
           <button
             onClick={handleGenerateReply}
-            disabled={loading || !threadMessages?.length}
+            disabled={loading || !threadId}
             className="px-2 py-1 text-xs bg-accent text-white rounded hover:bg-accent-hover transition-colors disabled:opacity-50 flex items-center gap-1"
           >
             {loading ? "..." : "Generate Reply"}

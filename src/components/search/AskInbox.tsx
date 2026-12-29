@@ -2,8 +2,11 @@ import { useState, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Sparkles, X, Send, ExternalLink } from "lucide-react";
 import { askMyInbox, type AskInboxResult } from "@/services/ai/askInbox";
-import { useAccountStore } from "@/stores/accountStore";
-import { navigateToLabel } from "@/router/navigate";
+import { AiError } from "@/services/ai/errors";
+import type { SearchResult } from "@/services/db/search";
+import { openMailLink } from "@/services/threads/openMailLink";
+import { listedAccountIds, useAccountStore } from "@/stores/accountStore";
+import { reportError } from "@/stores/toastStore";
 
 interface AskInboxProps {
   isOpen: boolean;
@@ -15,25 +18,27 @@ export function AskInbox({ isOpen, onClose }: AskInboxProps) {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<AskInboxResult | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const activeAccountId = useAccountStore((s) => s.activeAccountId);
+  const accountKey = useAccountStore((s) => listedAccountIds(s).join(","));
 
   const handleAsk = useCallback(async () => {
-    if (!question.trim() || !activeAccountId || loading) return;
+    if (!question.trim() || !accountKey || loading) return;
     setLoading(true);
     setResult(null);
     try {
-      const res = await askMyInbox(question.trim(), activeAccountId);
+      const res = await askMyInbox(question.trim(), accountKey.split(","));
       setResult(res);
     } catch (err) {
       console.error("Ask inbox failed:", err);
       setResult({
-        answer: "Sorry, something went wrong. Please check your AI configuration and try again.",
+        answer: err instanceof AiError
+          ? `Sorry, that didn't work: ${err.message}.`
+          : "Sorry, something went wrong while searching your mail. Please try again.",
         sourceMessages: [],
       });
     } finally {
       setLoading(false);
     }
-  }, [question, activeAccountId, loading]);
+  }, [question, accountKey, loading]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -47,8 +52,10 @@ export function AskInbox({ isOpen, onClose }: AskInboxProps) {
     [handleAsk, onClose],
   );
 
-  const handleNavigateToThread = useCallback((threadId: string) => {
-    navigateToLabel("all", { threadId });
+  const handleOpenSource = useCallback((message: SearchResult) => {
+    // Loads the thread first: it may be in another mailbox, or not in the list
+    openMailLink({ accountId: message.account_id, threadId: message.thread_id })
+      .catch((err) => reportError("Could not open this email", err));
     onClose();
   }, [onClose]);
 
@@ -120,15 +127,15 @@ export function AskInbox({ isOpen, onClose }: AskInboxProps) {
                     Sources ({result.sourceMessages.length})
                   </div>
                   <div className="space-y-1.5">
-                    {result.sourceMessages.slice(0, 5).map((msg) => (
+                    {result.sourceMessages.map((msg, index) => (
                       <button
-                        key={msg.message_id}
-                        onClick={() => handleNavigateToThread(msg.thread_id)}
+                        key={`${msg.account_id}:${msg.message_id}`}
+                        onClick={() => handleOpenSource(msg)}
                         className="w-full text-left px-3 py-2 rounded-md bg-bg-secondary hover:bg-bg-hover transition-colors group"
                       >
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-medium text-text-primary truncate">
-                            {msg.from_name ?? msg.from_address ?? "Unknown"}
+                            [{index + 1}] {msg.from_name ?? msg.from_address ?? "Unknown"}
                           </span>
                           <span className="text-[0.625rem] text-text-tertiary shrink-0 ml-2">
                             {new Date(msg.date).toLocaleDateString()}

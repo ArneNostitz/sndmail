@@ -13,6 +13,7 @@ vi.mock("./providerManager", () => ({
     complete: vi.fn().mockResolvedValue("Mocked AI response"),
     testConnection: vi.fn().mockResolvedValue(true),
   }),
+  isAiAvailable: vi.fn().mockResolvedValue(true),
 }));
 
 vi.mock("@/services/db/aiCache", () => ({
@@ -39,7 +40,7 @@ vi.mock("@/services/db/settings", () => ({
   getSetting: vi.fn().mockResolvedValue("true"),
 }));
 
-const { getActiveProvider } = await import("./providerManager");
+const { getActiveProvider, isAiAvailable } = await import("./providerManager");
 const { getAiCache, setAiCache, deleteAiCache } = await import("@/services/db/aiCache");
 const { getWritingStyleProfile, upsertWritingStyleProfile, deleteWritingStyleProfile } =
   await import("@/services/db/writingStyleProfiles");
@@ -158,12 +159,23 @@ describe("writingStyleService", () => {
     it("generates and caches new draft", async () => {
       const result = await generateAutoDraft("t1", "acc1", msgs, "reply");
       expect(result).toBe("Mocked AI response");
-      expect(setAiCache).toHaveBeenCalledWith("acc1", "t1", "auto_draft_reply", "Mocked AI response");
+      expect(setAiCache).toHaveBeenCalledWith("acc1", "t1", "auto_draft_reply", "1:msg1", "Mocked AI response");
+    });
+
+    it("sends the writing style along however long the thread is", async () => {
+      vi.mocked(getWritingStyleProfile).mockResolvedValue({ profile_text: "Short and warm" } as never);
+      const complete = vi.fn().mockResolvedValue("```html\n<p>Sure</p>\n```");
+      vi.mocked(getActiveProvider).mockResolvedValue({ complete } as never);
+      const long = [makeSentMessage({ body_text: "word ".repeat(5000) })];
+      expect(await generateAutoDraft("t1", "acc1", long, "reply")).toBe("<p>Sure</p>");
+      const { userContent } = complete.mock.calls[0]![0];
+      expect(userContent).toContain("</email_content>");
+      expect(userContent).toContain("Short and warm");
     });
 
     it("uses correct cache type for replyAll", async () => {
       await generateAutoDraft("t1", "acc1", msgs, "replyAll");
-      expect(getAiCache).toHaveBeenCalledWith("acc1", "t1", "auto_draft_replyAll");
+      expect(getAiCache).toHaveBeenCalledWith("acc1", "t1", "auto_draft_replyAll", "1:msg1");
     });
   });
 
@@ -182,9 +194,15 @@ describe("writingStyleService", () => {
       expect(result).toBe(false);
     });
 
-    it("returns true when AI is configured and enabled", async () => {
+    it("returns true when AI is configured, without spending a request to find out", async () => {
       const result = await isAutoDraftEnabled();
       expect(result).toBe(true);
+      expect(getActiveProvider).not.toHaveBeenCalled();
+    });
+
+    it("returns false when AI is switched off", async () => {
+      vi.mocked(isAiAvailable).mockResolvedValueOnce(false);
+      expect(await isAutoDraftEnabled()).toBe(false);
     });
   });
 });

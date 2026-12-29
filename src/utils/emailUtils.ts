@@ -47,3 +47,8 @@ export function extractEmailAddresses(header: string | null | undefined): string
   }
   return addresses;
 }
+
+/** A complete address and nothing else, as opposed to a name or a domain. */
+export function isFullAddress(text: string): boolean {
+  return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(text.trim());
+}

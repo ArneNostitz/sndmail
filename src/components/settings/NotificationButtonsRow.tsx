@@ -11,7 +11,10 @@ import { notify } from "@/stores/toastStore";
  * way to see one. The backend is decided once, at start-up, by
  * notificationManager; only a bundled macOS build gets the native one.
  */
-export function NotificationButtonsRow({ backend }: { backend: NotificationBackend }) {
+export function NotificationButtonsRow({ backend, onBackendChange }: {
+  backend: NotificationBackend;
+  onBackendChange: (backend: NotificationBackend) => void;
+}) {
   const [os, setOs] = useState("");
   const failure = getNativeNotificationFailure();
   useEffect(() => {
@@ -36,7 +39,9 @@ export function NotificationButtonsRow({ backend }: { backend: NotificationBacke
         : "Notifications are plain text on this platform. The buttons live in sndmail's own toasts instead.";
   } else {
     note =
-      "Notifications are off, or the system has not allowed them. On macOS, check System Settings → Notifications → sndmail.";
+      os === "macos"
+        ? "macOS has notifications switched off for sndmail. Allow them in System Settings → Notifications → sndmail, then send a test."
+        : "The system has not allowed notifications for sndmail.";
   }
 
   return (
@@ -45,6 +50,7 @@ export function NotificationButtonsRow({ backend }: { backend: NotificationBacke
       <button
         onClick={async () => {
           const sent = await sendTestNotification();
+          onBackendChange(sent);
           notify("info", sent === "off" ? "Notifications are off" : "Test notification sent");
         }}
         className="shrink-0 text-xs px-3 py-1.5 rounded-md bg-bg-tertiary hover:bg-bg-hover text-text-secondary border border-border-primary"

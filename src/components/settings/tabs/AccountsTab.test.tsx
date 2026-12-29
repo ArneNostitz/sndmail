@@ -17,11 +17,14 @@ vi.mock("../AccountDetail", () => ({
     </div>
   ),
 }));
+vi.mock("../BackgroundHelperSection", () => ({ BackgroundHelperSection: () => <div>background helper</div> }));
+vi.mock("../CommonplaceSection", () => ({ CommonplaceSection: () => <div>commonplace</div> }));
 vi.mock("../SyncOfflineSection", () => ({
   SyncOfflineSection: () => <div>sync and offline</div>,
 }));
 
 import { useAccountStore } from "@/stores/accountStore";
+import { useIdleStatusStore } from "@/stores/idleStatusStore";
 import { useUIStore } from "@/stores/uiStore";
 import { AccountsTab } from "./AccountsTab";
 
@@ -56,9 +59,18 @@ describe("AccountsTab", () => {
     render(<AccountsTab />);
 
     expect(screen.getByText("Gmail")).toBeInTheDocument();
-    expect(screen.getByText("Instant delivery")).toBeInTheDocument();
+    expect(screen.getByText("background helper")).toBeInTheDocument();
+    expect(screen.getByText("Mail on this computer")).toBeInTheDocument();
     expect(screen.getByText("Google API")).toBeInTheDocument();
     expect(screen.getByText("sync and offline")).toBeInTheDocument();
+  });
+
+  it("says on the account itself when it is not receiving mail", () => {
+    useIdleStatusStore.getState().setStatus("gmail-1", "failed", "provider authentication failed");
+    render(<AccountsTab />);
+
+    expect(screen.getByRole("button", { name: /me@example.com/ })).toHaveTextContent("Not receiving new mail");
+    useIdleStatusStore.getState().clearAll();
   });
 
   it("answers a request to add an account from outside settings", async () => {
@@ -67,5 +79,13 @@ describe("AccountsTab", () => {
 
     await waitFor(() => expect(useUIStore.getState().settingsAddAccountPending).toBe(false));
     expect(await screen.findByText("Add Account")).toBeInTheDocument();
+  });
+
+  it("opens the Google setup guide again after the first setup", async () => {
+    render(<AccountsTab />);
+
+    fireEvent.click(screen.getByText("Google API"));
+    fireEvent.click(screen.getByRole("button", { name: "Show setup guide" }));
+    expect(await screen.findByText("Connect Gmail")).toBeInTheDocument();
   });
 });

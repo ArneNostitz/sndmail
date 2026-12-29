@@ -42,8 +42,8 @@ const FALLBACK_FOLDER: &str = "Mail";
 // and columns, including the JavaScript String.trim whitespace set that
 // decides which body a message actually has. The TypeScript batches five
 // rows at a time through the sqlite3 CLI (a maxBuffer workaround for the
-// child process); sqlx reads the whole scan in one query, so the rowid
-// cursor and LIMIT clause are the only parts not carried over.
+// child process); this reads COLLECT_PAGE rows at a time instead, so a pass
+// never holds every body of the mailbox in memory at once.
 const COLLECT_SQL: &str = "
 SELECT m.rowid, m.id, m.account_id, m.thread_id, m.subject,
   m.from_name, m.from_address, m.to_addresses, m.snippet,
@@ -57,7 +57,11 @@ SELECT m.rowid, m.id, m.account_id, m.thread_id, m.subject,
     FROM thread_labels tl LEFT JOIN labels l ON l.account_id = tl.account_id AND l.id = tl.label_id
     WHERE tl.account_id = m.account_id AND tl.thread_id = m.thread_id) AS labels
 FROM messages m JOIN accounts a ON a.id = m.account_id
-ORDER BY m.rowid";
+WHERE m.rowid > ?
+ORDER BY m.rowid
+LIMIT ?";
+
+const COLLECT_PAGE: i64 = 200;
 
 // JavaScript \s as an explicit class: the regex crates' \s is Unicode
 // White_Space, which excludes U+FEFF that JavaScript's \s includes.
@@ -866,13 +870,28 @@ fn passage_windows(text: &str, context: &str) -> Vec<(usize, usize)> {
 /// Read every message the TS indexer would read, through the same SQL
 /// (same joins, filters and columns). The pool is provided read-only by
 /// the manager; this function only queries.
-pub async fn collect_messages(pool: &sqlx::SqlitePool) -> Result<Vec<RawMessage>, String> {
+/// Ids of every message still in the mail database, for pruning the index.
+pub async fn live_message_ids(pool: &sqlx::SqlitePool) -> Result<Vec<String>, String> {
+    sqlx::query_scalar("SELECT id FROM messages")
+        .fetch_all(pool)
+        .await
+        .map_err(|error| format!("Cannot read sndmail messages for the semantic index: {error}"))
+}
+
+/// The next page of messages after `cursor` (a rowid, 0 to start). Advances
+/// the cursor; an empty page means the scan is done.
+pub async fn collect_messages(pool: &sqlx::SqlitePool, cursor: &mut i64) -> Result<Vec<RawMessage>, String> {
     let rows = sqlx::query(COLLECT_SQL)
+        .bind(*cursor)
+        .bind(COLLECT_PAGE)
         .fetch_all(pool)
         .await
         .map_err(|error| format!("Cannot read sndmail messages for the semantic index: {error}"))?;
     let mut messages = Vec::with_capacity(rows.len());
     for row in rows {
+        *cursor = row
+            .try_get::<i64, _>("rowid")
+            .map_err(|error| format!("Cannot read the position of a sndmail message: {error}"))?;
         let column = |name: &str| -> Result<Option<String>, String> {
             row.try_get::<Option<String>, _>(name)
                 .map_err(|error| format!("Cannot read the {name} of a sndmail message: {error}"))
@@ -1003,7 +1022,11 @@ pub fn build_passages_in_generation(message: &RawMessage, generation: &str) -> V
         "body_index_truncated": body_index_truncated,
         "body_missing": message.body_length == 0,
     });
-    let fingerprint = message_fingerprint(&title, &content, &snippet, Some(&subtitle), &tags);
+    // Labels (in the tags and the subtitle) are left out on purpose. They change
+    // on every read, archive and star, and with them in here each of those ran
+    // the whole thread through the model again for identical text. Search takes
+    // the current folder from the mail database, never from the index.
+    let fingerprint = message_fingerprint(&title, &content, &snippet, None, &[]);
 
     // ---- the passages (documentPassages in passages.ts) ----
     let title_norm = trim_js(&collapse_js_whitespace(&title)).to_string();
@@ -1441,10 +1464,18 @@ mod tests {
         let doc = document_id("acct", "m1");
         assert_eq!(passage.id, passage_id(&doc, SEMANTIC_VERSION, 0));
         assert_eq!(passage.message_fingerprint, message_fingerprint(
-            "Quarterly review", expected_content, "A short note",
-            Some("Arne Nostitz arne@example.com | INBOX, Updates | arne@example.com"),
-            &["arne@example.com".into(), "INBOX".into(), "Updates".into()],
+            "Quarterly review", expected_content, "A short note", None, &[],
         ));
+    }
+
+    #[test]
+    fn a_label_change_does_not_ask_for_a_new_embedding() {
+        let mut message = raw_message();
+        let before = build_passages(&message)[0].message_fingerprint.clone();
+        message.labels = vec!["STARRED".into()];
+        message.labels_raw = "STARRED".into();
+        message.folder = "STARRED".into();
+        assert_eq!(build_passages(&message)[0].message_fingerprint, before);
     }
 
     #[test]
@@ -1618,7 +1649,9 @@ mod tests {
     #[tokio::test]
     async fn collect_messages_reads_rows_like_sndmail_ts() {
         let pool = test_pool().await;
-        let messages = collect_messages(&pool).await.expect("collect messages");
+        let mut cursor = 0;
+        let messages = collect_messages(&pool, &mut cursor).await.expect("collect messages");
+        assert!(collect_messages(&pool, &mut cursor).await.expect("collect the rest").is_empty());
         assert_eq!(messages.len(), 3);
         assert_eq!(messages.iter().map(|m| m.message_id.as_str()).collect::<Vec<_>>(), vec!["m1", "m2", "m3"]);
 
@@ -1658,7 +1691,9 @@ mod tests {
     #[tokio::test]
     async fn collect_messages_feeds_build_passages_end_to_end() {
         let pool = test_pool().await;
-        let messages = collect_messages(&pool).await.expect("collect messages");
+        let mut cursor = 0;
+        let messages = collect_messages(&pool, &mut cursor).await.expect("collect messages");
+        assert!(collect_messages(&pool, &mut cursor).await.expect("collect the rest").is_empty());
         let passages = messages
             .iter()
             .flat_map(build_passages)

@@ -1,39 +1,30 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { Trash2, Pencil } from "lucide-react";
-import { TextField } from "@/components/ui/TextField";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useAccountStore } from "@/stores/accountStore";
-import { getLabelsForAccount, type DbLabel } from "@/services/db/labels";
 import {
   getFiltersForAccount,
-  insertFilter,
   updateFilter,
   deleteFilter,
   type DbFilterRule,
   type FilterCriteria,
   type FilterActions,
 } from "@/services/db/filters";
+import { FilterForm } from "./FilterForm";
+
+function parseRule(rule: DbFilterRule) {
+  let criteria: FilterCriteria = {};
+  let actions: FilterActions = {};
+  try { criteria = JSON.parse(rule.criteria_json); } catch { /* empty */ }
+  try { actions = JSON.parse(rule.actions_json); } catch { /* empty */ }
+  return { filterId: rule.id, name: rule.name, criteria, actions };
+}
 
 export function FilterEditor() {
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const [filters, setFilters] = useState<DbFilterRule[]>([]);
-  const [labels, setLabels] = useState<DbLabel[]>([]);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
-
-  // Form state
-  const [name, setName] = useState("");
-  const [criteriaFrom, setCriteriaFrom] = useState("");
-  const [criteriaTo, setCriteriaTo] = useState("");
-  const [criteriaSubject, setCriteriaSubject] = useState("");
-  const [criteriaBody, setCriteriaBody] = useState("");
-  const [criteriaHasAttachment, setCriteriaHasAttachment] = useState(false);
-  const [actionLabel, setActionLabel] = useState("");
-  const [actionArchive, setActionArchive] = useState(false);
-  const [actionStar, setActionStar] = useState(false);
-  const [actionMarkRead, setActionMarkRead] = useState(false);
-  const [actionNotify, setActionNotify] = useState(false);
-  const [actionTrash, setActionTrash] = useState(false);
+  /** The rule in the form: one being changed, "new", or null when it is closed. */
+  const [editing, setEditing] = useState<DbFilterRule | "new" | null>(null);
 
   const loadFilters = useCallback(async () => {
     if (!activeAccountId) return;
@@ -44,97 +35,14 @@ export function FilterEditor() {
   useEffect(() => {
     if (!activeAccountId) return;
     loadFilters();
-    getLabelsForAccount(activeAccountId).then((l) =>
-      setLabels(l.filter((lb) => lb.type === "user")),
-    );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- loadFilters is stable, only re-run on activeAccountId change
   }, [activeAccountId]);
 
-  const resetForm = useCallback(() => {
-    setName("");
-    setCriteriaFrom("");
-    setCriteriaTo("");
-    setCriteriaSubject("");
-    setCriteriaBody("");
-    setCriteriaHasAttachment(false);
-    setActionLabel("");
-    setActionArchive(false);
-    setActionStar(false);
-    setActionMarkRead(false);
-    setActionTrash(false);
-    setEditingId(null);
-    setShowForm(false);
-  }, []);
-
-  const buildCriteria = (): FilterCriteria => {
-    const c: FilterCriteria = {};
-    if (criteriaFrom.trim()) c.from = criteriaFrom.trim();
-    if (criteriaTo.trim()) c.to = criteriaTo.trim();
-    if (criteriaSubject.trim()) c.subject = criteriaSubject.trim();
-    if (criteriaBody.trim()) c.body = criteriaBody.trim();
-    if (criteriaHasAttachment) c.hasAttachment = true;
-    return c;
-  };
-
-  const buildActions = (): FilterActions => {
-    const a: FilterActions = {};
-    if (actionLabel) a.applyLabel = actionLabel;
-    if (actionArchive) a.archive = true;
-    if (actionStar) a.star = true;
-    if (actionMarkRead) a.markRead = true;
-    if (actionNotify) a.notify = true;
-    if (actionTrash) a.trash = true;
-    return a;
-  };
-
-  const handleSave = useCallback(async () => {
-    if (!activeAccountId || !name.trim()) return;
-    const criteria = buildCriteria();
-    const actions = buildActions();
-
-    if (editingId) {
-      await updateFilter(editingId, { name: name.trim(), criteria, actions });
-    } else {
-      await insertFilter({
-        accountId: activeAccountId,
-        name: name.trim(),
-        criteria,
-        actions,
-      });
-    }
-
-    resetForm();
-    await loadFilters();
-  }, [activeAccountId, name, editingId, resetForm, loadFilters, criteriaFrom, criteriaTo, criteriaSubject, criteriaBody, criteriaHasAttachment, actionLabel, actionArchive, actionStar, actionMarkRead, actionTrash]);
-
-  const handleEdit = useCallback((filter: DbFilterRule) => {
-    setEditingId(filter.id);
-    setName(filter.name);
-
-    let criteria: FilterCriteria = {};
-    let actions: FilterActions = {};
-    try { criteria = JSON.parse(filter.criteria_json); } catch { /* empty */ }
-    try { actions = JSON.parse(filter.actions_json); } catch { /* empty */ }
-
-    setCriteriaFrom(criteria.from ?? "");
-    setCriteriaTo(criteria.to ?? "");
-    setCriteriaSubject(criteria.subject ?? "");
-    setCriteriaBody(criteria.body ?? "");
-    setCriteriaHasAttachment(criteria.hasAttachment ?? false);
-    setActionLabel(actions.applyLabel ?? "");
-    setActionArchive(actions.archive ?? false);
-    setActionStar(actions.star ?? false);
-    setActionMarkRead(actions.markRead ?? false);
-    setActionNotify(actions.notify ?? false);
-    setActionTrash(actions.trash ?? false);
-    setShowForm(true);
-  }, []);
-
   const handleDelete = useCallback(async (id: string) => {
     await deleteFilter(id);
-    if (editingId === id) resetForm();
+    if (editing !== "new" && editing?.id === id) setEditing(null);
     await loadFilters();
-  }, [editingId, resetForm, loadFilters]);
+  }, [editing, loadFilters]);
 
   const handleToggleEnabled = useCallback(async (filter: DbFilterRule) => {
     await updateFilter(filter.id, { isEnabled: filter.is_enabled !== 1 });
@@ -195,7 +103,7 @@ export function FilterEditor() {
               />
             </button></Tooltip>
             <button
-              onClick={() => handleEdit(filter)}
+              onClick={() => setEditing(filter)}
               className="p-1 text-text-tertiary hover:text-text-primary"
             >
               <Pencil size={13} />
@@ -210,119 +118,19 @@ export function FilterEditor() {
         </div>
       ))}
 
-      {showForm ? (
-        <div className="border border-border-primary rounded-md p-3 space-y-3">
-          <TextField
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Filter name"
+      {editing && activeAccountId ? (
+        <div className="border border-border-primary rounded-md p-3">
+          <FilterForm
+            key={editing === "new" ? "new" : editing.id}
+            accountId={activeAccountId}
+            {...(editing === "new" ? {} : parseRule(editing))}
+            onSaved={() => { setEditing(null); void loadFilters(); }}
+            onCancel={() => setEditing(null)}
           />
-
-          <div>
-            <div className="text-xs font-medium text-text-secondary mb-1.5">Match criteria</div>
-            <div className="space-y-1.5">
-              <TextField
-                type="text"
-                value={criteriaFrom}
-                onChange={(e) => setCriteriaFrom(e.target.value)}
-                placeholder="From contains..."
-              />
-              <TextField
-                type="text"
-                value={criteriaTo}
-                onChange={(e) => setCriteriaTo(e.target.value)}
-                placeholder="To contains..."
-              />
-              <TextField
-                type="text"
-                value={criteriaSubject}
-                onChange={(e) => setCriteriaSubject(e.target.value)}
-                placeholder="Subject contains..."
-              />
-              <TextField
-                type="text"
-                value={criteriaBody}
-                onChange={(e) => setCriteriaBody(e.target.value)}
-                placeholder="Body contains..."
-              />
-              <label className="flex items-center gap-1.5 text-xs text-text-secondary">
-                <input
-                  type="checkbox"
-                  checked={criteriaHasAttachment}
-                  onChange={(e) => setCriteriaHasAttachment(e.target.checked)}
-                  className="rounded"
-                />
-                Has attachment
-              </label>
-            </div>
-          </div>
-
-          <div>
-            <div className="text-xs font-medium text-text-secondary mb-1.5">Actions</div>
-            <div className="space-y-1.5">
-              {labels.length > 0 && (
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-text-secondary w-20">Apply label</span>
-                  <select
-                    value={actionLabel}
-                    onChange={(e) => setActionLabel(e.target.value)}
-                    className="flex-1 bg-bg-tertiary text-text-primary text-xs px-2 py-1 rounded border border-border-primary"
-                  >
-                    <option value="">None</option>
-                    {labels.map((l) => (
-                      <option key={l.id} value={l.id}>{l.name}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
-              <div className="flex flex-wrap gap-3">
-                <label className="flex items-center gap-1.5 text-xs text-text-secondary">
-                  <input type="checkbox" checked={actionArchive} onChange={(e) => setActionArchive(e.target.checked)} className="rounded" />
-                  Archive
-                </label>
-                <label className="flex items-center gap-1.5 text-xs text-text-secondary">
-                  <input type="checkbox" checked={actionStar} onChange={(e) => setActionStar(e.target.checked)} className="rounded" />
-                  Star
-                </label>
-                <label className="flex items-center gap-1.5 text-xs text-text-secondary">
-                  <input type="checkbox" checked={actionMarkRead} onChange={(e) => setActionMarkRead(e.target.checked)} className="rounded" />
-                  Mark as read
-                </label>
-                <label className="flex items-center gap-1.5 text-xs text-text-secondary">
-                  <input type="checkbox" checked={actionTrash} onChange={(e) => setActionTrash(e.target.checked)} className="rounded" />
-                  Trash
-                </label>
-                <Tooltip content="Always notify for a message this rule matches, whatever the notification filters say"><label
-                  className="flex items-center gap-1.5 text-xs text-text-secondary"
-
-                >
-                  <input type="checkbox" checked={actionNotify} onChange={(e) => setActionNotify(e.target.checked)} className="rounded" />
-                  Notify me
-                </label></Tooltip>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleSave}
-              disabled={!name.trim()}
-              className="px-3 py-1.5 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50"
-            >
-              {editingId ? "Update" : "Save"}
-            </button>
-            <button
-              onClick={resetForm}
-              className="px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary rounded-md transition-colors"
-            >
-              Cancel
-            </button>
-          </div>
         </div>
       ) : (
         <button
-          onClick={() => setShowForm(true)}
+          onClick={() => setEditing("new")}
           className="text-xs text-accent hover:text-accent-hover"
         >
           + Add filter

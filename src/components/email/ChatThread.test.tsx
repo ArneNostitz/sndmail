@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
-import { ChatThread, isOwnMessage } from "./ChatThread";
+import { ChatThread } from "./ChatThread";
 import type { DbMessage } from "@/services/db/messages";
 
 // The message body renders a sandboxed iframe and fetches attachments —
@@ -61,41 +61,52 @@ function makeMessage(overrides: Partial<DbMessage> = {}): DbMessage {
 
 const own = new Set(["me@example.com"]);
 
-describe("isOwnMessage", () => {
-  it("matches the user's own address case-insensitively", () => {
-    expect(isOwnMessage(makeMessage({ from_address: "ME@Example.com" }), own)).toBe(true);
-  });
-
-  it("does not match the other side", () => {
-    expect(isOwnMessage(makeMessage(), own)).toBe(false);
-  });
-
-  it("does not match a message with no sender", () => {
-    expect(isOwnMessage(makeMessage({ from_address: null }), own)).toBe(false);
-  });
-});
-
 describe("ChatThread", () => {
   const messages = [
     makeMessage({ id: "m1", from_address: "sam@example.com", from_name: "Sam" }),
     makeMessage({ id: "m2", from_address: "me@example.com", from_name: "Me" }),
   ];
 
-  it("rules the user's messages on the left and theirs on the right", () => {
+  const row = (container: HTMLElement, id: string) =>
+    container.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!;
+  const surface = (container: HTMLElement, id: string) =>
+    row(container, id).querySelector<HTMLElement>("[data-chat-surface]")!.dataset.chatSurface;
+
+  it("puts the user's messages on the right and theirs on the left, in bubbles", () => {
     const { container } = render(<ChatThread messages={messages} ownAddresses={own} blockImages={false} />);
-    const rows = container.querySelectorAll("[data-message-id]");
-    expect(rows).toHaveLength(2);
-    expect(rows[0]!.className).toContain("border-r-2");
-    expect(rows[0]!.className).toContain("mr-[25px]");
-    expect(rows[1]!.className).toContain("border-l-2");
-    expect(rows[1]!.className).toContain("ml-[25px]");
+    expect(row(container, "m1").dataset.side).toBe("theirs");
+    expect(row(container, "m2").dataset.side).toBe("mine");
+    expect(surface(container, "m1")).toBe("bubble");
+    expect(surface(container, "m2")).toBe("bubble");
   });
 
-  it("keeps every message at the full width of the pane", () => {
-    const { container } = render(<ChatThread messages={messages} ownAddresses={own} blockImages={false} />);
-    for (const row of container.querySelectorAll("[data-message-id]")) {
-      expect(row.className).not.toMatch(/max-w-\[/);
-    }
+  it("puts mail a server sent in the user's name on the other side", () => {
+    const { container } = render(
+      <ChatThread messages={[makeMessage({ from_address: "me@example.com", sent_by_me: 0 })]} ownAddresses={own} blockImages={false} />,
+    );
+    expect(row(container, "m1").dataset.side).toBe("theirs");
+  });
+
+  it("gives a mail with a table, and the original of any mail, the wide card", () => {
+    const { container } = render(<ChatThread ownAddresses={own} blockImages={false} messages={[
+      makeMessage({ id: "news", body_html: "<table><tr><td>Offer</td></tr></table>" }),
+      makeMessage({ id: "reply", body_html: "<div>Yes</div><blockquote>old</blockquote>" }),
+    ]} />);
+    expect(surface(container, "news")).toBe("card");
+    expect(surface(container, "reply")).toBe("bubble");
+    fireEvent.click(screen.getByText("View full"));
+    expect(surface(container, "reply")).toBe("card");
+  });
+
+  it("names a sender once per turn and heads each new day", () => {
+    const at = new Date(2023, 10, 14, 12).getTime();
+    render(<ChatThread ownAddresses={own} blockImages={false} messages={[
+      makeMessage({ id: "a", date: at }),
+      makeMessage({ id: "b", date: at + 60_000 }),
+      makeMessage({ id: "c", date: at + 86_400_000 }),
+    ]} />);
+    expect(screen.getAllByText("Sam")).toHaveLength(2);
+    expect(screen.getAllByText(/November/)).toHaveLength(2);
   });
 
   it("names the user's own messages 'You'", () => {
@@ -138,6 +149,17 @@ describe("ChatThread", () => {
     rerender(<ChatThread messages={messages} ownAddresses={own} blockImages={false} defaultCollapsed messageRef={messageRef} focusedMessageId="m1" />);
     expect(screen.getAllByTestId("body")).toHaveLength(1);
     expect(messageRef).toHaveBeenCalledWith(0, expect.any(HTMLDivElement));
+  });
+
+  it("opens the original for a search only when the hit is in the trimmed part", () => {
+    const props = {
+      messages: [makeMessage({ body_html: "<div>New words</div><blockquote>old mail</blockquote>" })],
+      ownAddresses: own, blockImages: false, searchMessageIds: new Set(["m1"]),
+    };
+    const { rerender } = render(<ChatThread {...props} highlightTerms={["words"]} />);
+    expect(screen.getByTestId("body").textContent).not.toContain("old mail");
+    rerender(<ChatThread {...props} highlightTerms={["old"]} />);
+    expect(screen.getByTestId("body").textContent).toContain("old mail");
   });
 
   it("trims a quoted reply and offers the original", () => {

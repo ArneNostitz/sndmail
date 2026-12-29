@@ -13,15 +13,39 @@ export interface ParsedSearchQuery {
   isUnread?: boolean;
   isRead?: boolean;
   isStarred?: boolean;
-  before?: number; // unix timestamp (seconds)
-  after?: number;  // unix timestamp (seconds)
+  before?: number; // epoch milliseconds, the unit of messages.date
+  after?: number;  // epoch milliseconds
   label?: string;
+}
+
+const FULL_ADDRESS = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+/**
+ * The complete addresses in a `from:` value, which may list several separated
+ * by commas. Empty when any part is only a fragment: that is a looser search.
+ */
+export function completeAddresses(from: string | undefined): string[] {
+  const parts = (from ?? "").split(",").map((part) => part.trim().toLowerCase());
+  return parts.every((part) => FULL_ADDRESS.test(part)) ? [...new Set(parts)] : [];
+}
+
+/** The search for everything these addresses sent, the same for any order. */
+export function senderQuery(addresses: string[]): string {
+  return `from:${[...new Set(addresses.map((a) => a.trim().toLowerCase()))].sort().join(",")}`;
+}
+
+/** Whose mail a search lists, when it asks for complete addresses and nothing else. */
+export function searchedSenders(query: string): string[] {
+  const senders = completeAddresses(parseSearchQuery(query).from);
+  return senders.length > 0 && senderQuery(senders) === query.trim().toLowerCase() ? senders : [];
 }
 
 const OPERATOR_REGEX = /(?:^|\s)(from|to|subject|has|is|before|after|label):\s*(?:"([^"]+)"|(\S+))/gi;
 
 /**
- * Parse a date string like YYYY/MM/DD or YYYY-MM-DD into a unix timestamp (seconds).
+ * Parse a date string like YYYY/MM/DD or YYYY-MM-DD into epoch milliseconds —
+ * the unit `messages.date` is stored in. Seconds here once made `after:` match
+ * the whole mailbox and `before:` nothing at all.
  * Returns undefined if the string is not a valid date.
  */
 function parseDateToTimestamp(dateStr: string): number | undefined {
@@ -34,7 +58,7 @@ function parseDateToTimestamp(dateStr: string): number | undefined {
   if (isNaN(year) || isNaN(month) || isNaN(day)) return undefined;
   const date = new Date(year, month - 1, day);
   if (isNaN(date.getTime())) return undefined;
-  return Math.floor(date.getTime() / 1000);
+  return date.getTime();
 }
 
 export function parseSearchQuery(input: string): ParsedSearchQuery {

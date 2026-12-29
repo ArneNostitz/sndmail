@@ -11,6 +11,7 @@
  * request to the worker whenever `backgroundWorkerOwnsSync()` is true. Do not
  * add new callers.
  */
+import { classifyImapMessage } from "@/services/accounts/sentByMe";
 import type { ImapConfig, ImapMessage, DeltaCheckRequest, DeltaCheckResult } from "./tauriCommands";
 import {
   imapListFolders,
@@ -32,8 +33,9 @@ import type { SyncResult } from "../email/types";
 import { upsertMessage, updateMessageThreadIds } from "../db/messages";
 import { upsertThread, setThreadLabels, deleteThread } from "../db/threads";
 import { upsertAttachment } from "../db/attachments";
+import { binImapTrash } from "../db/trashedMessages";
 import { getAccount, updateAccountSyncState } from "../db/accounts";
-import { withTransaction } from "../db/connection";
+import { withWriteLock } from "../db/connection";
 import {
   upsertFolderSyncState,
   getAllFolderSyncStates,
@@ -241,11 +243,12 @@ async function storeThreadsAndMessages(
     }
   }
 
-  // Process in batches within transactions to avoid long-held locks
+  // Process in batches so the write lock is not held for long. Each thread is
+  // written thread, labels, messages: all upserts, so a re-run completes it
   for (let i = 0; i < threadGroups.length; i += THREAD_BATCH_SIZE) {
     const batch = threadGroups.slice(i, i + THREAD_BATCH_SIZE);
 
-    await withTransaction(async () => {
+    await withWriteLock(async () => {
       for (const group of batch) {
         if (skippedThreadIds.has(group.threadId)) continue;
 
@@ -339,6 +342,7 @@ async function storeThreadsAndMessages(
             imapUid: imapMsg?.uid ?? null,
             imapFolder: imapMsg?.folder ?? null,
             dispositionNotificationTo: parsed.dispositionNotificationTo,
+            ...classifyImapMessage(parsed.labelIds),
           });
 
           for (const att of parsed.attachments) {
@@ -572,9 +576,10 @@ export async function imapInitialSync(
           chunkParsed.push({ parsed, msg, threadable });
         }
 
-        // Write entire chunk to DB in a single transaction
+        // Placeholder thread, message, attachments. The account is not marked
+        // synced until the end, so an interrupted run is redone in full
         if (chunkParsed.length > 0) {
-          await withTransaction(async () => {
+          await withWriteLock(async () => {
             for (const { parsed, msg } of chunkParsed) {
               // Create placeholder thread first to satisfy FK constraint
               await upsertThread({
@@ -617,6 +622,7 @@ export async function imapInitialSync(
                 imapUid: msg.uid ?? null,
                 imapFolder: msg.folder ?? null,
                 dispositionNotificationTo: parsed.dispositionNotificationTo,
+                ...classifyImapMessage(parsed.labelIds),
               });
 
               // Store attachments
@@ -739,7 +745,7 @@ export async function imapInitialSync(
   for (let batchStart = 0; batchStart < threadGroups.length; batchStart += THREAD_BATCH_SIZE) {
     const batch = threadGroups.slice(batchStart, batchStart + THREAD_BATCH_SIZE);
 
-    // Pre-check pending ops OUTSIDE the transaction to avoid nested DB issues
+    // Pre-check pending ops before taking the write lock
     const skippedThreadIds = new Set<string>();
     for (const group of batch) {
       const pendingOps = await getPendingOpsForResource(accountId, group.threadId);
@@ -749,7 +755,9 @@ export async function imapInitialSync(
       }
     }
 
-    await withTransaction(async () => {
+    // Messages move off their placeholder last; the placeholders are only
+    // deleted once every batch is through
+    await withWriteLock(async () => {
       for (const group of batch) {
         if (skippedThreadIds.has(group.threadId)) continue;
 
@@ -801,6 +809,7 @@ export async function imapInitialSync(
         // Batch-update thread IDs for all messages in this thread
         const messageIds = messages.map((m) => m.id);
         await updateMessageThreadIds(accountId, messageIds, group.threadId);
+        await binImapTrash(accountId, group.threadId);
       }
     });
 
@@ -888,6 +897,13 @@ export async function imapDeltaSync(accountId: string, daysBack = 365): Promise<
   const newFolders = syncableFolders.filter((f) => !syncStateMap.has(f.raw_path));
   const existingFolders = syncableFolders.filter((f) => syncStateMap.has(f.raw_path));
 
+  // Saved only after the messages are stored: a run interrupted before that
+  // then fetches them again instead of skipping them for good
+  const folderStates: Parameters<typeof upsertFolderSyncState>[0][] = [];
+  const saveFolderStates = async () => {
+    for (const state of folderStates) await upsertFolderSyncState(state);
+  };
+
   // Handle new folders: search for UIDs then fetch in chunks
   let consecutiveFailures = 0;
   const deltaFolderErrors: string[] = [];
@@ -928,7 +944,7 @@ export async function imapDeltaSync(accountId: string, daysBack = 365): Promise<
         allImapMsgs.set(parsed.id, msg);
       }
 
-      await upsertFolderSyncState({
+      folderStates.push({
         account_id: accountId,
         folder_path: folder.raw_path,
         uidvalidity: searchResult.folder_status.uidvalidity,
@@ -1033,7 +1049,7 @@ export async function imapDeltaSync(accountId: string, daysBack = 365): Promise<
             allImapMsgs.set(parsed.id, msg);
           }
 
-          await upsertFolderSyncState({
+          folderStates.push({
             account_id: accountId,
             folder_path: folder.raw_path,
             uidvalidity: searchResult.folder_status.uidvalidity,
@@ -1064,7 +1080,7 @@ export async function imapDeltaSync(accountId: string, daysBack = 365): Promise<
           allImapMsgs.set(parsed.id, msg);
         }
 
-        await upsertFolderSyncState({
+        folderStates.push({
           account_id: accountId,
           folder_path: folder.raw_path,
           uidvalidity,
@@ -1086,6 +1102,7 @@ export async function imapDeltaSync(accountId: string, daysBack = 365): Promise<
   }
 
   if (allThreadable.length === 0) {
+    await saveFolderStates();
     return { messages: [] };
   }
 
@@ -1115,6 +1132,8 @@ export async function imapDeltaSync(accountId: string, daysBack = 365): Promise<
     allImapMsgs,
     labelsByRfcId,
   );
+
+  await saveFolderStates();
 
   // Update sync state timestamp
   await updateAccountSyncState(accountId, `imap-synced-${Date.now()}`);

@@ -10,8 +10,7 @@
  *
  * Needs, on this Mac: an "Apple Distribution" certificate, a "Mac Installer
  * Distribution" one (shown as "3rd Party Mac Developer Installer") and a Mac
- * App Store provisioning profile for the app's bundle ID. The Google client
- * comes from the untracked `.env`, as for every other build.
+ * App Store provisioning profile for the app's bundle ID.
  *
  * Apple silicon only: ort has no Intel library, and support for Intel Macs
  * can be added to a store app later but not taken away again.
@@ -21,7 +20,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { appStoreConfig, profileCertificates, withIdentifiers } from './appstore-config.mjs'
+import { STORE_VERSION, appStoreConfig, profileCertificates, withIdentifiers } from './appstore-config.mjs'
 
 const TARGET = 'aarch64-apple-darwin'
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -76,7 +75,9 @@ const configPath = join(work, 'tauri.appstore.json')
 writeFileSync(configPath, JSON.stringify(appStoreConfig(base, { identity: signer, profilePath: bundledProfile, entitlementsPath })))
 
 // Notarisation is for apps outside the store; its credentials would start it
-const env = { VITE_APP_STORE: 'true' }
+// Vite reads `.env` itself, but a variable that is already set wins. Everybody
+// makes their own Google client, so ours must not be in this build.
+const env = { VITE_APP_STORE: 'true', VITE_GOOGLE_CLIENT_ID: '', VITE_GOOGLE_CLIENT_SECRET: '' }
 for (const key of ['APPLE_API_KEY', 'APPLE_API_ISSUER', 'APPLE_API_KEY_PATH', 'APPLE_ID', 'APPLE_PASSWORD', 'APPLE_SIGNING_IDENTITY']) {
   delete process.env[key]
 }
@@ -87,6 +88,11 @@ const targetDir = JSON.parse(execFileSync(
   'cargo', ['metadata', '--format-version', '1', '--no-deps', '--manifest-path', join(tauriDir, 'Cargo.toml')],
   { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })).target_directory
 const app = join(targetDir, TARGET, 'release', 'bundle', 'macos', `${base.productName}.app`)
+
+const assets = join(root, 'dist', 'assets')
+if (readdirSync(assets).some((file) => /GOCSPX-[\w-]{20}/.test(readFileSync(join(assets, file), 'latin1')))) {
+  fail('A Google client secret is in this build.')
+}
 
 // What Apple would refuse, found here instead of after an upload
 run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', app])
@@ -107,7 +113,7 @@ if (trial) {
 
 const outDir = join(targetDir, 'appstore')
 mkdirSync(outDir, { recursive: true })
-const pkg = join(outDir, `sndMail-${base.version}-${base.bundle.macOS.bundleVersion}.pkg`)
+const pkg = join(outDir, `sndMail-${STORE_VERSION}-${base.bundle.macOS.bundleVersion}.pkg`)
 run('xcrun', ['productbuild', '--sign', installer, '--component', app, '/Applications', pkg])
 run('pkgutil', ['--check-signature', pkg])
 console.log(`\nReady for App Store Connect: ${pkg}`)

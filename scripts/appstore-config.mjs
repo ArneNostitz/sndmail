@@ -1,11 +1,15 @@
 import { createHash } from 'node:crypto'
 
+/** What the store shows. The entry in App Store Connect has to say the same. */
+export const STORE_VERSION = '1.0.0'
+
 /**
  * What the Mac App Store build changes in `tauri.conf.json`. Kept apart from
  * the build script so it can be tested without a Mac.
  */
 export function appStoreConfig(base, { identity, profilePath, entitlementsPath }) {
   return {
+    version: STORE_VERSION,
     build: { beforeBuildCommand: 'npm run build' },
     app: {
       // There is no helper in this build: the hidden window receives the mail,

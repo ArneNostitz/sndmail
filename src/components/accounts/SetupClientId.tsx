@@ -1,13 +1,15 @@
-import { useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+import { ExternalLink, FileUp } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { setSetting, setSecureSetting } from "@/services/db/settings";
-import { validateClientId, validateClientSecret } from "@/services/gmail/clientCredentials";
+import { parseClientFile, validateClientId, validateClientSecret } from "@/services/gmail/clientCredentials";
+import { reportError } from "@/stores/toastStore";
+import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 
-import { Tooltip } from "@/components/ui/Tooltip";
-const CREDENTIALS_URL = "https://console.cloud.google.com/apis/credentials";
-const REDIRECT_URI = "http://127.0.0.1:17248";
+const GOOGLE_AUTH_URL = "https://console.cloud.google.com/auth/overview";
+const ENABLE_APIS_URL =
+  "https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com";
 
 interface SetupClientIdProps {
   onComplete: () => void;
@@ -20,7 +22,9 @@ export function SetupClientId({ onComplete, onCancel, zIndex }: SetupClientIdPro
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [several, setSeveral] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   // Only complain once there is something to complain about
   const idError = clientId.trim() ? validateClientId(clientId) : null;
@@ -37,65 +41,95 @@ export function SetupClientId({ onComplete, onCancel, zIndex }: SetupClientIdPro
       await setSetting("google_client_id", trimmedId);
       await setSecureSetting("google_client_secret", trimmedSecret);
       onComplete();
-    } catch {
+    } catch (err) {
+      reportError("Could not save the Google access", err);
       setSaving(false);
     }
   };
 
-  const handleCopyRedirect = async () => {
-    try {
-      await navigator.clipboard.writeText(REDIRECT_URI);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard unavailable — the URI is visible on screen anyway
-    }
+  const readFile = async (file: File | undefined) => {
+    if (!file) return;
+    const client = parseClientFile(await file.text());
+    setFileError(client ? null : "This is not the file from Google. Its name starts with client_secret.");
+    if (!client) return;
+    setClientId(client.clientId);
+    setClientSecret(client.clientSecret);
+  };
+
+  const open = (url: string) => {
+    openUrl(url).catch((err) => reportError("Could not open Google in your browser", err));
   };
 
   return (
     <Modal
       isOpen={true}
       onClose={onCancel}
-      title="Google API Setup"
+      title="Connect Gmail"
       width="w-full max-w-lg"
       zIndex={zIndex}
     >
       <div className="p-4">
         <p className="text-text-secondary text-sm mb-4">
-          Gmail sign-in uses your own Google Cloud OAuth credentials. This is a
-          one-time setup — every Google account you add afterwards is a single click.
+          sndmail has no server between you and Google, so you give it your own access
+          key. It is free, takes about five minutes and is needed only once.
         </p>
 
-        <button
-          onClick={() => openUrl(CREDENTIALS_URL)}
-          className="w-full flex items-center justify-center gap-2 px-4 py-2 mb-4 text-sm bg-bg-secondary border border-border-primary rounded-lg text-text-primary hover:bg-bg-hover hover:border-accent transition-colors"
-        >
-          <ExternalLink className="w-3.5 h-3.5" />
-          Open Google Cloud credentials
-        </button>
+        <fieldset className="flex gap-4 mb-4 text-sm text-text-primary">
+          <legend className="text-text-secondary mb-1">How many Gmail accounts will you add?</legend>
+          <label className="flex items-center gap-1.5">
+            <input type="radio" name="accounts" checked={!several} onChange={() => setSeveral(false)} />
+            One
+          </label>
+          <label className="flex items-center gap-1.5">
+            <input type="radio" name="accounts" checked={several} onChange={() => setSeveral(true)} />
+            Several
+          </label>
+        </fieldset>
 
-        <ol className="text-text-secondary text-sm mb-4 space-y-1 list-decimal list-inside">
-          <li>Create a project (or use an existing one)</li>
-          <li>Enable the Gmail API</li>
-          <li>Create OAuth 2.0 credentials (Web application type)</li>
-          <li className="flex flex-wrap items-center gap-1">
-            <span>Add this authorized redirect URI:</span>
-            <Tooltip content="Copy to clipboard"><button
-              onClick={handleCopyRedirect}
-
-              className="bg-bg-tertiary px-1.5 py-0.5 rounded text-xs font-mono text-text-primary hover:text-accent transition-colors"
-            >
-              {copied ? "Copied!" : REDIRECT_URI}
-            </button></Tooltip>
-          </li>
-          <li>
-            Under Google Auth Platform → Audience, press <em>Publish app</em>. Left in
-            “Testing”, Google blocks every address not listed as a test user
-            (“Access blocked … 403: access_denied”) and signs you out again
-            every 7 days. Unverified is fine for your own accounts: at sign-in
-            choose Advanced → Go to sndmail.
-          </li>
-          <li>Copy the Client ID and Client Secret below</li>
+        <ol className="text-text-secondary text-sm mb-4 space-y-4">
+          <Step number={1} title="Create the key">
+            <Button size="xs" className="border border-border-primary" icon={<ExternalLink size={12} />} onClick={() => open(GOOGLE_AUTH_URL)}>
+              Open Google
+            </Button>
+            {several ? (
+              <ul className="list-disc pl-4 space-y-0.5">
+                <li>Create a project, press <b>Get started</b> and choose <b>External</b>.</li>
+                <li>Under <b>Audience</b>, press <b>Publish app</b>. Otherwise Google signs you out every 7 days.</li>
+                <li>Under <b>Clients</b>, press <b>Create client</b>, choose <b>Desktop app</b> and download the JSON file.</li>
+              </ul>
+            ) : (
+              <ul className="list-disc pl-4 space-y-0.5">
+                <li>Sign in with the Gmail account you want to add.</li>
+                <li>Press <b>Get started</b> and choose <b>Personal</b>.</li>
+                <li>Create a new project, choose <b>Desktop app</b> and press <b>Continue</b>.</li>
+                <li>Press <b>Download JSON</b>.</li>
+              </ul>
+            )}
+          </Step>
+          <Step number={2} title="Allow mail and calendar">
+            <Button size="xs" className="border border-border-primary" icon={<ExternalLink size={12} />} onClick={() => open(ENABLE_APIS_URL)}>
+              Turn on Gmail and Calendar
+            </Button>
+            <p>Pick the project you just made, then confirm.</p>
+          </Step>
+          <Step number={3} title="Give sndmail the file">
+            <Button size="xs" className="border border-border-primary" icon={<FileUp size={12} />} onClick={() => fileInput.current?.click()}>
+              Choose downloaded file…
+            </Button>
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".json,application/json"
+              aria-label="File from Google"
+              className="hidden"
+              onChange={(e) => {
+                void readFile(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+            {fileError && <p role="alert" className="text-danger text-xs">{fileError}</p>}
+            <p>Or copy the two values from Google:</p>
+          </Step>
         </ol>
 
         <input
@@ -119,7 +153,9 @@ export function SetupClientId({ onComplete, onCancel, zIndex }: SetupClientIdPro
           }`}
         />
         <p className={`text-xs mb-4 ${secretError ? "text-danger" : "text-text-tertiary"}`}>
-          {secretError ?? "Required for Web application credentials"}
+          {secretError ?? (several
+            ? "At sign-in Google warns that the app is not verified. Choose Advanced, then Go to your app."
+            : "Both stay on this computer.")}
         </p>
 
         <div className="flex gap-3 justify-end">
@@ -139,5 +175,19 @@ export function SetupClientId({ onComplete, onCancel, zIndex }: SetupClientIdPro
         </div>
       </div>
     </Modal>
+  );
+}
+
+function Step({ number, title, children }: { number: number; title: string; children: ReactNode }) {
+  return (
+    <li className="flex gap-3">
+      <span className="shrink-0 w-5 h-5 rounded-full bg-accent-light text-accent text-xs font-semibold flex items-center justify-center">
+        {number}
+      </span>
+      <div className="min-w-0 space-y-1.5">
+        <div className="font-medium text-text-primary">{title}</div>
+        {children}
+      </div>
+    </li>
   );
 }

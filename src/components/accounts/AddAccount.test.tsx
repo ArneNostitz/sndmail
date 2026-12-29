@@ -67,7 +67,7 @@ describe("AddAccount", () => {
     render(<AddAccount onClose={() => {}} onSuccess={() => {}} />);
     fireEvent.click(screen.getByText("Continue with Google"));
 
-    expect(await screen.findByText("Google API Setup")).toBeInTheDocument();
+    expect(await screen.findByText("Connect Gmail")).toBeInTheDocument();
   });
 
   it("surfaces OAuth errors instead of silently failing", async () => {

@@ -21,13 +21,12 @@ other in `/Applications`.
 
 ## Before a public release
 
-- **Google verification.** The OAuth project is unverified: 100 new users over
-  its whole lifetime, with a warning screen. `https://mail.google.com/` is a
-  restricted scope, so Google wants a verified domain, a video of the sign-in and
-  a reason for each scope, and estimates six weeks. Its documentation ties the
-  paid yearly security assessment to apps that store or send the data through
-  servers. sndMail has none, but Google decides.
-- **A mailbox for Apple's reviewer** with some mail in it (guideline 2.1).
+- **Google.** The store build has no Google client of its own. Everybody creates
+  one with the guide in "Add account" (G-Man, 2026-12-29), so no Google
+  verification is needed. Google's Personal mode fits one account and shows no
+  warning; several accounts need an External, published client.
+- **An IMAP mailbox for Apple's reviewer** with some mail in it (guideline 2.1).
+  Not Gmail: the reviewer would have to create a Google client first.
 - **Encryption question** in App Store Connect: the app uses HTTPS/TLS and
   encrypts saved passwords on the Mac with AES-256-GCM.
 
@@ -44,7 +43,8 @@ other in `/Applications`.
 > It talks to your mail provider directly. There is no sndmail server, no
 > tracking and no advertising. Your mail is stored on your Mac.
 >
-> - Gmail, iCloud, Outlook, Yahoo, Fastmail and any IMAP mailbox, in one inbox
+> - iCloud, Outlook, Yahoo, Fastmail and any IMAP mailbox, in one inbox
+> - Gmail and Google Calendar, after a guided setup of your own free Google access key
 > - New mail arrives when it reaches the server
 > - Keyboard shortcuts for everything, including Gmail and Apple Mail layouts
 > - Turn any part of an email into a task, and sync tasks with Reminders or Todoist
@@ -65,7 +65,10 @@ sets up, never to the developer.
 **Notes for the reviewer**
 
 > sndmail is an email client. Please add the mailbox from the sign-in
-> information with "Add account".
+> information with "Add account", "Other mail account (IMAP/SMTP)".
+>
+> Gmail works too, but asks each user to create their own free Google access key,
+> because sndmail has no server. The app guides them through it.
 >
 > Incoming network connections: Google sign-in opens in the browser and returns
 > to a temporary port on this Mac (127.0.0.1:17248). Nothing else listens.

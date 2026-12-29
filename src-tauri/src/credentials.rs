@@ -13,8 +13,14 @@
 use base64::Engine;
 use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 
-const KEYCHAIN_SERVICE: &str = "com.anydaysomething.sndmail";
-const KEYCHAIN_ACCOUNT: &str = "db-encryption-key";
+const DATA_FOLDER: &str = "com.anydaysomething.sndmail";
+/// The App Store build has its own mail store, so also its own key: it must
+/// never read or replace the one of an app installed directly.
+#[cfg(feature = "app-store")]
+pub(crate) const KEYCHAIN_SERVICE: &str = "com.anydaysomething.sndmail.appstore";
+#[cfg(not(feature = "app-store"))]
+pub(crate) const KEYCHAIN_SERVICE: &str = "com.anydaysomething.sndmail";
+pub(crate) const KEYCHAIN_ACCOUNT: &str = "db-encryption-key";
 
 /// Serialises tests that mutate the process-global fixture environment.
 #[cfg(test)]
@@ -47,7 +53,7 @@ pub(crate) fn app_data_dir() -> Result<std::path::PathBuf, String> {
     let base = std::env::var_os("APPDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| home.join("AppData/Roaming"));
-    Ok(base.join(KEYCHAIN_SERVICE))
+    Ok(base.join(DATA_FOLDER))
 }
 
 /// The key held by the OS credential store, if any.

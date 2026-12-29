@@ -1,6 +1,6 @@
 import OpenAI from "openai";
 import { fetch } from "@tauri-apps/plugin-http";
-import type { AiProviderClient, AiCompletionRequest } from "../types";
+import { DEFAULT_MAX_TOKENS, type AiProviderClient, type AiCompletionRequest } from "../types";
 
 let instance: OpenAI | null = null;
 let cachedKey: string | null = null;
@@ -26,7 +26,7 @@ export function createOllamaProvider(serverUrl: string, model: string): AiProvid
     async complete(req: AiCompletionRequest): Promise<string> {
       const response = await client.chat.completions.create({
         model,
-        max_tokens: req.maxTokens ?? 1024,
+        max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
         messages: [
           { role: "system", content: req.systemPrompt },
           { role: "user", content: req.userContent },

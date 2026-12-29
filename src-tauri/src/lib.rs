@@ -9,10 +9,12 @@ use tauri_plugin_autostart::MacosLauncher;
 mod commands;
 mod account_setup;
 mod credentials;
+mod db_migrate;
 mod files;
 mod imap;
 mod keychain;
 mod links;
+mod login_item;
 mod net;
 mod notifications;
 mod oauth;
@@ -21,6 +23,8 @@ mod semantic_embed;
 mod semantic_search;
 mod semantic_vectors;
 mod smtp;
+mod task_apps;
+mod window_frame;
 #[path = "worker/login.rs"]
 mod worker_login;
 #[path = "worker/profiles.rs"]
@@ -32,12 +36,14 @@ fn worker_socket_path() -> Option<std::path::PathBuf> {
         .map(|home| home.join("Library/Application Support/com.anydaysomething.sndmail/worker.sock"))
 }
 
-#[tauri::command]
+// `async` keeps these off the main thread: they wait on launchctl, on the
+// helper's socket or on the keychain, and the window would freeze meanwhile.
+#[tauri::command(async)]
 fn worker_disable() -> Result<(), String> {
     worker_login::uninstall()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn worker_create_relay_profile(
     profile_id: String,
     account_ids: Vec<String>,
@@ -46,17 +52,17 @@ fn worker_create_relay_profile(
     worker_profiles::create_profile(&profile_id, account_ids, read_content)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn worker_revoke_relay_profile(profile_id: String) -> Result<(), String> {
     worker_profiles::revoke_profile(&profile_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn worker_list_relay_profiles() -> Result<Vec<worker_profiles::ProfileSummary>, String> {
     worker_profiles::list_profiles()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn worker_update_relay_accounts(
     profile_id: String,
     account_ids: Vec<String>,
@@ -64,7 +70,7 @@ fn worker_update_relay_accounts(
     worker_profiles::update_profile_accounts(&profile_id, account_ids)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn worker_wake() -> Result<(), String> {
     worker_send_control("wake")
 }
@@ -94,24 +100,34 @@ async fn account_add_imap(
 fn worker_send_control(op: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        use std::io::Write;
+        use std::io::{BufRead, Write};
         let path = worker_socket_path().ok_or("HOME is not set")?;
         let mut stream = std::os::unix::net::UnixStream::connect(path)
             .map_err(|error| format!("connect to mail worker: {error}"))?;
         stream.set_write_timeout(Some(std::time::Duration::from_millis(500)))
             .map_err(|error| error.to_string())?;
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .map_err(|error| error.to_string())?;
         let request = format!("{{\"op\":{}}}\n", serde_json::to_string(op).map_err(|error| error.to_string())?);
         stream.write_all(request.as_bytes())
             .map_err(|error| format!("send worker control request: {error}"))?;
-        Ok(())
+        // Hanging up before the helper has checked who is calling can make it
+        // drop the request, so wait for its answer
+        let mut response = String::new();
+        std::io::BufReader::new(stream).read_line(&mut response)
+            .map_err(|error| format!("read worker control response: {error}"))?;
+        let accepted = serde_json::from_str::<serde_json::Value>(&response).ok()
+            .is_some_and(|value| value.get("ok").and_then(|ok| ok.as_bool()) == Some(true));
+        if accepted { Ok(()) } else { Err("the mail worker did not accept the request".into()) }
     }
     #[cfg(not(target_os = "macos"))]
     { let _ = op; Err("background mail worker is available on macOS only".into()) }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn worker_ensure_installed(app: tauri::AppHandle) -> Result<bool, String> {
-    #[cfg(target_os = "macos")]
+    // `false`: the App Store build has no helper, and the app syncs mail itself
+    #[cfg(all(target_os = "macos", not(feature = "app-store")))]
     {
         let executable = app.path().resource_dir()
             .map_err(|error| format!("find sndmail bundle resources: {error}"))?
@@ -143,13 +159,14 @@ fn worker_ensure_installed(app: tauri::AppHandle) -> Result<bool, String> {
         worker_login::install(&executable)?;
         Ok(true)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(not(target_os = "macos"), feature = "app-store"))]
     {
         let _ = app;
         Ok(false)
     }
 }
 
+#[cfg_attr(any(not(target_os = "macos"), feature = "app-store"), allow(dead_code))]
 fn worker_dev_install_status(registered: bool, running: bool) -> Result<bool, String> {
     if running {
         return Ok(true);
@@ -162,7 +179,7 @@ fn worker_dev_install_status(registered: bool, running: bool) -> Result<bool, St
     Ok(false)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn worker_is_ready() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -186,7 +203,7 @@ fn worker_is_ready() -> bool {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn worker_is_running() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -200,7 +217,7 @@ fn worker_is_running() -> bool {
     { false }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn worker_is_registered() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -211,14 +228,25 @@ fn worker_is_registered() -> bool {
     { false }
 }
 
+/// Set when the app was started in the background (login item, `--hidden`).
+struct StartHidden(bool);
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 #[tauri::command]
 fn close_splashscreen(app: tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("splashscreen") {
         let _ = w.close();
     }
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.set_focus();
+    // The UI reports ready on every start, also one meant to stay in the menu bar
+    if !app.state::<StartHidden>().0 {
+        show_main_window(&app);
     }
 }
 
@@ -242,9 +270,12 @@ fn set_tray_tooltip(app: tauri::AppHandle, tooltip: String) -> Result<(), String
 
 #[tauri::command]
 fn open_devtools(app: tauri::AppHandle) {
+    #[cfg(any(debug_assertions, feature = "inspector"))]
     if let Some(w) = app.get_webview_window("main") {
         w.open_devtools();
     }
+    #[cfg(not(any(debug_assertions, feature = "inspector")))]
+    let _ = app;
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -263,11 +294,7 @@ pub fn run() {
     tauri::Builder::default()
         // Single instance MUST be first
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-                let _ = window.unminimize();
-            }
+            show_main_window(app);
             // Forward args for deep linking
             let _ = app.emit("single-instance-args", argv);
         }))
@@ -288,11 +315,11 @@ pub fn run() {
         // One IDLE watcher per account, held so a restart can replace rather
         // than duplicate them
         .manage(std::sync::Arc::new(crate::imap::idle::IdleRegistry::new()))
+        .manage(StartHidden(std::env::args().any(|arg| arg == "--hidden")))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_os::init())
         .invoke_handler(tauri::generate_handler![
@@ -306,10 +333,21 @@ pub fn run() {
             net::unsubscribe_one_click,
             files::save_attachment,
             account_add_imap,
+            db_migrate::db_apply_migration,
             files::quicklook_attachment,
+            task_apps::reminders_open,
+            task_apps::reminders_save,
+            task_apps::reminders_delete,
+            task_apps::things_open,
+            task_apps::things_save,
+            task_apps::things_delete,
+            task_apps::task_note_read,
+            task_apps::task_note_write,
             set_tray_tooltip,
             close_splashscreen,
             open_devtools,
+            login_item::login_item_enabled,
+            login_item::login_item_set,
             worker_ensure_installed,
             worker_is_ready,
             worker_is_running,
@@ -391,14 +429,11 @@ pub fn run() {
                     .icon(icon)
                     .tooltip("sndmail")
                     .menu(&menu)
-                    .show_menu_on_left_click(false)
+                    // A Mac menu bar icon opens its menu on a plain click. The
+                    // double click below only ever arrives on Windows.
+                    .show_menu_on_left_click(cfg!(target_os = "macos"))
                     .on_menu_event(|app, event| match event.id.as_ref() {
-                        "show" => {
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
-                        }
+                        "show" => show_main_window(app),
                         "check_mail" => {
                             if let Some(window) = app.get_webview_window("main") {
                                 let _ = window.emit("tray-check-mail", ());
@@ -411,11 +446,7 @@ pub fn run() {
                     })
                     .on_tray_icon_event(|tray, event| {
                         if let tauri::tray::TrayIconEvent::DoubleClick { .. } = event {
-                            let app = tray.app_handle();
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
+                            show_main_window(tray.app_handle());
                         }
                     })
                     .build(app)?;
@@ -438,10 +469,7 @@ pub fn run() {
 
                     let app_handle_show = app_handle.clone();
                     if let Err(e) = tray.add_menu_item("Show sndmail", move || {
-                        if let Some(window) = app_handle_show.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
+                        show_main_window(&app_handle_show);
                     }) {
                         log::warn!("Failed to add tray menu item 'Show sndmail': {e}");
                     }
@@ -478,8 +506,13 @@ pub fn run() {
                 }
             }
 
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                window_frame::restore(&window);
+            }
+
             // Start hidden in tray if launched with --hidden (autostart)
-            if std::env::args().any(|a| a == "--hidden") {
+            if app.state::<StartHidden>().0 {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
@@ -487,6 +520,17 @@ pub fn run() {
                 if let Some(splash) = app.get_webview_window("splashscreen") {
                     let _ = splash.close();
                 }
+            } else {
+                // Start-up runs in the main window, and macOS gives a hidden
+                // web view background priority: on a busy Mac it stalls before
+                // it can close the splash screen. Once visible it runs normally.
+                let app = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    if app.get_webview_window("splashscreen").is_some() {
+                        close_splashscreen(app);
+                    }
+                });
             }
 
             Ok(())
@@ -503,6 +547,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            // Clicking the Dock icon once every window has been closed to the menu bar
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
+                show_main_window(app);
+            }
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(manager) = app.try_state::<std::sync::Arc<semantic_search::SemanticSearchManager>>() {
                     manager.shutdown();

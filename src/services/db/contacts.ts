@@ -1,5 +1,6 @@
 import { getDb, selectFirstBy } from "./connection";
 import { normalizeEmail } from "@/utils/emailUtils";
+import { PUBLIC_DOMAINS } from "@/utils/peopleScope";
 
 export interface DbContact {
   id: string;
@@ -191,13 +192,6 @@ export async function getAttachmentsFromContact(
     [normalizeEmail(email), limit],
   );
 }
-
-const PUBLIC_DOMAINS = new Set([
-  "gmail.com", "googlemail.com", "outlook.com", "hotmail.com",
-  "live.com", "yahoo.com", "yahoo.co.uk", "aol.com", "icloud.com",
-  "me.com", "mac.com", "protonmail.com", "proton.me", "mail.com",
-  "zoho.com", "yandex.com", "gmx.com", "gmx.net",
-]);
 
 /**
  * Get other contacts from the same email domain (e.g., colleagues).

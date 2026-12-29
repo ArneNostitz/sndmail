@@ -4,10 +4,10 @@ import { Button } from "@/components/ui/Button";
 import { FIX_NUMBER, BUILD_INFO, formatBuildLabel, buildWebUrl } from "@/constants/build";
 import { formatDateTime } from "@/utils/date";
 import { useTimeFormat } from "@/hooks/useTimeFormat";
-import { UPDATE_SOURCE_CONFIGURED } from "@/services/updateManager";
+import { IS_APP_STORE } from "@/constants/appStore";
 import { Section } from "./SettingsSection";
 
-/** Versions, update source and the WebView inspector. */
+/** Versions and the WebView inspector. */
 export function DeveloperInfo() {
   useTimeFormat();
   const [appVersion, setAppVersion] = useState("");
@@ -76,15 +76,7 @@ export function DeveloperInfo() {
         <InfoRow label="Platform" value={platformLabel} />
       </Section>
 
-      <Section title="Updates">
-        <p className="text-sm text-text-secondary">
-          {UPDATE_SOURCE_CONFIGURED
-            ? "sndmail checks for signed updates in the background."
-            : "Automatic updates are unavailable until a signed sndmail release source is configured."}
-        </p>
-      </Section>
-
-      <Section title="Developer Tools">
+      {!IS_APP_STORE && <Section title="Developer Tools">
         <div className="flex items-center justify-between">
           <div>
             <span className="text-sm text-text-secondary">Open DevTools</span>
@@ -104,7 +96,7 @@ export function DeveloperInfo() {
             Open DevTools
           </Button>
         </div>
-      </Section>
+      </Section>}
     </>
   );
 }

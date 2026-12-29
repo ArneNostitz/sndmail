@@ -2,7 +2,6 @@ import { create } from "zustand";
 
 export type ComposerMode = "new" | "reply" | "replyAll" | "forward";
 export type ComposerViewMode = "modal" | "fullpage";
-type UndoSendAction = () => void;
 
 export interface ComposerAttachment {
   id: string;
@@ -11,6 +10,35 @@ export interface ComposerAttachment {
   mimeType: string;
   size: number;
   content: string; // base64
+}
+
+/** Everything needed to open a message in the composer as it was written. */
+export interface ComposerDraft {
+  mode: ComposerMode;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  /** Without the signature, which the composer appends on send. */
+  bodyHtml: string;
+  threadId: string | null;
+  inReplyToMessageId: string | null;
+  originalRecipients: string[];
+  fromEmail: string | null;
+  accountId: string | null;
+  draftId: string | null;
+  attachments: ComposerAttachment[];
+  requestReadReceipt: boolean;
+}
+
+/** A message inside its undo delay. */
+export interface PendingSend {
+  id: string;
+  subject: string;
+  deadline: number;
+  durationMs: number;
+  cancel: () => void;
+  skip: () => void;
 }
 
 export interface ComposerState {
@@ -37,12 +65,9 @@ export interface ComposerState {
   originalRecipients: string[];
   showCcBcc: boolean;
   draftId: string | null;
-  undoSendTimer: ReturnType<typeof setTimeout> | null;
-  undoSendVisible: boolean;
-  undoSendDeadline: number | null;
-  undoSendDurationMs: number;
-  undoSendCancel: UndoSendAction | null;
-  undoSendSkip: UndoSendAction | null;
+  pendingSends: PendingSend[];
+  /** The opened text exists nowhere else yet, so auto-save must not wait for an edit. */
+  needsSave: boolean;
   attachments: ComposerAttachment[];
   lastSavedAt: number | null;
   isSaving: boolean;
@@ -71,6 +96,9 @@ export interface ComposerState {
     fromEmail?: string | null;
     accountId?: string | null;
     draftId?: string | null;
+    attachments?: ComposerAttachment[];
+    requestReadReceipt?: boolean;
+    needsSave?: boolean;
   }) => void;
   closeComposer: () => void;
   setTo: (to: string[]) => void;
@@ -80,11 +108,8 @@ export interface ComposerState {
   setBodyHtml: (bodyHtml: string) => void;
   setShowCcBcc: (show: boolean) => void;
   setDraftId: (id: string | null) => void;
-  setUndoSendTimer: (timer: ReturnType<typeof setTimeout> | null) => void;
-  setUndoSendVisible: (visible: boolean) => void;
-  setUndoSendDeadline: (deadline: number | null, durationMs?: number) => void;
-  setUndoSendActions: (cancel: UndoSendAction | null, skip: UndoSendAction | null) => void;
-  clearUndoSend: () => void;
+  addPendingSend: (send: PendingSend) => void;
+  removePendingSend: (id: string) => void;
   addAttachment: (attachment: ComposerAttachment) => void;
   removeAttachment: (id: string) => void;
   clearAttachments: () => void;
@@ -113,12 +138,8 @@ export const useComposerStore = create<ComposerState>((set) => ({
   originalRecipients: [],
   showCcBcc: false,
   draftId: null,
-  undoSendTimer: null,
-  undoSendVisible: false,
-  undoSendDeadline: null,
-  undoSendDurationMs: 0,
-  undoSendCancel: null,
-  undoSendSkip: null,
+  pendingSends: [],
+  needsSave: false,
   attachments: [],
   viewMode: "modal",
   fromEmail: null,
@@ -146,12 +167,13 @@ export const useComposerStore = create<ComposerState>((set) => ({
       draftId: opts?.draftId ?? null,
       viewMode: "modal",
       fromEmail: opts?.fromEmail ?? null,
-      attachments: [],
+      attachments: opts?.attachments ?? [],
       lastSavedAt: null,
       isSaving: false,
       signatureHtml: "",
       signatureId: null,
-      requestReadReceipt: false,
+      requestReadReceipt: opts?.requestReadReceipt ?? false,
+      needsSave: opts?.needsSave ?? false,
       composeSession: state.composeSession + 1,
     })),
   closeComposer: () =>
@@ -177,6 +199,7 @@ export const useComposerStore = create<ComposerState>((set) => ({
       signatureHtml: "",
       signatureId: null,
       requestReadReceipt: false,
+      needsSave: false,
     }),
   setTo: (to) => set({ to }),
   setCc: (cc) => set({ cc }),
@@ -185,27 +208,9 @@ export const useComposerStore = create<ComposerState>((set) => ({
   setBodyHtml: (bodyHtml) => set({ bodyHtml }),
   setShowCcBcc: (showCcBcc) => set({ showCcBcc }),
   setDraftId: (draftId) => set({ draftId }),
-  setUndoSendTimer: (undoSendTimer) => set({ undoSendTimer }),
-  setUndoSendVisible: (undoSendVisible) => set({ undoSendVisible }),
-  setUndoSendDeadline: (undoSendDeadline, undoSendDurationMs) =>
-    set((state) => ({
-      undoSendDeadline,
-      undoSendDurationMs: undoSendDurationMs ?? state.undoSendDurationMs,
-    })),
-  setUndoSendActions: (undoSendCancel, undoSendSkip) =>
-    set({ undoSendCancel, undoSendSkip }),
-  clearUndoSend: () =>
-    set((state) => {
-      if (state.undoSendTimer) clearTimeout(state.undoSendTimer);
-      return {
-        undoSendTimer: null,
-        undoSendVisible: false,
-        undoSendDeadline: null,
-        undoSendDurationMs: 0,
-        undoSendCancel: null,
-        undoSendSkip: null,
-      };
-    }),
+  addPendingSend: (send) => set((state) => ({ pendingSends: [...state.pendingSends, send] })),
+  removePendingSend: (id) =>
+    set((state) => ({ pendingSends: state.pendingSends.filter((s) => s.id !== id) })),
   addAttachment: (attachment) =>
     set((state) => ({ attachments: [...state.attachments, attachment] })),
   removeAttachment: (id) =>

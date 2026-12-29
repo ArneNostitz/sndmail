@@ -14,7 +14,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getAllAccounts, type DbAccount } from "@/services/db/accounts";
-import { getSetting } from "@/services/db/settings";
 import { buildImapConfig } from "./imapConfigBuilder";
 import { useIdleStatusStore, explainIdleFailure } from "@/stores/idleStatusStore";
 import { reportError } from "@/stores/toastStore";
@@ -39,8 +38,12 @@ import { backgroundWorkerOwnsSync, wakeBackgroundWorker } from "@/services/worke
  */
 const GMAIL_IMAP = { host: "imap.gmail.com", port: 993, security: "tls" as const };
 
-/** Ignore a second doorbell for the same account within this window. */
-const DEBOUNCE_MS = 3000;
+/**
+ * Every doorbell is answered at once and again this long after the last one.
+ * One arriving message rings several times, and Gmail can ring before its
+ * History API lists the message; no timer would pick up what was missed.
+ */
+const SECOND_LOOK_MS = 3000;
 
 /**
  * How long to wait before each automatic retry after a watcher stops.
@@ -59,10 +62,23 @@ const RETRY_DELAYS_MS = [5_000, 30_000, 2 * 60_000, 10 * 60_000];
 let unlistenActivity: UnlistenFn | null = null;
 let unlistenFailure: UnlistenFn | null = null;
 let unlistenStatus: UnlistenFn | null = null;
-let lastFired = new Map<string, number>();
+const secondLooks = new Map<string, ReturnType<typeof setTimeout>>();
 const failedAccounts = new Set<string>();
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const retryAttempts = new Map<string, number>();
+
+/** Something may have arrived: sync this account now, then look once more. */
+function answerDoorbell(accountId: string): void {
+  const sync = () =>
+    window.dispatchEvent(new CustomEvent("sndmail-idle-sync", { detail: { accountId } }));
+  const pending = secondLooks.get(accountId);
+  if (pending) clearTimeout(pending);
+  else sync();
+  secondLooks.set(accountId, setTimeout(() => {
+    secondLooks.delete(accountId);
+    sync();
+  }, SECOND_LOOK_MS));
+}
 
 /** Stop retrying an account — it connected, or the watchers are going away. */
 function clearRetries(accountId: string): void {
@@ -82,7 +98,7 @@ function scheduleRetry(account: DbAccount, error: string): void {
 
   if (delay === undefined) {
     useIdleStatusStore.getState().setStatus(account.id, "failed", error);
-    reportError(`Instant delivery unavailable for ${account.email}`, explainIdleFailure(error), {
+    reportError(`${account.email} is not receiving new mail`, explainIdleFailure(error), {
       label: "Reconnect",
       run: () => reconnectAccount(account.id),
     });
@@ -144,14 +160,8 @@ export async function startIdleWatchers(): Promise<void> {
   if (backgroundWorkerOwnsSync()) {
     // The helper already holds one IDLE connection per mailbox while it owns
     // ingestion. A second set here would open duplicate sockets and deliver
-    // every doorbell twice; waking it is how a settings change reaches it.
+    // every doorbell twice; waking it is how an account change reaches it.
     await wakeBackgroundWorker().catch(() => {});
-    return;
-  }
-
-  const enabled = (await getSetting("imap_idle")) !== "false";
-  if (!enabled) {
-    await stopIdleWatchers();
     return;
   }
 
@@ -203,8 +213,6 @@ export async function reconnectAccount(accountId: string): Promise<void> {
     await wakeBackgroundWorker().catch(() => {});
     return;
   }
-  const enabled = (await getSetting("imap_idle")) !== "false";
-  if (!enabled) return;
   await attachListeners();
   const account = (await getAllAccounts()).find((a) => a.id === accountId);
   if (!account || account.is_active === 0) return;
@@ -227,7 +235,8 @@ export async function stopIdleWatchers(): Promise<void> {
   unlistenStatus?.();
   unlistenStatus = null;
   for (const id of [...retryTimers.keys()]) clearRetries(id);
-  lastFired = new Map();
+  for (const timer of secondLooks.values()) clearTimeout(timer);
+  secondLooks.clear();
   useIdleStatusStore.getState().clearAll();
 }
 
@@ -237,16 +246,7 @@ async function attachListeners(): Promise<void> {
   unlistenActivity = await listen<{ account_id: string }>(
     "sndmail-idle-activity",
     (event) => {
-      const accountId = event.payload.account_id;
-      // A single arriving message can produce several untagged responses;
-      // one sync answers all of them
-      const now = Date.now();
-      if (now - (lastFired.get(accountId) ?? 0) < DEBOUNCE_MS) return;
-      lastFired.set(accountId, now);
-
-      window.dispatchEvent(
-        new CustomEvent("sndmail-idle-sync", { detail: { accountId } }),
-      );
+      answerDoorbell(event.payload.account_id);
     },
   );
 
@@ -269,7 +269,7 @@ async function attachListeners(): Promise<void> {
 
   // The watcher's own word on whether the connection is up. A drop reads as
   // "connecting" rather than "failed": the Rust loop is already reconnecting,
-  // and only a refusal (above) means the account is stuck on the timer.
+  // and only a refusal (above) means the account is stuck.
   unlistenStatus = await listen<{ account_id: string; state: "connected" | "disconnected" }>(
     "sndmail-idle-status",
     (event) => {
@@ -279,6 +279,8 @@ async function attachListeners(): Promise<void> {
         failedAccounts.delete(account_id);
         clearRetries(account_id);
         store.setStatus(account_id, "connected");
+        // Whatever arrived while the connection was down went unannounced
+        answerDoorbell(account_id);
       } else if (store.statuses[account_id] !== "failed") {
         store.setStatus(account_id, "connecting");
       }

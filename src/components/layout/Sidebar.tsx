@@ -43,6 +43,7 @@ import {
 } from "lucide-react";
 import { useTaskStore } from "@/stores/taskStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
+import { withShortcut } from "@/utils/formatShortcut";
 
 import { Tooltip } from "@/components/ui/Tooltip";
 interface SidebarProps {
@@ -275,6 +276,16 @@ export function Sidebar({ collapsed }: SidebarProps) {
     e.preventDefault();
     openMenu("sidebarNav", { x: e.clientX, y: e.clientY }, { navId });
   }, [openMenu]);
+
+  // Labels of every mailbox, for the rows of a unified list
+  const accounts = useAccountStore((s) => s.accounts);
+  const loadAccountLabels = useLabelStore((s) => s.loadAccountLabels);
+  useEffect(() => {
+    const load = () => { void loadAccountLabels(accounts.map((a) => a.id)); };
+    load();
+    window.addEventListener("sndmail-sync-done", load);
+    return () => window.removeEventListener("sndmail-sync-done", load);
+  }, [accounts, loadAccountLabels]);
 
   // Load labels when active account changes
   useEffect(() => {
@@ -640,7 +651,7 @@ export function Sidebar({ collapsed }: SidebarProps) {
 
       {/* Bottom bar: Settings + collapse toggle */}
       <div className={`py-2 flex ${collapsed ? "flex-col items-center gap-1 px-2" : "items-center gap-1 px-3"}`}>
-        <Tooltip content={`Settings (${keyMap["app.settings"] ?? "Ctrl+,"})`}><button
+        <Tooltip content={withShortcut("Settings", keyMap["app.settings"])}><button
           onClick={() => navigateToLabel("settings")}
           className={`flex items-center text-sm rounded-md transition-colors ${
             collapsed ? "p-2 justify-center" : "gap-3 flex-1 px-3 py-2 text-left"

@@ -15,8 +15,7 @@ describe("composerStore", () => {
       inReplyToMessageId: null,
       showCcBcc: false,
       draftId: null,
-      undoSendTimer: null,
-      undoSendVisible: false,
+      pendingSends: [],
       attachments: [],
       lastSavedAt: null,
       isSaving: false,
@@ -176,11 +175,12 @@ describe("composerStore", () => {
     expect(state.bodyHtml).toBe("<p>Hello</p>");
   });
 
-  it("manages undo send visibility", () => {
-    useComposerStore.getState().setUndoSendVisible(true);
-    expect(useComposerStore.getState().undoSendVisible).toBe(true);
-    useComposerStore.getState().setUndoSendVisible(false);
-    expect(useComposerStore.getState().undoSendVisible).toBe(false);
+  it("keeps one pending send when another is removed", () => {
+    const send = { subject: "", deadline: 0, durationMs: 0, cancel: () => {}, skip: () => {} };
+    useComposerStore.getState().addPendingSend({ ...send, id: "a" });
+    useComposerStore.getState().addPendingSend({ ...send, id: "b" });
+    useComposerStore.getState().removePendingSend("a");
+    expect(useComposerStore.getState().pendingSends.map((s) => s.id)).toEqual(["b"]);
   });
 
   it("adds and removes attachments", () => {

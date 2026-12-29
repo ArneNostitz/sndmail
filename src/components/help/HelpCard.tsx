@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import { navigateToSettings } from "@/router/navigate";
 import { useShortcutStore } from "@/stores/shortcutStore";
+import { shortcutHint } from "@/utils/formatShortcut";
 import type { HelpCard as HelpCardData } from "@/constants/helpContent";
 
 interface HelpCardProps {
@@ -53,9 +54,9 @@ export function HelpCard({ card, isExpanded, onToggle }: HelpCardProps) {
                   <li key={i} className="flex items-start gap-2 text-xs text-text-secondary">
                     <span className="text-text-tertiary mt-0.5 shrink-0">•</span>
                     <span className="flex-1">{tip.text}</span>
-                    {tip.shortcutId && (
+                    {tip.shortcutId && shortcutHint(keyMap[tip.shortcutId]) && (
                       <kbd className="shrink-0 px-1.5 py-0.5 text-[0.625rem] bg-bg-secondary border border-border-secondary rounded text-text-tertiary font-mono">
-                        {keyMap[tip.shortcutId] ?? tip.shortcutId}
+                        {shortcutHint(keyMap[tip.shortcutId])}
                       </kbd>
                     )}
                   </li>

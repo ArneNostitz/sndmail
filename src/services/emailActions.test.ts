@@ -1,4 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { ARCHIVE_NOTE } from "@/utils/rowNote";
+
+/** Every removal says on the row what it is */
+const NOTE = expect.objectContaining({ text: expect.any(String) });
 
 // Mock dependencies
 vi.mock("@/stores/uiStore", () => ({
@@ -23,6 +27,10 @@ vi.mock("@/services/email/providerFactory", () => ({
 
 vi.mock("@/services/db/pendingOperations", () => ({
   enqueuePendingOperation: vi.fn(() => Promise.resolve("op-1")),
+  claimOperation: vi.fn(() => Promise.resolve(true)),
+  finishOperation: vi.fn(() => Promise.resolve()),
+  deleteOperation: vi.fn(() => Promise.resolve()),
+  incrementRetry: vi.fn(() => Promise.resolve(true)),
 }));
 
 vi.mock("@/services/db/connection", () => ({
@@ -39,6 +47,7 @@ vi.mock("@/services/db/threads", () => ({
   upsertThread: vi.fn(() => Promise.resolve()),
   setThreadLabels: vi.fn(() => Promise.resolve()),
   getThreadLabelIds: vi.fn(() => Promise.resolve(["INBOX"])),
+  getOtherParts: vi.fn(() => Promise.resolve([])),
 }));
 vi.mock("@/services/db/accounts", () => ({ getAccount: vi.fn(() => Promise.resolve(null)) }));
 
@@ -53,6 +62,7 @@ import { useThreadStore } from "@/stores/threadStore";
 import { getEmailProvider } from "@/services/email/providerFactory";
 import { enqueuePendingOperation } from "@/services/db/pendingOperations";
 import {
+  addThreadLabel,
   archiveThread,
   trashThread,
   permanentDeleteThread,
@@ -125,8 +135,16 @@ describe("emailActions", () => {
       const result = await archiveThread("acct-1", "t1", ["m1"]);
       expect(result.success).toBe(true);
       expect(result.queued).toBeUndefined();
-      expect(mockRemoveThread).toHaveBeenCalledWith("t1");
+      expect(mockRemoveThread).toHaveBeenCalledWith("t1", NOTE);
       expect(mockProvider.archive).toHaveBeenCalledWith("t1", ["m1"]);
+    });
+
+    it("archives the other inbox parts of a merged conversation along with it", async () => {
+      const { getOtherParts } = await import("@/services/db/threads");
+      vi.mocked(getOtherParts).mockResolvedValueOnce([{ id: "t2", is_read: 1 }]);
+      await archiveThread("acct-1", "t1", []);
+      expect(getOtherParts).toHaveBeenCalledWith("acct-1", "t1", { label: "INBOX" });
+      expect(mockProvider.archive.mock.calls.map(([id]) => id).sort()).toEqual(["t1", "t2"]);
     });
 
     it("trashes a thread via provider", async () => {
@@ -152,7 +170,7 @@ describe("emailActions", () => {
     it("reports spam via provider", async () => {
       const result = await spamThread("acct-1", "t1", ["m1"], true);
       expect(result.success).toBe(true);
-      expect(mockRemoveThread).toHaveBeenCalledWith("t1");
+      expect(mockRemoveThread).toHaveBeenCalledWith("t1", NOTE);
       expect(mockProvider.spam).toHaveBeenCalledWith("t1", ["m1"], true);
     });
 
@@ -183,7 +201,7 @@ describe("emailActions", () => {
 
       await spamThread("acct-1", "t1", ["m1"], false);
 
-      expect(mockRemoveThread).toHaveBeenCalledWith("t1");
+      expect(mockRemoveThread).toHaveBeenCalledWith("t1", NOTE);
     });
   });
 
@@ -235,6 +253,24 @@ describe("emailActions", () => {
       expect(mockUpdateThread).toHaveBeenCalledWith("t1", { isStarred: false });
     });
 
+    it("shows a new label at once and takes it off again when refused", async () => {
+      vi.mocked(useUIStore.getState).mockReturnValue({ isOnline: true } as never);
+      const row = { id: "t1", labelIds: ["INBOX"] };
+      const updateThread = vi.fn((_id: string, updates: object) => { Object.assign(row, updates); });
+      vi.mocked(useThreadStore.getState).mockReturnValue(createMockThreadStoreState({
+        threadMap: new Map([["t1", row]]), cachedThreads: new Map(), updateThread,
+      }) as never);
+      const addLabel = vi.fn(async () => {
+        expect(row.labelIds).toEqual(["INBOX", "Label_1"]);
+        throw new Error("Invalid label");
+      });
+      vi.mocked(getEmailProvider).mockResolvedValue({ addLabel } as never);
+
+      const result = await addThreadLabel("acct-1", "t1", "Label_1");
+      expect(result.success).toBe(false);
+      expect(row.labelIds).toEqual(["INBOX"]);
+    });
+
     it("reverts markRead on permanent error", async () => {
       vi.mocked(useUIStore.getState).mockReturnValue({ isOnline: true } as never);
       mockProvider.markRead.mockRejectedValueOnce(new Error("Bad request"));
@@ -264,6 +300,18 @@ describe("emailActions", () => {
 
       await archiveThread("acct-1", "t2", ["m1"]);
       expect(navigateToThread).toHaveBeenCalledWith("t3");
+    });
+
+    it("stays within the search results rather than the mailbox behind them", async () => {
+      vi.mocked(getSelectedThreadId).mockReturnValue("t2");
+      vi.mocked(useThreadStore.getState).mockReturnValue(createMockThreadStoreState({
+        threads,
+        visibleThreadIds: ["hit", "t2", "other-hit"],
+        beginThreadRemoval: mockRemoveThread,
+      }) as never);
+
+      await archiveThread("acct-1", "t2", ["m1"]);
+      expect(navigateToThread).toHaveBeenCalledWith("other-hit");
     });
 
     it("navigates to previous thread when archiving the last thread", async () => {
@@ -420,8 +468,8 @@ describe("emailActions", () => {
       let release!: () => void;
       const gate = new Promise<void>((r) => { release = r; });
       const run = vi.fn(() => gate);
-      const done = runBulkAction(targets(3), run, { removes: true });
-      expect(mockRemoveThread).toHaveBeenCalledWith(["t0", "t1", "t2"]);
+      const done = runBulkAction(targets(3), run, { removes: ARCHIVE_NOTE });
+      expect(mockRemoveThread).toHaveBeenCalledWith(["t0", "t1", "t2"], ARCHIVE_NOTE);
       release();
       await done;
     });
@@ -451,7 +499,7 @@ describe("emailActions", () => {
 
     it("does nothing for an empty selection", async () => {
       const run = vi.fn();
-      await runBulkAction([], run, { removes: true });
+      await runBulkAction([], run, { removes: ARCHIVE_NOTE });
       expect(run).not.toHaveBeenCalled();
       expect(mockRemoveThread).not.toHaveBeenCalled();
     });

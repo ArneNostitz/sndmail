@@ -12,111 +12,47 @@ vi.mock("@tauri-apps/plugin-sql", () => ({
 }));
 
 // Use dynamic import so mocks are in place
-const { withTransaction, getDb } = await import("./connection");
+const { withWriteLock, getDb } = await import("./connection");
 
-describe("withTransaction", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockExecute.mockResolvedValue(undefined);
+describe("withWriteLock", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("issues no BEGIN or COMMIT: the pool would split them across connections", async () => {
+    await withWriteLock(async (db) => {
+      await db.execute("UPDATE threads SET is_read = 1");
+    });
+
+    expect(mockExecute.mock.calls.map((c) => c[0])).toEqual(["UPDATE threads SET is_read = 1"]);
   });
 
-  it("executes BEGIN, callback, COMMIT in order", async () => {
-    const callOrder: string[] = [];
-    mockExecute.mockImplementation(async (sql: string) => {
-      callOrder.push(sql);
-    });
-
-    await withTransaction(async () => {
-      callOrder.push("callback");
-    });
-
-    expect(callOrder).toEqual(["BEGIN TRANSACTION", "callback", "COMMIT"]);
-  });
-
-  it("rolls back on callback error", async () => {
-    const callOrder: string[] = [];
-    mockExecute.mockImplementation(async (sql: string) => {
-      callOrder.push(sql);
-    });
-
-    await expect(
-      withTransaction(async () => {
-        throw new Error("callback failed");
+  it("runs one holder at a time", async () => {
+    const log: string[] = [];
+    await Promise.all([
+      withWriteLock(async () => {
+        log.push("a-start");
+        await new Promise((r) => setTimeout(r, 10));
+        log.push("a-end");
       }),
-    ).rejects.toThrow("callback failed");
-
-    expect(callOrder).toEqual(["BEGIN TRANSACTION", "ROLLBACK"]);
-  });
-
-  it("handles ROLLBACK failure gracefully (SQLite auto-rollback)", async () => {
-    mockExecute.mockImplementation(async (sql: string) => {
-      if (sql === "ROLLBACK") {
-        throw new Error("cannot rollback - no transaction is active");
-      }
-    });
-
-    // Should still throw the original error, not the ROLLBACK error
-    await expect(
-      withTransaction(async () => {
-        throw new Error("original error");
+      withWriteLock(async () => {
+        log.push("b");
       }),
-    ).rejects.toThrow("original error");
+    ]);
+
+    expect(log).toEqual(["a-start", "a-end", "b"]);
   });
 
-  it("serialises concurrent transactions via mutex", async () => {
-    const executionLog: string[] = [];
-
-    mockExecute.mockImplementation(async (sql: string) => {
-      executionLog.push(sql);
+  it("passes the error on and lets the next one run", async () => {
+    const failed = withWriteLock(async () => {
+      throw new Error("first failed");
+    });
+    let ran = false;
+    const next = withWriteLock(async () => {
+      ran = true;
     });
 
-    // Launch two transactions concurrently
-    const tx1 = withTransaction(async () => {
-      executionLog.push("tx1-work");
-      // Simulate async work
-      await new Promise((r) => setTimeout(r, 10));
-      executionLog.push("tx1-done");
-    });
-
-    const tx2 = withTransaction(async () => {
-      executionLog.push("tx2-work");
-    });
-
-    await Promise.all([tx1, tx2]);
-
-    // tx1 should fully complete (BEGIN, work, done, COMMIT) before tx2 starts
-    const tx1BeginIdx = executionLog.indexOf("BEGIN TRANSACTION");
-    const tx1CommitIdx = executionLog.indexOf("COMMIT");
-    const tx2BeginIdx = executionLog.lastIndexOf("BEGIN TRANSACTION");
-
-    expect(tx1BeginIdx).toBeLessThan(tx1CommitIdx);
-    expect(tx1CommitIdx).toBeLessThan(tx2BeginIdx);
-  });
-
-  it("unblocks next transaction even if current one fails", async () => {
-    mockExecute.mockImplementation(async (sql: string) => {
-      if (sql === "ROLLBACK") {
-        // Simulate auto-rollback already happened
-        throw new Error("cannot rollback - no transaction is active");
-      }
-    });
-
-    // First transaction fails
-    const tx1 = withTransaction(async () => {
-      throw new Error("tx1 failed");
-    }).catch(() => {
-      /* expected */
-    });
-
-    // Second transaction should still run
-    let tx2Ran = false;
-    const tx2 = withTransaction(async () => {
-      tx2Ran = true;
-    });
-
-    await Promise.all([tx1, tx2]);
-
-    expect(tx2Ran).toBe(true);
+    await expect(failed).rejects.toThrow("first failed");
+    await next;
+    expect(ran).toBe(true);
   });
 });
 

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { appStoreConfig, withIdentifiers } from "./appstore-config.mjs";
+import { appStoreConfig, profileCertificates, withIdentifiers } from "./appstore-config.mjs";
 
 const tauriDir = resolve(__dirname, "../src-tauri");
 const base = JSON.parse(readFileSync(resolve(tauriDir, "tauri.conf.json"), "utf-8"));
@@ -23,6 +23,12 @@ describe("App Store build", () => {
 
   it("writes the build number the way Apple reads it", () => {
     expect(config.bundle.macOS.bundleVersion).toMatch(/^[1-9]\d*$/);
+  });
+
+  it("reads which certificates a profile accepts", () => {
+    // SHA-1 of "abc", split over lines the way plutil prints it
+    expect(profileCertificates("<array>\n\t<data>\n\tYW\n\tJj\n\t</data>\n</array>"))
+      .toEqual(["A9993E364706816ABA3E25717850C26C9CD0D89D"]);
   });
 
   it("asks for the sandbox and names the app the profile is for", () => {

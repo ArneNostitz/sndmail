@@ -17,11 +17,11 @@
  * can be added to a store app later but not taken away again.
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { appStoreConfig, withIdentifiers } from './appstore-config.mjs'
+import { appStoreConfig, profileCertificates, withIdentifiers } from './appstore-config.mjs'
 
 const TARGET = 'aarch64-apple-darwin'
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -40,11 +40,19 @@ const base = JSON.parse(readFileSync(join(tauriDir, 'tauri.conf.json'), 'utf8'))
 const work = mkdtempSync(join(tmpdir(), 'sndmail-appstore-'))
 
 let teamId
+let profileSigners
+let bundledProfile
 if (profilePath) {
   const profilePlist = join(work, 'profile.plist')
   writeFileSync(profilePlist, read('security', ['cms', '-D', '-i', profilePath]))
   const inProfile = (key) => read('/usr/libexec/PlistBuddy', ['-c', `Print ${key}`, profilePlist]).trim()
   teamId = inProfile(':TeamIdentifier:0')
+  profileSigners = profileCertificates(read('plutil', ['-extract', 'DeveloperCertificates', 'xml1', '-o', '-', profilePlist]))
+  // The bundler keeps the file's mode, and Apple refuses a package with a file
+  // that only its owner can read (90255)
+  bundledProfile = join(work, 'embedded.provisionprofile')
+  copyFileSync(profilePath, bundledProfile)
+  chmodSync(bundledProfile, 0o644)
   const profileApp = inProfile(':Entitlements:com.apple.application-identifier')
   if (profileApp !== `${teamId}.${base.identifier}`) {
     fail(`The profile is for ${profileApp}, not ${teamId}.${base.identifier}`)
@@ -52,19 +60,20 @@ if (profilePath) {
 }
 
 // Picked by hash: a renewed certificate has the same name as the old one
-function identity(kinds, policy) {
+function identity(kinds, policy, allowed) {
   const lines = read('security', ['find-identity', '-v', ...policy]).split('\n')
-  const line = lines.find((l) => (!teamId || l.includes(`(${teamId})`)) && kinds.some((kind) => l.includes(`"${kind}:`)))
-  return line?.match(/([0-9A-F]{40})/)?.[1] ?? fail(`No "${kinds[0]}" certificate${teamId ? ` of team ${teamId}` : ''} on this Mac.`)
+  const hash = (l) => l.match(/([0-9A-F]{40})/)?.[1]
+  const line = lines.find((l) => (!allowed || allowed.includes(hash(l))) && (!teamId || l.includes(`(${teamId})`)) && kinds.some((kind) => l.includes(`"${kind}:`)))
+  return (line && hash(line)) ?? fail(`No ${allowed ? 'profile-approved ' : ''}"${kinds[0]}" certificate${teamId ? ` of team ${teamId}` : ''} on this Mac.`)
 }
-const signer = identity(trial ? ['Apple Development'] : ['Apple Distribution', '3rd Party Mac Developer Application'], ['-p', 'codesigning'])
+const signer = identity(trial ? ['Apple Development'] : ['Apple Distribution', '3rd Party Mac Developer Application'], ['-p', 'codesigning'], profileSigners)
 const installer = trial ? undefined : identity(['3rd Party Mac Developer Installer', 'Mac Installer Distribution'], [])
 
 const entitlementsPath = join(work, 'Entitlements.plist')
 const entitlements = readFileSync(join(tauriDir, 'Entitlements.appstore.plist'), 'utf8')
 writeFileSync(entitlementsPath, teamId ? withIdentifiers(entitlements, teamId, base.identifier) : entitlements)
 const configPath = join(work, 'tauri.appstore.json')
-writeFileSync(configPath, JSON.stringify(appStoreConfig(base, { identity: signer, profilePath, entitlementsPath })))
+writeFileSync(configPath, JSON.stringify(appStoreConfig(base, { identity: signer, profilePath: bundledProfile, entitlementsPath })))
 
 // Notarisation is for apps outside the store; its credentials would start it
 const env = { VITE_APP_STORE: 'true' }

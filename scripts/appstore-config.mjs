@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 /**
  * What the Mac App Store build changes in `tauri.conf.json`. Kept apart from
  * the build script so it can be tested without a Mac.
@@ -28,6 +30,16 @@ export function appStoreConfig(base, { identity, profilePath, entitlementsPath }
       },
     },
   }
+}
+
+/**
+ * SHA-1 of every certificate a provisioning profile accepts, the way
+ * `security find-identity` prints them. Takes the DeveloperCertificates array
+ * as an XML plist.
+ */
+export function profileCertificates(xml) {
+  return [...xml.matchAll(/<data>([\s\S]*?)<\/data>/g)].map(([, data]) =>
+    createHash('sha1').update(Buffer.from(data, 'base64')).digest('hex').toUpperCase())
 }
 
 /** Put the identifiers from the provisioning profile into the entitlements. */

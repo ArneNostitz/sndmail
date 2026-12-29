@@ -9,7 +9,7 @@ C={'app-1':('full0',0,0,1360,880),'app-2':('full1',0,0,1360,880),
 **{f'task-{i+2}':(f'tasks{i}',)+L for i in range(1,5)},
 'code-1':('code1',580,48,600,333),'code-2':('code2',580,48,600,333),'helper':('helper1',238,428,680,100),
 'sender-1':('list0',)+L,'sender-2':('list1',)+L,'sender-3':('sender1',580,360,780,433),'sender-4':('sender2',)+M,
-'chat-1':('chat0',580,425,780,433),'chat-2':('chat0',)+M,'chat-3':('chat1',)+M,'chat-4':('chat2',580,165,780,433),
+'chat-1':('chat0',580,425,780,433),'chat-2':('chat0',)+M,'chat-3':('chat1',)+M,'chat-4':('chat2',580,207,780,433),
 **{f'alias-{i+1}':(f'alias{i}',0,0,620,344) for i in range(3)},
 **{f'keys-{i}':(f'keys{i}',228,262,716,398) for i in (1,2,3)}}
 t=0

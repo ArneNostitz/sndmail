@@ -7,7 +7,7 @@
   var calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   // Screens of scroll each email holds, then the empty inbox.
-  var HOLD = [0.7, 0.8, 1.2, 1, 1.1, 1, 1.1];
+  var HOLD = [0.6, 0.7, 1.7, 1.1, 1.6, 1.1, 1.2, 0.8, 0.8, 1.2];
   var ZERO = 1.6;
   var SWAP = 0.18; // the end of each hold, where the email leaves
 
@@ -26,8 +26,6 @@
   var mails = [].slice.call(act.querySelectorAll('.mail'));
   var rows = [].slice.call(document.querySelectorAll('#rows li'));
   var count = document.getElementById('count');
-  var query = document.getElementById('query');
-  var words = query.textContent;
   var toast = document.getElementById('toast');
   var starts = [], total = 0;
   HOLD.forEach(function (h) { starts.push(total); total += h; });
@@ -74,13 +72,6 @@
       li.firstElementChild.disabled = out > 0.5;
       gone += out;
       if (out <= 0.5) left++; else now = i + 1;
-      if (i === 5) {
-        var typed = Math.round(words.length * clamp((t - 0.08) / 0.46));
-        if (query.dataset.n !== String(typed)) {
-          query.dataset.n = typed;
-          query.textContent = words.slice(0, typed);
-        }
-      }
     });
     rows.forEach(function (li, i) { li.classList.toggle('is-open', i === now); });
     if (now !== open) {
@@ -128,23 +119,20 @@
       cap.classList.add('hit');
       setTimeout(function () { cap.classList.remove('hit'); }, 180);
     }
-    go(key === 'k' ? Math.max(open - 1, 0) : open + 1);
+    go(key === 'arrowup' || key === 'k' ? Math.max(open - 1, 0) : open + 1);
   }
   act.querySelectorAll('[data-key]').forEach(function (b) {
     b.addEventListener('click', function () { press(b.dataset.key); });
   });
   addEventListener('keydown', function (e) {
     var k = e.key.toLowerCase();
-    if (e.metaKey || e.ctrlKey || e.altKey || !/^[jke]$/.test(k)) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !/^(arrowdown|arrowup|[jke])$/.test(k)) return;
     if (/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
     if (scrollY > top + travel + innerHeight * 0.5) return;
+    // Past the last email, and before the first, the arrows scroll as usual.
+    if (k === 'arrowdown' && open >= mails.length || k === 'arrowup' && open === 0) return;
+    e.preventDefault();
     press(k);
-  });
-
-  act.querySelectorAll('[data-fold]').forEach(function (b) {
-    b.addEventListener('click', function () {
-      b.closest('.thread').querySelectorAll('details').forEach(function (d) { d.open = !!b.dataset.fold; });
-    });
   });
 
   addEventListener('scroll', wake, { passive: true });

@@ -68,7 +68,8 @@ export function SetupClientId({ onComplete, onCancel, zIndex }: SetupClientIdPro
       width="w-full max-w-lg"
       zIndex={zIndex}
     >
-      <div className="p-4">
+      {/* The window can be 600px high, less than this guide needs */}
+      <div className="p-4 max-h-[calc(100vh-8rem)] overflow-y-auto">
         <p className="text-text-secondary text-sm mb-4">
           sndmail has no server between you and Google, so you give it your own access
           key. It is free, takes about five minutes and is needed only once.

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { normalizeSubject, qualifiesForSubjectMerge, type SubjectCandidate } from "./threadLinker";
+import { correspondence, isSameConversation, normalizeSubject, type PeopleMail } from "./threadLinker";
 
 describe("normalizeSubject", () => {
   it("joins the two subjects Gmail split", () => {
@@ -38,42 +38,59 @@ describe("normalizeSubject", () => {
   });
 });
 
-describe("qualifiesForSubjectMerge", () => {
-  const at = (hoursAgo: number) => Date.now() - hoursAgo * 3_600_000;
-  const own = new Set(["me@x.com"]);
-  const thread = (over: Partial<SubjectCandidate>): SubjectCandidate => ({
-    id: "t", subject: "x", last_message_at: at(1), peers: "", own_count: 0, foreign_count: 0, ...over,
+describe("isSameConversation", () => {
+  const own = new Set(["me@x.com", "me@home.com"]);
+  const DAY = 86_400_000;
+  type Mail = [from: string, to: string, cc?: string, over?: Partial<PeopleMail>];
+  const people = (mails: Mail[], day = 0) => correspondence(mails.map(([from, to, cc = "", over]) => ({
+    from_address: from, to_addresses: to, cc_addresses: cc, date: day * DAY, mine: Number(from === "me@x.com"), ...over,
+  })), own);
+
+  it.each<[string, Mail[], Mail[]]>([
+    ["somebody in Cc answers on their own", [["ann@y.at", "me@x.com", "ben@y.at"]], [["ben@y.at", "ann@y.at, me@x.com"]]],
+    ["the user's mail and its answer", [["me@x.com", "Ann <ANN@y.at>"]], [["ann@y.at", "me@x.com"]]],
+    ["the user is only copied in", [["ann@y.at", "ben@y.at", "me@x.com"]], [["ben@y.at", "ann@y.at", "me@x.com"]]],
+    ["one mail sent to a group twice", [["ann@y.at", "me@x.com, ben@y.at, cleo@y.at"]], [["ann@y.at", "ben@y.at", "me@x.com, cleo@y.at"]]],
+    ["a group that lost one of its people",
+      [["ann@y.at", "me@x.com, ben@y.at, cleo@y.at, dan@y.at"]], [["ann@y.at", "me@x.com, ben@y.at, cleo@y.at"]]],
+    ["the user writes to the same person twice, answered once",
+      [["me@x.com", "ann@y.at"], ["ann.private@z.at", "me@x.com"]], [["me@x.com", "ann@y.at"]]],
+    ["an answer to mail from another of the user's accounts",
+      [["me@home.com", "ann@y.at", "me@x.com", { mine: 0 }]], [["ann@y.at", "me@home.com, me@x.com"]]],
+    ["two exchanges with the same person",
+      [["ann@y.at", "me@x.com"], ["me@x.com", "ann@y.at"]], [["ann@y.at", "me@x.com"], ["me@x.com", "ann@y.at"]]],
+  ])("joins: %s", (_name, a, b) => {
+    expect(isSameConversation(people(a), people(b))).toBe(true);
+    expect(isSameConversation(people(b), people(a))).toBe(true);
   });
 
-  it("joins a real exchange the user and the same person are both in", () => {
-    const a = thread({ id: "a", peers: "me@x.com,mara@ai-at.eu", own_count: 1, foreign_count: 1 });
-    const b = thread({ id: "b", peers: "mara@ai-at.eu,me@x.com", own_count: 1, foreign_count: 2, last_message_at: at(3) });
-    expect(qualifiesForSubjectMerge(a, b, own)).toBe(true);
+  const login: Mail = ["me@x.com", "me@x.com", "", { mine: 0 }];
+  it.each<[string, Mail[], Mail[]]>([
+    ["a notification that repeats itself", [["shop@y.at", "me@x.com"]], [["shop@y.at", "me@x.com"]]],
+    ["login mails sent in the user's name", [login], [login]],
+    ["mail an app sends to others in the user's name",
+      [["me@x.com", "ann@y.at", "", { mine: 0 }]], [["me@x.com", "ann@y.at", "", { mine: 0 }]]],
+    ["server alerts sent through the user's mailbox to one address",
+      [["me@x.com", "alerts@y.at"]], [["me@x.com", "alerts@y.at"]]],
+    ["mail between two of the user's accounts",
+      [["me@x.com", "me@home.com"], ["me@home.com", "me@x.com"]], [["me@x.com", "me@home.com"]]],
+    ["a newsletter that names itself as recipient", [["news@y.at", "news@y.at"]], [["news@y.at", "news@y.at"]]],
+    ["automatic addresses in Cc",
+      [["notifications@github.com", "repo@noreply.github.com", "no-reply@github.com, me@x.com"]],
+      [["notifications@github.com", "repo@noreply.github.com", "no-reply@github.com, me@x.com"]]],
+    ["the same words to other people", [["me@x.com", "ann@y.at"]], [["me@x.com", "ben@z.at"]]],
+    ["two groups that share a few people",
+      [["ann@y.at", "me@x.com, ben@y.at, cleo@y.at, dan@y.at"]], [["ann@y.at", "me@x.com, ben@y.at, eve@y.at, finn@y.at"]]],
+  ])("keeps apart: %s", (_name, a, b) => {
+    expect(isSameConversation(people(a), people(b))).toBe(false);
   });
 
-  it("does not join magic-link mails that arrive from the user's own address", () => {
-    // Every "Dein MatchMii-Login" is From: the user — own_count > 0 and
-    // nobody else in it. Twice this shape got folded into one thread.
-    const a = thread({ id: "a", peers: "me@x.com", own_count: 1, foreign_count: 0 });
-    const b = thread({ id: "b", peers: "me@x.com", own_count: 1, foreign_count: 0, last_message_at: at(2) });
-    expect(qualifiesForSubjectMerge(a, b, own)).toBe(false);
-  });
-
-  it("does not join a notification stream the user never wrote in", () => {
-    const a = thread({ id: "a", peers: "noreply@shop.tld", own_count: 0, foreign_count: 1 });
-    const b = thread({ id: "b", peers: "noreply@shop.tld", own_count: 0, foreign_count: 1 });
-    expect(qualifiesForSubjectMerge(a, b, own)).toBe(false);
-  });
-
-  it("does not join two exchanges with different people", () => {
-    const a = thread({ id: "a", peers: "me@x.com,anna@y.tld", own_count: 1, foreign_count: 1 });
-    const b = thread({ id: "b", peers: "me@x.com,bob@z.tld", own_count: 1, foreign_count: 1 });
-    expect(qualifiesForSubjectMerge(a, b, own)).toBe(false);
-  });
-
-  it("does not join across the time window", () => {
-    const a = thread({ id: "a", peers: "me@x.com,mara@ai-at.eu", own_count: 1, foreign_count: 1 });
-    const b = thread({ id: "b", peers: "me@x.com,mara@ai-at.eu", own_count: 1, foreign_count: 1, last_message_at: at(24 * 45) });
-    expect(qualifiesForSubjectMerge(a, b, own)).toBe(false);
+  it("measures the month between the two, not between their last mails", () => {
+    const a: Mail[] = [["ann@y.at", "me@x.com"]];
+    const b: Mail[] = [["me@x.com", "ann@y.at"]];
+    expect(isSameConversation(people(a, 0), people(b, 29))).toBe(true);
+    expect(isSameConversation(people(a, 0), people(b, 45))).toBe(false);
+    const long = { ...people(a, 0), last: 90 * DAY };
+    expect(isSameConversation(long, people(b, 45))).toBe(true);
   });
 });

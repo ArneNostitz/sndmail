@@ -88,13 +88,6 @@ describe("SetupClientId", () => {
     expect(screen.getByText("Save & Continue")).toBeDisabled();
   });
 
-  it("shows helper text about client secret being required", () => {
-    render(<SetupClientId onComplete={() => {}} onCancel={() => {}} />);
-    expect(
-      screen.getByText("Required for Web application credentials"),
-    ).toBeInTheDocument();
-  });
-
   it("calls onCancel when Cancel button is clicked", () => {
     const onCancel = vi.fn();
     render(<SetupClientId onComplete={() => {}} onCancel={onCancel} />);
@@ -102,16 +95,29 @@ describe("SetupClientId", () => {
     expect(onCancel).toHaveBeenCalled();
   });
 
-  it("opens the Google Cloud credentials page in the browser", () => {
+  it("fills both values from the file Google offers", async () => {
     render(<SetupClientId onComplete={() => {}} onCancel={() => {}} />);
-    fireEvent.click(screen.getByText("Open Google Cloud credentials"));
-    expect(openUrl).toHaveBeenCalledWith(
-      "https://console.cloud.google.com/apis/credentials",
-    );
+    const choose = (text: string) => fireEvent.change(screen.getByLabelText("File from Google"), {
+      target: { files: [{ text: async () => text }] },
+    });
+    choose("{}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("not the file from Google");
+    expect(screen.getByText("Save & Continue")).toBeDisabled();
+
+    choose(JSON.stringify({ installed: { client_id: VALID_ID, client_secret: VALID_SECRET } }));
+    expect(await screen.findByDisplayValue(VALID_ID)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText("Save & Continue")).not.toBeDisabled();
   });
 
-  it("shows the redirect URI the user has to authorize", () => {
+  it("opens Google and explains publishing only when several accounts need it", () => {
+    openUrl.mockResolvedValue(undefined);
     render(<SetupClientId onComplete={() => {}} onCancel={() => {}} />);
-    expect(screen.getByText("http://127.0.0.1:17248")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Open Google"));
+    expect(openUrl).toHaveBeenCalledWith("https://console.cloud.google.com/auth/overview");
+    expect(screen.getByText("Personal")).toBeInTheDocument();
+    expect(screen.queryByText("Publish app")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Several"));
+    expect(screen.getByText("Publish app")).toBeInTheDocument();
   });
 });

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   CheckSquare,
   Search,
@@ -9,7 +9,6 @@ import { useAccountStore, listedAccountIds } from "@/stores/accountStore";
 import { useTaskStore, type TaskGroupBy, type TaskFilterStatus } from "@/stores/taskStore";
 import {
   getTasksForAccounts,
-  updateTask,
   insertTask,
   completeTask,
   uncompleteTask,
@@ -20,9 +19,12 @@ import {
   type TaskPriority,
 } from "@/services/db/tasks";
 import { handleRecurringTaskCompletion } from "@/services/tasks/taskManager";
+import { daysUntilDue } from "@/services/tasks/taskDue";
 import { TaskItem } from "./TaskItem";
 import { TaskQuickAdd } from "./TaskQuickAdd";
 import { TaskEmailSidebar } from "./TaskEmailSidebar";
+import { TodoLinkLines } from "./TodoLinkLines";
+import { TASKS_CHANGED_EVENT, notifyTasksChanged } from "@/services/tasks/taskSource";
 
 const PRIORITY_ORDER: Record<TaskPriority, number> = {
   urgent: 0,
@@ -79,8 +81,8 @@ export function TasksPage() {
   // A reminder set or cancelled from a thread is a task appearing or leaving
   useEffect(() => {
     const handler = () => { loadTasks(); };
-    window.addEventListener("sndmail-tasks-changed", handler);
-    return () => window.removeEventListener("sndmail-tasks-changed", handler);
+    window.addEventListener(TASKS_CHANGED_EVENT, handler);
+    return () => window.removeEventListener(TASKS_CHANGED_EVENT, handler);
   }, [loadTasks]);
 
   // Load subtasks
@@ -137,11 +139,7 @@ export function TasksPage() {
         case "dueDate":
           if (!task.due_date) key = "No due date";
           else {
-            const d = new Date(task.due_date * 1000);
-            const now = new Date();
-            const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-            const dueStart = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-            const diff = Math.floor((dueStart.getTime() - todayStart.getTime()) / 86400000);
+            const diff = daysUntilDue(task.due_date);
             if (diff < 0) key = "Overdue";
             else if (diff === 0) key = "Today";
             else if (diff === 1) key = "Tomorrow";
@@ -191,34 +189,31 @@ export function TasksPage() {
     } else {
       await uncompleteTask(id);
     }
-    await loadTasks();
-  }, [tasks, loadTasks]);
-
-  const handleSetDueDate = useCallback(async (id: string, dueDate: number | null) => {
-    await updateTask(id, { dueDate });
-    await loadTasks();
-  }, [loadTasks]);
+    notifyTasksChanged();
+  }, [tasks]);
 
   const handleDelete = useCallback(async (id: string) => {
     await dbDeleteTask(id);
-    await loadTasks();
-  }, [loadTasks]);
+    notifyTasksChanged();
+  }, []);
 
   const handleBulkComplete = useCallback(async () => {
     for (const id of selectedIds) {
       await completeTask(id);
     }
     setSelectedIds(new Set());
-    await loadTasks();
-  }, [selectedIds, loadTasks]);
+    notifyTasksChanged();
+  }, [selectedIds]);
 
   const handleBulkDelete = useCallback(async () => {
     for (const id of selectedIds) {
       await dbDeleteTask(id);
     }
     setSelectedIds(new Set());
-    await loadTasks();
-  }, [selectedIds, loadTasks]);
+    notifyTasksChanged();
+  }, [selectedIds]);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
   // Email reference panel for the selected task, when it links to a thread
   const selectedTask = selectedTaskId
@@ -230,7 +225,8 @@ export function TasksPage() {
       : null;
 
   return (
-    <div className="flex-1 flex min-w-0 overflow-hidden bg-bg-primary/50">
+    <div ref={rootRef} className="flex-1 flex min-w-0 overflow-hidden bg-bg-primary/50">
+    <TodoLinkLines rootRef={rootRef} />
     <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
       {/* Header */}
       <div className="flex items-center justify-between px-5 py-3 border-b border-border-primary shrink-0 bg-bg-primary/60 backdrop-blur-sm">
@@ -355,7 +351,6 @@ export function TasksPage() {
                       onToggleComplete={handleToggleComplete}
                       onSelect={setSelectedTaskId}
                       onDelete={handleDelete}
-                      onSetDueDate={handleSetDueDate}
                       isSelected={selectedTaskId === task.id}
                     />
                   ))}
@@ -367,8 +362,9 @@ export function TasksPage() {
       </div>
     </div>
 
-    {linkedEmail && (
+    {linkedEmail && selectedTask && (
       <TaskEmailSidebar
+        task={selectedTask}
         accountId={linkedEmail.accountId}
         threadId={linkedEmail.threadId}
         onClose={() => setSelectedTaskId(null)}

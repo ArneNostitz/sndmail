@@ -1,7 +1,9 @@
+import { isSentByMe } from "@/services/accounts/sentByMe";
 import { extractEmailAddresses, normalizeEmail } from "@/utils/emailUtils";
 
 export interface ReplyMessage {
   from_address: string | null;
+  sent_by_me?: number | null;
   reply_to?: string | null;
   to_addresses?: string | null;
   cc_addresses?: string | null;
@@ -12,10 +14,6 @@ export interface ReplyRecipients {
   cc: string[];
 }
 
-function isOwnAddress(header: string | null | undefined, own: Set<string>): boolean {
-  return extractEmailAddresses(header).some((address) => own.has(address));
-}
-
 /** Find the latest correspondent's message, even when the user sent last. */
 export function latestIncomingMessage<T extends ReplyMessage>(
   messages: T[],
@@ -23,7 +21,7 @@ export function latestIncomingMessage<T extends ReplyMessage>(
 ): T | undefined {
   const own = new Set([...ownAddresses].map(normalizeEmail));
   return [...messages].reverse().find((message) =>
-    message.from_address && !isOwnAddress(message.from_address, own),
+    message.from_address && !isSentByMe(message, own),
   );
 }
 

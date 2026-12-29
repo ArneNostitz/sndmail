@@ -458,6 +458,9 @@ export function notifyOneTimeCode(opts: {
  * the press is concerned — Copy code puts it on the clipboard.
  */
 export async function sendTestNotification(): Promise<NotificationBackend> {
+  // The user may have just allowed notifications in System Settings, and macOS
+  // tells nobody. A test is the moment to ask again.
+  if (backend === "off") await applyNotificationsEnabled(true);
   if (backend === "off") return backend;
   await show({
     title: hasButtons() ? "Code: 123456" : "sndmail notifications are working",

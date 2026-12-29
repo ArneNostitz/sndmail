@@ -1,8 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { detectOtpCode, detectSignInLink } from "./otpDetector";
+import codeCases from "../../src-tauri/tests/fixtures/otp_code_cases.json";
 import linkCases from "../../src-tauri/tests/fixtures/sign_in_link_cases.json";
 
 describe("detectOtpCode", () => {
+  it.each(codeCases)("follows the contract shared with the mail helper: $name", ({ subject, body, code }) => {
+    expect(detectOtpCode(subject, body)?.code ?? null).toBe(code);
+  });
+
   it("reads a code out of the subject", () => {
     expect(detectOtpCode("493028 is your verification code", null)?.code).toBe("493028");
   });

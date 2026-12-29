@@ -31,6 +31,11 @@ describe("classifyError", () => {
     expect(result.isRetryable).toBe(false);
   });
 
+  it.each(["rateLimitExceeded", "userRateLimitExceeded", "RATE_LIMIT_EXCEEDED"])("retries a 403 with reason %s", (reason) => {
+    expect(classifyError(new Error(`Gmail API error: 403 { "reason": "${reason}" }`)))
+      .toMatchObject({ type: "quota", isRetryable: true });
+  });
+
   it("classifies 429 as quota (retryable)", () => {
     const result = classifyError(new Error("HTTP 429 Too Many Requests"));
     expect(result.type).toBe("quota");

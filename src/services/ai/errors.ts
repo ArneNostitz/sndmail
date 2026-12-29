@@ -3,6 +3,8 @@ export type AiErrorCode =
   | "AUTH_ERROR"
   | "RATE_LIMITED"
   | "TEMPORARY_UNAVAILABLE"
+  | "REFUSED"
+  | "TRUNCATED"
   | "NETWORK_ERROR";
 
 export class AiError extends Error {

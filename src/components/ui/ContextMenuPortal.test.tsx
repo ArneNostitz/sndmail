@@ -11,11 +11,13 @@ import { collectOwnAddresses } from "@/services/accounts/ownAddresses";
 import { parseMailLink } from "@/utils/mailLink";
 import { useToastStore } from "@/stores/toastStore";
 import { useAccountStore } from "@/stores/accountStore";
+import { TaskDialog } from "@/components/tasks/TaskDialog";
+import { SHOW_TODO_EVENT } from "@/services/tasks/taskSource";
 
 const mockWriteText = vi.fn();
 let activeLabel = "inbox";
 
-vi.mock("@/router/navigate", () => ({ navigateToLabel: vi.fn(), getActiveLabel: () => activeLabel }));
+vi.mock("@/router/navigate", () => ({ navigateToLabel: vi.fn(), navigateToPeople: vi.fn(), canOpenPeople: () => true, getActiveLabel: () => activeLabel }));
 vi.mock("@/services/db/tasks", () => ({
   insertTask: vi.fn().mockResolvedValue("created-task"),
   getIncompleteTaskCount: vi.fn().mockResolvedValue(1),
@@ -39,7 +41,7 @@ function messageFixture(id: string, date: number, from: string, accountId = "row
 }
 
 function openThreadMenu(selectedIds = new Set<string>()) {
-  useThreadStore.setState({ threads: [threadFixture], selectedThreadIds: selectedIds });
+  useThreadStore.setState({ threadMap: new Map([[threadFixture.id, threadFixture]]), selectedThreadIds: selectedIds });
   useContextMenuStore.getState().openMenu("thread", { x: 40, y: 80 }, { threadId: "thread-row" });
 }
 
@@ -58,7 +60,7 @@ describe("thread menu message links", () => {
     mockWriteText.mockResolvedValue(undefined);
     vi.mocked(getMessagesForThread).mockResolvedValue([]);
     useAccountStore.setState(originalAccountState);
-    useThreadStore.setState({ threads: [], selectedThreadIds: new Set() });
+    useThreadStore.setState({ threadMap: new Map(), selectedThreadIds: new Set() });
     useContextMenuStore.getState().closeMenu();
   });
 
@@ -72,6 +74,16 @@ describe("thread menu message links", () => {
     expect(getMessagesForThread).toHaveBeenCalledWith("row-account", "thread-row");
     expect(collectOwnAddresses).toHaveBeenCalledWith(expect.any(Array), ["row-account"]);
     expect(useToastStore.getState().toasts[0]).toMatchObject({ kind: "success", title: "Message link copied" });
+  });
+
+  it("offers a rule for the sender, in the row's account", () => {
+    const onMakeRule = vi.fn();
+    window.addEventListener("sndmail-make-rule", onMakeRule);
+    openThreadMenu();
+    render(<ContextMenuPortal />);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Make Rule..." }));
+    window.removeEventListener("sndmail-make-rule", onMakeRule);
+    expect(onMakeRule.mock.calls[0]![0].detail).toEqual({ accountId: "row-account", address: "friend@example.com" });
   });
 
   it("copies the latest sent message outside Inbox", async () => {
@@ -145,32 +157,56 @@ describe("thread menu message links", () => {
 });
 
 describe("selected email task actions", () => {
+  const showTodo = vi.fn();
+  afterEach(() => window.removeEventListener(SHOW_TODO_EVENT, showTodo));
+
   beforeEach(() => {
     vi.clearAllMocks();
+    window.addEventListener(SHOW_TODO_EVENT, showTodo);
     vi.mocked(getMessagesForThread).mockResolvedValue([]);
-    useTaskStore.setState({ selectedTaskId: null });
+    useTaskStore.setState({ selectedTaskId: null, taskDialog: null });
     useContextMenuStore.getState().openMenu("textSelection", { x: 40, y: 80 }, {
       accountId: "mailbox", threadId: "source-thread", text: "Send the signed contract today",
     });
   });
 
-  it("creates a linked task from the strip and opens its selected row in Tasks", async () => {
-    render(<ContextMenuPortal />);
-    fireEvent.click(screen.getByRole("button", { name: "Make task" }));
-    await waitFor(() => expect(navigateToLabel).toHaveBeenCalledWith("tasks"));
+  it("creates a linked task from the strip and shows it beside the email", async () => {
+    render(<><ContextMenuPortal /><TaskDialog /></>);
+    fireEvent.click(screen.getByRole("button", { name: "Make task..." }));
+    expect(insertTask).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+    await waitFor(() => expect(showTodo).toHaveBeenCalled());
+    // The point is to stay with the email, not be thrown onto another page
+    expect(navigateToLabel).not.toHaveBeenCalled();
     expect(insertTask).toHaveBeenCalledWith({
       accountId: "mailbox", threadAccountId: "mailbox", threadId: "source-thread",
-      title: "Send the signed contract today",
+      title: "Send the signed contract today", description: null, priority: "none", dueDate: null, dueHasTime: false,
     });
     expect(useTaskStore.getState().selectedTaskId).toBe("created-task");
   });
 
+  it("stores which words of which message the task was made from", async () => {
+    const anchor = { text: "raw", exact: "Sendit", prefix: "Please", suffix: "today" };
+    useContextMenuStore.setState({ data: {
+      ...useContextMenuStore.getState().data,
+      messageId: "message-1", rfcMessageId: "<a@b>", getAnchor: () => anchor,
+    } });
+    render(<><ContextMenuPortal /><TaskDialog /></>);
+    fireEvent.click(screen.getByRole("button", { name: "Make task..." }));
+    expect(insertTask).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+    await waitFor(() => expect(insertTask).toHaveBeenCalled());
+    const task = vi.mocked(insertTask).mock.calls[0]![0];
+    expect(task.sourceMessageId).toBe("message-1");
+    expect(JSON.parse(task.sourceAnchor!)).toEqual({ ...anchor, text: "Send the signed contract today", rfcMessageId: "<a@b>" });
+  });
+
   it("creates an AI task from the right-click menu while retaining its source text", async () => {
     useContextMenuStore.setState({ data: { ...useContextMenuStore.getState().data, contextMenu: true } });
-    vi.mocked(extractTask).mockResolvedValue({ title: "Send contract", description: "Get the signature", priority: "high", dueDate: null });
-    render(<ContextMenuPortal />);
+    vi.mocked(extractTask).mockResolvedValue({ title: "Send contract", description: "Get the signature", priority: "high", dueDate: null, dueHasTime: false });
+    render(<><ContextMenuPortal /><TaskDialog /></>);
     fireEvent.click(screen.getByRole("menuitem", { name: "Make AI task" }));
-    await waitFor(() => expect(navigateToLabel).toHaveBeenCalledWith("tasks"));
+    await waitFor(() => expect(showTodo).toHaveBeenCalled());
     expect(extractTask).toHaveBeenCalledWith("source-thread", "mailbox", [], "Send the signed contract today");
     expect(insertTask).toHaveBeenCalledWith(expect.objectContaining({
       title: "Send contract", description: "Get the signature\n\nSelected text: Send the signed contract today",

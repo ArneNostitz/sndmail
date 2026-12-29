@@ -15,6 +15,8 @@ import {
   updateOperationStatus,
   deleteOperation,
   incrementRetry,
+  claimOperation,
+  recoverInterruptedOperations,
   getPendingOpsCount,
   getFailedOpsCount,
   getPendingOpsForResource,
@@ -106,7 +108,7 @@ describe("pendingOperations DB service", () => {
       await incrementRetry("op-1");
       expect(mockDb.execute).toHaveBeenCalledWith(
         expect.stringContaining("status = 'failed'"),
-        [10, "op-1"],
+        [10, null, "op-1"],
       );
     });
 
@@ -115,6 +117,20 @@ describe("pendingOperations DB service", () => {
       await incrementRetry("nonexistent");
       expect(mockDb.execute).not.toHaveBeenCalled();
     });
+  });
+
+  describe("claimOperation", () => {
+    it.each([[1, true], [0, false]])("with %i rows changed returns %s", async (rowsAffected, claimed) => {
+      mockDb.execute.mockResolvedValueOnce({ rowsAffected });
+      expect(await claimOperation("op-1")).toBe(claimed);
+    });
+  });
+
+  it("recoverInterruptedOperations never puts a mail back in line", async () => {
+    mockDb.execute.mockResolvedValueOnce({ rowsAffected: 2 });
+    expect(await recoverInterruptedOperations()).toBe(2);
+    expect(mockDb.execute.mock.calls[0]![0]).toContain("status = 'failed'");
+    expect(mockDb.execute.mock.calls[0]![0]).toContain("operation_type = 'sendMessage'");
   });
 
   describe("getPendingOpsCount", () => {

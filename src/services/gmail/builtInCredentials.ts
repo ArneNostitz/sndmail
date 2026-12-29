@@ -9,6 +9,9 @@ import { validateClientId, validateClientSecret } from "./clientCredentials";
  * non-confidential — it ships inside the app either way — but it still stays
  * out of git. A malformed value is ignored rather than seeded, so a typo in
  * `.env` falls back to the setup dialog instead of a Google error page.
+ *
+ * The App Store build has none (`scripts/build-appstore.mjs` blanks them):
+ * Google allows an unverified client 100 users, so everybody makes their own.
  */
 export function builtInGoogleCredentials(
   env: Record<string, string | undefined> = import.meta.env,

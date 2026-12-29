@@ -1,6 +1,7 @@
 import { refreshAccessToken, type TokenResponse } from "./auth";
 import { getDb } from "../db/connection";
 import { encryptValue } from "@/utils/crypto";
+import { RATE_LIMIT } from "@/utils/networkErrors";
 import { getCurrentUnixTimestamp } from "@/utils/timestamp";
 
 const GMAIL_API_BASE = "https://www.googleapis.com/gmail/v1";
@@ -11,6 +12,38 @@ interface TokenInfo {
   accessToken: string;
   refreshToken: string;
   expiresAt: number;
+}
+
+/** The batch calls answer without a body, which `json()` would choke on. */
+const isEmpty = (response: Response) =>
+  response.status === 204 || response.headers?.get("Content-Length") === "0";
+
+/**
+ * What went wrong, in one line. Google answers with a page of JSON, and these
+ * messages are shown to the user. Its reason stays: callers look for it.
+ */
+async function gmailError(response: Response): Promise<Error> {
+  const body = await response.text();
+  let text = body;
+  if (response.status === 403 && RATE_LIMIT.test(body)) {
+    text = "Too many requests to Gmail in the last minute (rateLimitExceeded)";
+  } else {
+    try {
+      const { error } = JSON.parse(body) as {
+        error?: { message?: string; status?: string; errors?: { reason?: string }[] };
+      };
+      const reason = error?.errors?.[0]?.reason ?? error?.status;
+      if (error?.message) text = reason ? `${error.message} (${reason})` : error.message;
+    } catch {
+      // Not JSON: use it as it is
+    }
+  }
+  return new Error(`Gmail API error: ${response.status} ${text}`);
+}
+
+async function isRateLimited(response: Response): Promise<boolean> {
+  if (response.status === 429) return true;
+  return response.status === 403 && RATE_LIMIT.test(await response.clone().text());
 }
 
 /**
@@ -70,7 +103,8 @@ export class GmailClient {
   }
 
   /**
-   * Fetch with automatic retry on 429 (rate limit) responses.
+   * Fetch with automatic retry when Gmail says to slow down (429, or 403 with
+   * a rate limit reason).
    * Uses Retry-After header when available, otherwise exponential backoff.
    */
   private async fetchWithRetry(
@@ -80,7 +114,7 @@ export class GmailClient {
     let lastResponse: Response | undefined;
     for (let attempt = 0; attempt < MAX_RETRY_ATTEMPTS; attempt++) {
       const response = await fetch(url, options);
-      if (response.status !== 429) return response;
+      if (!(await isRateLimited(response))) return response;
 
       lastResponse = response;
       if (attempt === MAX_RETRY_ATTEMPTS - 1) break;
@@ -130,19 +164,17 @@ export class GmailClient {
         },
       });
       if (!retry.ok) {
-        throw new Error(`Gmail API error: ${retry.status} ${await retry.text()}`);
+        throw await gmailError(retry);
       }
-      if (retry.status === 204) return undefined as T;
+      if (isEmpty(retry)) return undefined as T;
       return retry.json();
     }
 
     if (!response.ok) {
-      throw new Error(
-        `Gmail API error: ${response.status} ${await response.text()}`,
-      );
+      throw await gmailError(response);
     }
 
-    if (response.status === 204) return undefined as T;
+    if (isEmpty(response)) return undefined as T;
     return response.json();
   }
 
@@ -182,6 +214,33 @@ export class GmailClient {
       method: "POST",
       body: JSON.stringify({ addLabelIds, removeLabelIds }),
     });
+  }
+
+  /** Change labels on single messages, leaving the rest of their threads alone. */
+  async modifyMessages(messageIds: string[], addLabelIds: string[], removeLabelIds: string[]): Promise<void> {
+    if (messageIds.length === 1) {
+      await this.request(`/messages/${messageIds[0]}/modify`, {
+        method: "POST",
+        body: JSON.stringify({ addLabelIds, removeLabelIds }),
+      });
+      return;
+    }
+    for (let i = 0; i < messageIds.length; i += 1000) {
+      await this.request("/messages/batchModify", {
+        method: "POST",
+        body: JSON.stringify({ ids: messageIds.slice(i, i + 1000), addLabelIds, removeLabelIds }),
+      });
+    }
+  }
+
+  /** Permanently delete single messages (cannot be undone). */
+  async deleteMessages(messageIds: string[]): Promise<void> {
+    for (let i = 0; i < messageIds.length; i += 1000) {
+      await this.request("/messages/batchDelete", {
+        method: "POST",
+        body: JSON.stringify({ ids: messageIds.slice(i, i + 1000) }),
+      });
+    }
   }
 
   async getHistory(
@@ -243,23 +302,7 @@ export class GmailClient {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!response.ok) {
-      throw new Error(`Gmail API error: ${response.status} ${await response.text()}`);
-    }
-  }
-
-  /**
-   * Permanently delete a thread (cannot be undone).
-   * Used when deleting from Trash.
-   */
-  async deleteThread(threadId: string): Promise<void> {
-    const token = await this.getValidToken();
-    const url = `${GMAIL_API_BASE}/users/me/threads/${threadId}`;
-    const response = await fetch(url, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!response.ok) {
-      throw new Error(`Gmail API error: ${response.status} ${await response.text()}`);
+      throw await gmailError(response);
     }
   }
 

@@ -1,6 +1,6 @@
 import { parseSearchQuery } from "./searchParser";
 import { buildSearchQuery } from "./searchQueryBuilder";
-import { getThreadLabelIds, getThreadById } from "@/services/db/threads";
+import { getLabelsForThreadPage, getThreadsByIds } from "@/services/db/threads";
 import type { Thread } from "@/stores/threadStore";
 
 /**
@@ -112,28 +112,31 @@ export async function mapSmartFolderRows(rows: SmartFolderRow[]): Promise<Thread
     return true;
   });
 
-  return Promise.all(
-    uniqueRows.map(async (r) => {
-      const [labelIds, dbThread] = await Promise.all([
-        getThreadLabelIds(r.account_id, r.thread_id),
-        getThreadById(r.account_id, r.thread_id),
-      ]);
-      return {
-        id: r.thread_id,
-        accountId: r.account_id,
-        subject: r.subject,
-        snippet: r.snippet,
-        lastMessageAt: r.date,
-        messageCount: dbThread?.message_count ?? 1,
-        isRead: dbThread ? dbThread.is_read === 1 : false,
-        isStarred: dbThread ? dbThread.is_starred === 1 : false,
-        isPinned: dbThread ? dbThread.is_pinned === 1 : false,
-        isMuted: dbThread ? dbThread.is_muted === 1 : false,
-        hasAttachments: dbThread ? dbThread.has_attachments === 1 : false,
-        labelIds,
-        fromName: r.from_name,
-        fromAddress: r.from_address,
-      };
-    }),
-  );
+  const accountIds = [...new Set(uniqueRows.map((r) => r.account_id))];
+  const [dbThreads, labels] = await Promise.all([
+    getThreadsByIds(accountIds, uniqueRows.map((r) => r.thread_id)),
+    getLabelsForThreadPage(uniqueRows.map((r) => ({ id: r.thread_id, account_id: r.account_id }))),
+  ]);
+  const key = (accountId: string, threadId: string) => JSON.stringify([accountId, threadId]);
+  const byKey = new Map(dbThreads.map((t) => [key(t.account_id, t.id), t]));
+
+  return uniqueRows.map((r) => {
+    const dbThread = byKey.get(key(r.account_id, r.thread_id));
+    return {
+      id: r.thread_id,
+      accountId: r.account_id,
+      subject: r.subject,
+      snippet: r.snippet,
+      lastMessageAt: r.date,
+      messageCount: dbThread?.message_count ?? 1,
+      isRead: dbThread?.is_read === 1,
+      isStarred: dbThread?.is_starred === 1,
+      isPinned: dbThread?.is_pinned === 1,
+      isMuted: dbThread?.is_muted === 1,
+      hasAttachments: dbThread?.has_attachments === 1,
+      labelIds: labels.get(key(r.account_id, r.thread_id)) ?? [],
+      fromName: r.from_name,
+      fromAddress: r.from_address,
+    };
+  });
 }

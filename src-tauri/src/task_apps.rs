@@ -205,7 +205,15 @@ pub async fn task_note_write(
     Ok(true)
 }
 
-#[cfg(target_os = "macos")]
+/// Things can only be scripted with an exception Apple rarely grants.
+#[cfg(all(target_os = "macos", feature = "app-store"))]
+mod things {
+    pub async fn run(_request: serde_json::Value) -> Result<serde_json::Value, String> {
+        Err("Things is not available in the App Store version.".into())
+    }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "app-store")))]
 mod things {
     /// Runs in `osascript`, which asks the user once whether sndMail may
     /// control Things. The request is its one argument; the answer is JSON.

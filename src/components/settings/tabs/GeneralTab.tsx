@@ -4,6 +4,9 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { Button } from "@/components/ui/Button";
 import { useUIStore } from "@/stores/uiStore";
 import { getSetting, setSetting } from "@/services/db/settings";
+import { isLoginItemEnabled, setLoginItemEnabled } from "@/services/loginItem";
+import { reportError } from "@/stores/toastStore";
+import { IS_APP_STORE } from "@/constants/appStore";
 import { COLOR_THEMES } from "@/constants/themes";
 import { Section } from "../SettingsSection";
 import { SettingRow } from "../SettingRow";
@@ -52,8 +55,7 @@ export function GeneralTab() {
 
       // Load autostart state
       try {
-        const { isEnabled } = await import("@tauri-apps/plugin-autostart");
-        setAutostartEnabled(await isEnabled());
+        setAutostartEnabled(await isLoginItemEnabled());
       } catch {
         // autostart plugin may not be available in dev
       }
@@ -72,15 +74,10 @@ export function GeneralTab() {
 
   const handleAutostartToggle = useCallback(async () => {
     try {
-      const { enable, disable } = await import("@tauri-apps/plugin-autostart");
-      if (autostartEnabled) {
-        await disable();
-      } else {
-        await enable();
-      }
+      await setLoginItemEnabled(!autostartEnabled);
       setAutostartEnabled(!autostartEnabled);
     } catch (err) {
-      console.error("Failed to toggle autostart:", err);
+      reportError("Could not change launch at login", err);
     }
   }, [autostartEnabled]);
 
@@ -211,7 +208,7 @@ export function GeneralTab() {
       <Section title="Startup">
         <ToggleRow
           label="Launch at login"
-          description="Open sndmail minimized to the tray"
+          description={IS_APP_STORE ? "Open sndmail when you log in" : "Open sndmail minimized to the tray"}
           checked={autostartEnabled}
           onToggle={handleAutostartToggle}
         />
@@ -257,7 +254,8 @@ export function GeneralTab() {
       </Section>
 
       <Section title="Storage" folded>
-        <div className="flex items-center justify-between">
+        {/* The sandbox forgets a picked folder when the app quits */}
+        {!IS_APP_STORE && <div className="flex items-center justify-between">
           <div className="min-w-0 mr-4">
             <span className="text-sm text-text-secondary">Downloads folder</span>
             <p className="text-xs text-text-tertiary mt-0.5 truncate">
@@ -291,7 +289,7 @@ export function GeneralTab() {
               Choose...
             </Button>
           </div>
-        </div>
+        </div>}
         <div className="flex items-center justify-between">
           <div>
             <span className="text-sm text-text-secondary">Attachment cache</span>

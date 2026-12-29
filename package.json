@@ -1,6 +1,6 @@
 {
   "name": "sndmail",
-  "version": "0.4.21+051",
+  "version": "0.4.21+052",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -16,6 +16,7 @@
     "worker:prepare": "node scripts/prepare-mail-worker.mjs",
     "flatpak": "flatpak-builder --force-clean --user --install --install-deps-from=flathub build-dir com.anydaysomething.sndmail.yml",
     "build:signed": "node scripts/build-signed.mjs",
+    "build:appstore": "node scripts/build-appstore.mjs",
     "signing:macos": "node scripts/macos-signing.mjs"
   },
   "dependencies": {

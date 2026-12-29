@@ -14,6 +14,7 @@ import { AddAccount } from "@/components/accounts/AddAccount";
 import { Section } from "../SettingsSection";
 import { SettingRow } from "../SettingRow";
 import { SelectField } from "../SelectField";
+import { IS_APP_STORE } from "@/constants/appStore";
 import { BackgroundHelperSection } from "../BackgroundHelperSection";
 import { CommonplaceSection } from "../CommonplaceSection";
 import { PushStatus } from "../PushStatus";
@@ -163,7 +164,7 @@ export function AccountsTab() {
         </p>
       </Section>
 
-      <BackgroundHelperSection />
+      {!IS_APP_STORE && <BackgroundHelperSection />}
 
       <Section title="Mail on this computer" folded>
         <SettingRow label="Keep mail from">
@@ -234,7 +235,7 @@ export function AccountsTab() {
         </div>
       </Section>
 
-      <CommonplaceSection />
+      {!IS_APP_STORE && <CommonplaceSection />}
 
       {showAddAccount && (
         <AddAccount

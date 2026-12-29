@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/Button";
 import { FIX_NUMBER, BUILD_INFO, formatBuildLabel, buildWebUrl } from "@/constants/build";
 import { formatDateTime } from "@/utils/date";
 import { useTimeFormat } from "@/hooks/useTimeFormat";
+import { IS_APP_STORE } from "@/constants/appStore";
 import { Section } from "./SettingsSection";
 
 /** Versions and the WebView inspector. */
@@ -75,7 +76,7 @@ export function DeveloperInfo() {
         <InfoRow label="Platform" value={platformLabel} />
       </Section>
 
-      <Section title="Developer Tools">
+      {!IS_APP_STORE && <Section title="Developer Tools">
         <div className="flex items-center justify-between">
           <div>
             <span className="text-sm text-text-secondary">Open DevTools</span>
@@ -95,7 +96,7 @@ export function DeveloperInfo() {
             Open DevTools
           </Button>
         </div>
-      </Section>
+      </Section>}
     </>
   );
 }

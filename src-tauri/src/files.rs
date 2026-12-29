@@ -93,7 +93,8 @@ pub struct QuicklookFile {
 /// Errors on other platforms so the frontend can fall back to its own preview.
 #[tauri::command]
 pub fn quicklook_attachment(files: Vec<QuicklookFile>) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    // The App Store sandbox does not let `qlmanage` read these files
+    #[cfg(all(target_os = "macos", not(feature = "app-store")))]
     {
         if files.is_empty() {
             return Err("No files to preview".to_string());
@@ -121,10 +122,10 @@ pub fn quicklook_attachment(files: Vec<QuicklookFile>) -> Result<(), String> {
             .map_err(|e| format!("Cannot open Quick Look: {e}"))?;
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(not(target_os = "macos"), feature = "app-store"))]
     {
         let _ = files;
-        Err("Quick Look is only available on macOS".to_string())
+        Err("Quick Look is not available in this build".to_string())
     }
 }
 

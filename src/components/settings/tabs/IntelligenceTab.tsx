@@ -4,6 +4,8 @@ import { TextField } from "@/components/ui/TextField";
 import { useAccountStore } from "@/stores/accountStore";
 import { getSecureSetting, getSetting, setSecureSetting, setSetting } from "@/services/db/settings";
 import { DEFAULT_MODELS, PROVIDER_MODELS, resolveModelId } from "@/services/ai/types";
+import { IS_APP_STORE } from "@/constants/appStore";
+import { confirmAiSharing } from "@/services/ai/sharingConsent";
 import { ChipGroup } from "../ChipGroup";
 import { SemanticSearchSettings } from "../SemanticSearchSettings";
 import { Section } from "../SettingsSection";
@@ -247,6 +249,7 @@ export function IntelligenceTab() {
                   } as const;
                   const keyValue = apiKey.trim();
                   if (keyValue) {
+                    if (IS_APP_STORE && !(await confirmAiSharing(aiProvider))) return;
                     await setSecureSetting(keySettingMap[aiProvider], keyValue);
                     const { clearProviderClients } = await import("@/services/ai/providerManager");
                     clearProviderClients();

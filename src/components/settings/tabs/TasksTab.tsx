@@ -12,6 +12,7 @@ import { CONTAINER_NAME, type TaskAppId } from "@/services/tasks/sync/types";
 import { useTaskSyncStore } from "@/stores/taskSyncStore";
 import { reportError } from "@/stores/toastStore";
 import { formatDateTime } from "@/utils/date";
+import { IS_APP_STORE } from "@/constants/appStore";
 import { Section } from "../SettingsSection";
 import { ToggleRow } from "../ToggleRow";
 
@@ -24,7 +25,10 @@ const DESCRIPTIONS: Record<TaskAppId, string> = {
   obsidian: `A note called ${CONTAINER_NAME} tasks, in the format of the Tasks plugin`,
 };
 
-const APP_IDS: TaskAppId[] = isMac
+// The App Store sandbox allows neither scripting Things nor writing to a vault
+const APP_IDS: TaskAppId[] = IS_APP_STORE
+  ? ["reminders", "todoist"]
+  : isMac
   ? ["reminders", "todoist", "things", "obsidian"]
   : ["todoist", "obsidian"];
 

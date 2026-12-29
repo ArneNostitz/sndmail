@@ -14,6 +14,7 @@ mod files;
 mod imap;
 mod keychain;
 mod links;
+mod login_item;
 mod net;
 mod notifications;
 mod oauth;
@@ -125,7 +126,8 @@ fn worker_send_control(op: &str) -> Result<(), String> {
 
 #[tauri::command(async)]
 fn worker_ensure_installed(app: tauri::AppHandle) -> Result<bool, String> {
-    #[cfg(target_os = "macos")]
+    // `false`: the App Store build has no helper, and the app syncs mail itself
+    #[cfg(all(target_os = "macos", not(feature = "app-store")))]
     {
         let executable = app.path().resource_dir()
             .map_err(|error| format!("find sndmail bundle resources: {error}"))?
@@ -157,13 +159,14 @@ fn worker_ensure_installed(app: tauri::AppHandle) -> Result<bool, String> {
         worker_login::install(&executable)?;
         Ok(true)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(not(target_os = "macos"), feature = "app-store"))]
     {
         let _ = app;
         Ok(false)
     }
 }
 
+#[cfg_attr(any(not(target_os = "macos"), feature = "app-store"), allow(dead_code))]
 fn worker_dev_install_status(registered: bool, running: bool) -> Result<bool, String> {
     if running {
         return Ok(true);
@@ -267,9 +270,12 @@ fn set_tray_tooltip(app: tauri::AppHandle, tooltip: String) -> Result<(), String
 
 #[tauri::command]
 fn open_devtools(app: tauri::AppHandle) {
+    #[cfg(any(debug_assertions, feature = "inspector"))]
     if let Some(w) = app.get_webview_window("main") {
         w.open_devtools();
     }
+    #[cfg(not(any(debug_assertions, feature = "inspector")))]
+    let _ = app;
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -340,6 +346,8 @@ pub fn run() {
             set_tray_tooltip,
             close_splashscreen,
             open_devtools,
+            login_item::login_item_enabled,
+            login_item::login_item_set,
             worker_ensure_installed,
             worker_is_ready,
             worker_is_running,

@@ -19,6 +19,10 @@ The store version keeps its data in its own container and starts empty. It has
 the same bundle ID as the directly installed app, so installing one replaces the
 other in `/Applications`.
 
+`npm run build:appstore -- --trial` makes a sandboxed copy to try on this Mac. It is
+called "sndmail TEST", has its own ID and data, and says so along the bottom of
+its window. Ask before opening one on somebody's screen.
+
 ## Before a public release
 
 - **Google.** The store build has no Google client of its own. Everybody creates

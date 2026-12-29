@@ -25,6 +25,14 @@ describe("App Store build", () => {
     expect(config.bundle.macOS.bundleVersion).toMatch(/^[1-9]\d*$/);
   });
 
+  it("never lets a trial copy pass for the installed app", () => {
+    const trial = appStoreConfig(base, { identity: "ID", entitlementsPath: "/e", trial: true });
+    expect(trial.identifier).not.toBe(base.identifier);
+    expect(trial.productName).not.toBe(base.productName);
+    expect(config).not.toHaveProperty("identifier");
+    expect(config).not.toHaveProperty("productName");
+  });
+
   it("reads which certificates a profile accepts", () => {
     // SHA-1 of "abc", split over lines the way plutil prints it
     expect(profileCertificates("<array>\n\t<data>\n\tYW\n\tJj\n\t</data>\n</array>"))

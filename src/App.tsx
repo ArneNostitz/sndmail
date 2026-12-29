@@ -84,6 +84,7 @@ import { OfflineBanner } from "./components/ui/OfflineBanner";
 import { DeleteScopeDialog } from "./components/email/DeleteScopeDialog";
 import { ToastHost } from "./components/ui/ToastHost";
 import { reportError } from "./stores/toastStore";
+import { IS_TRIAL_COPY } from "./constants/appStore";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { formatSyncError } from "./utils/networkErrors";
 import { getThemeById, COLOR_THEMES } from "./constants/themes";
@@ -724,6 +725,11 @@ export default function App() {
   return (
     <div className="app-workspace relative flex h-full w-full flex-col overflow-hidden text-text-primary">
       <OfflineBanner />
+      {IS_TRIAL_COPY && (
+        <div className="fixed inset-x-0 bottom-0 z-[9998] pointer-events-none bg-warning text-white text-xs text-center px-4 py-1">
+          This is an empty test copy. Your own sndmail and its mail are not affected.
+        </div>
+      )}
       <ToastHost />
       <DeleteScopeDialog />
       <DndProvider>

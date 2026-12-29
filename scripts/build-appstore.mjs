@@ -6,7 +6,8 @@
  *
  * With `-- --trial` it makes an app to try the sandbox on this Mac instead: signed
  * with Apple Development and without a profile, because macOS refuses to start
- * a store-signed app that did not come from the store.
+ * a store-signed app that did not come from the store. The trial is called
+ * "sndmail TEST" and has its own ID, data and notification settings.
  *
  * Needs, on this Mac: an "Apple Distribution" certificate, a "Mac Installer
  * Distribution" one (shown as "3rd Party Mac Developer Installer") and a Mac
@@ -72,12 +73,13 @@ const entitlementsPath = join(work, 'Entitlements.plist')
 const entitlements = readFileSync(join(tauriDir, 'Entitlements.appstore.plist'), 'utf8')
 writeFileSync(entitlementsPath, teamId ? withIdentifiers(entitlements, teamId, base.identifier) : entitlements)
 const configPath = join(work, 'tauri.appstore.json')
-writeFileSync(configPath, JSON.stringify(appStoreConfig(base, { identity: signer, profilePath: bundledProfile, entitlementsPath })))
+const config = appStoreConfig(base, { identity: signer, profilePath: bundledProfile, entitlementsPath, trial })
+writeFileSync(configPath, JSON.stringify(config))
 
 // Notarisation is for apps outside the store; its credentials would start it
 // Vite reads `.env` itself, but a variable that is already set wins. Everybody
 // makes their own Google client, so ours must not be in this build.
-const env = { VITE_APP_STORE: 'true', VITE_GOOGLE_CLIENT_ID: '', VITE_GOOGLE_CLIENT_SECRET: '' }
+const env = { VITE_APP_STORE: 'true', VITE_GOOGLE_CLIENT_ID: '', VITE_GOOGLE_CLIENT_SECRET: '', VITE_TRIAL_COPY: String(trial) }
 for (const key of ['APPLE_API_KEY', 'APPLE_API_ISSUER', 'APPLE_API_KEY_PATH', 'APPLE_ID', 'APPLE_PASSWORD', 'APPLE_SIGNING_IDENTITY']) {
   delete process.env[key]
 }
@@ -87,7 +89,7 @@ run('npm', ['run', 'tauri', '--', 'build', '--bundles', 'app', '--target', TARGE
 const targetDir = JSON.parse(execFileSync(
   'cargo', ['metadata', '--format-version', '1', '--no-deps', '--manifest-path', join(tauriDir, 'Cargo.toml')],
   { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })).target_directory
-const app = join(targetDir, TARGET, 'release', 'bundle', 'macos', `${base.productName}.app`)
+const app = join(targetDir, TARGET, 'release', 'bundle', 'macos', `${config.productName ?? base.productName}.app`)
 
 const assets = join(root, 'dist', 'assets')
 if (readdirSync(assets).some((file) => /GOCSPX-[\w-]{20}/.test(readFileSync(join(assets, file), 'latin1')))) {

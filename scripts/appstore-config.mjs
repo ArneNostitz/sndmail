@@ -4,11 +4,19 @@ import { createHash } from 'node:crypto'
 export const STORE_VERSION = '1.0.0'
 
 /**
+ * A trial copy gets its own name and ID: with the real ones its empty window
+ * passed for the installed app that had lost its mail, and macOS gave both the
+ * same notification settings.
+ */
+const TRIAL = { productName: 'sndmail TEST', identifier: 'com.anydaysomething.sndmail.trial' }
+
+/**
  * What the Mac App Store build changes in `tauri.conf.json`. Kept apart from
  * the build script so it can be tested without a Mac.
  */
-export function appStoreConfig(base, { identity, profilePath, entitlementsPath }) {
+export function appStoreConfig(base, { identity, profilePath, entitlementsPath, trial = false }) {
   return {
+    ...(trial && TRIAL),
     version: STORE_VERSION,
     build: { beforeBuildCommand: 'npm run build' },
     app: {

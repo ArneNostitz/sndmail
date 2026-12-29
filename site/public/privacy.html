@@ -3,47 +3,77 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Privacy policy — sndmail</title>
-<meta name="description" content="sndmail is a free, open-source desktop email client. Your mail stays on your computer.">
-<link rel="icon" type="image/png" href="/logo.png">
+<title>Privacy policy: sndmail</title>
+<meta name="description" content="What the sndmail email app accesses, where it keeps your data, and what leaves your computer.">
+<link rel="canonical" href="https://snd.anydaysomething.com/privacy">
+<link rel="icon" type="image/png" href="/logo-120.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/scrollcraft.css">
+<link rel="stylesheet" href="/site.css">
 </head>
-<body>
-<header><div class="wrap">
-  <a class="brand" href="/"><img src="/logo.png" alt="">sndmail</a>
-  <nav>
+<body class="doc">
+<header><div class="sc-wrap">
+  <a class="brand" href="/"><img src="/logo-120.png" width="28" height="28" alt="">sndmail</a>
+  <nav aria-label="Site">
     <a href="/privacy" aria-current="page">Privacy</a>
     <a href="/terms">Terms</a>
     <a href="https://github.com/ArneNostitz/sndmail">GitHub</a>
   </nav>
 </div></header>
-<main class="wrap"><article>
+<main class="sc-wrap"><article>
 <h1>Privacy policy</h1>
-<p class="updated">Last updated 17 November 2026</p>
-<p>sndmail is a desktop email client. It runs on your computer and talks to your mail providers directly. There is no sndmail server: we never receive, store or see your mail, contacts, calendar or account credentials.</p>
+<p class="updated">Last updated 29 December 2026</p>
+<p>sndmail is an email and calendar app published by anydaysomething. It runs on your computer and talks to your mail providers directly. There is no sndmail server: we never receive, store or see your mail, contacts, calendar or sign-in details.</p>
 
 <h2>What sndmail accesses</h2>
-<p>When you add a Google account, sndmail asks Google for permission to read, send and organise your Gmail, manage your send-as aliases, and read and write your Google Calendar. It uses that access only to show your mail and calendar in the app and to carry out what you do there — sending, archiving, labelling, deleting, creating events and so on. For other providers it uses IMAP, SMTP and CalDAV with the credentials you enter.</p>
+<p>If you add a Google account, sndmail asks Google for permission to:</p>
+<ul>
+  <li><strong>Gmail:</strong> read, search, send, label, archive and permanently delete your mail, and be told about new mail at once.</li>
+  <li><strong>Gmail settings:</strong> list and manage the addresses you send from.</li>
+  <li><strong>Google Calendar:</strong> see your calendars, and create and change events.</li>
+  <li><strong>Your name, email address and profile picture:</strong> label the account in the app.</li>
+</ul>
+<p>sndmail uses this access only to show your mail and calendar and to carry out what you do or set up in the app. For other providers it uses IMAP, SMTP and CalDAV, or the provider’s own sign-in, with the details you enter.</p>
 
 <h2>Where your data is kept</h2>
-<p>Messages, contacts, calendar events, settings and sign-in tokens are stored in a local database on your computer. Passwords and tokens are encrypted, with the key held in your operating system's credential store. Removing an account deletes its local data; uninstalling sndmail and deleting its data folder removes everything.</p>
+<p>Messages, attachments, contacts, calendar events, tasks, settings and sign-ins are stored in sndmail’s data folder on your computer. Passwords and sign-in tokens are encrypted. The key is held in your operating system’s credential store or, if that isn’t available, in a file in the same folder. Other stored data, such as your messages, is protected by your computer account and disk encryption, not by a separate password.</p>
+
+<h2>How long it is kept, and how to delete it</h2>
+<p>Your data stays on your computer until you remove it. Removing an account in sndmail deletes its messages, calendar events and sign-ins from the app’s database. Copies of attachments and the search index can remain until sndmail clears them. Deleting the app’s data folder removes everything. Nothing has to be deleted on our side, because we hold nothing. Removing an account does not delete mail at your provider.</p>
 
 <h2>What leaves your computer</h2>
 <ul>
-  <li><strong>Your mail providers</strong> (Google, Microsoft, Yahoo, iCloud, your IMAP server…) receive the requests needed to sync and send your mail and calendar.</li>
-  <li><strong>AI features are off unless you turn them on.</strong> If you add your own API key for Anthropic, OpenAI or Google Gemini, or point sndmail at a local model, the text of the mail you ask about is sent to that provider under your account with them. Nothing is sent to an AI provider you have not set up.</li>
-  <li><strong>Sender pictures:</strong> sndmail may look up a sender's Gravatar (by a hash of their address) and a company's icon (by its domain).</li>
+  <li><strong>Your mail and calendar providers</strong> receive the requests needed to sync and send.</li>
+  <li><strong>AI features are off until you set them up.</strong> If you add your own key for Anthropic, OpenAI or Google Gemini, the text of the mail concerned is sent to that company under your account with it. This happens when you ask for something, such as a summary, and for automatic features, such as sorting, that you leave switched on. With a model on your own computer, the text goes to the address you enter for it.</li>
+  <li><strong>Task sync is off until you turn it on.</strong> Your tasks, with a link back to the email, then go to the apps you choose: Todoist over the internet, or Apple Reminders, Things and Obsidian on your computer.</li>
+  <li><strong>Search by meaning is off until you turn it on.</strong> sndmail then downloads a language model once, from Hugging Face or a mirror. The search itself runs on your computer.</li>
+  <li><strong>Sender pictures:</strong> sndmail looks up a sender’s picture at Gravatar, by a hash of their address, and a company’s icon at Google, by its domain.</li>
+  <li><strong>Remote pictures in emails</strong> are blocked. If you allow them, they load from the sender’s server.</li>
+  <li><strong>Unsubscribing and read receipts</strong> contact the sender, when you use them.</li>
+  <li><strong>Other apps on your computer</strong> can read mail through sndmail only if you give them access in the settings. You can take it back there.</li>
 </ul>
-<p>sndmail does not sell or share your data, does not use it for advertising, and has no analytics or tracking.</p>
+<p>sndmail does not sell your data, does not use it for advertising, and has no analytics or tracking.</p>
 
 <h2>Google user data</h2>
-<p>sndmail's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. Google user data is used only to provide sndmail's user-facing features, is never transferred to anyone except as described above at your request, and is never used for advertising or to train AI models. You can revoke sndmail's access at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</p>
+<p>sndmail’s use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. In particular:</p>
+<ul>
+  <li>Google user data is used only to provide the features you see in sndmail.</li>
+  <li>It is passed on only as described above, for features you use or turn on.</li>
+  <li>It is never sold, never used for advertising or credit decisions, and never used by us to train AI models.</li>
+  <li>Nobody at anydaysomething can read it, because it never reaches us.</li>
+</ul>
+<p>You can end sndmail’s access at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</p>
+
+<h2>This website</h2>
+<p>These pages set no cookies and use no analytics. They are hosted by Cloudflare, which handles technical data such as your IP address to deliver them. If you write to us, we use your email address to answer you.</p>
+
+<h2>Changes</h2>
+<p>If this policy changes, the new version appears on this page with a new date.</p>
 
 <h2>Contact</h2>
 <p>Questions: <a href="mailto:hello@anydaysomething.com">hello@anydaysomething.com</a></p>
 </article></main>
-<footer><div class="wrap">
+<footer class="foot"><div class="sc-wrap">
   <span>© 2026 anydaysomething</span>
   <a href="/privacy">Privacy policy</a>
   <a href="/terms">Terms of service</a>

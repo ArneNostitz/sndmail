@@ -2,40 +2,292 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>sndmail — email that stays on your computer</title>
-<meta name="description" content="sndmail is a free, open-source desktop email client. Your mail stays on your computer.">
-<link rel="icon" type="image/png" href="/logo.png">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>sndmail: email that stays on your Mac</title>
+<meta name="description" content="sndmail is a free, open-source email and calendar app for Mac. It works with Gmail, iCloud, Outlook and any IMAP mailbox, and keeps your mail on your own computer.">
+<link rel="canonical" href="https://snd.anydaysomething.com/">
+<meta property="og:title" content="sndmail: email that stays on your Mac">
+<meta property="og:description" content="A free, open-source email and calendar app. This page is an inbox: read it to the bottom and it is empty.">
+<meta property="og:image" content="https://snd.anydaysomething.com/og.png">
+<meta property="og:url" content="https://snd.anydaysomething.com/">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#dce5ec">
+<link rel="icon" type="image/png" href="/logo-120.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="stylesheet" href="/styles.css">
+<link rel="preload" href="/fonts/funnel-display-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/scrollcraft.css">
+<link rel="stylesheet" href="/site.css">
+<script src="/js-on.js"></script>
 </head>
-<body>
-<header><div class="wrap">
-  <a class="brand" href="/"><img src="/logo.png" alt="">sndmail</a>
-  <nav>
-    <a href="/privacy">Privacy</a>
-    <a href="/terms">Terms</a>
-    <a href="https://github.com/ArneNostitz/sndmail">GitHub</a>
-  </nav>
-</div></header>
-<main class="wrap">
-  <section class="hero">
-    <img src="/logo.png" alt="sndmail logo: two paper planes">
-    <h1>Email that stays on your computer</h1>
-    <p class="lead">sndmail is a free, open-source desktop email client for Gmail, iCloud, Outlook and any IMAP account. Keyboard-first, fast, and private — there is no sndmail server.</p>
-    <a class="button" href="https://github.com/ArneNostitz/sndmail/releases/latest">Download</a>
-  </section>
-  <ul class="points">
-    <li><strong>Local-first</strong><span>Your mail, contacts and calendar live in a database on your own machine.</span></li>
-    <li><strong>Instant</strong><span>New mail and login codes arrive within seconds, straight from your provider.</span></li>
-    <li><strong>Open source</strong><span>Apache-2.0 licensed. Read every line on GitHub.</span></li>
-  </ul>
+<body class="home">
+<a class="skip" href="#features">Skip to the feature list</a>
+
+<svg width="0" height="0" aria-hidden="true" focusable="false">
+  <symbol id="plane" viewBox="-30.8 -16.8 300 300"><path transform="translate(-425 -431.6)" d="M519.436,697.873L445.679,697.873C438.34,697.873 431.498,694.163 427.493,688.014C423.488,681.864 422.863,674.106 425.831,667.394L524.358,444.565C527.832,436.708 535.615,431.639 544.206,431.639C552.798,431.639 560.58,436.708 564.055,444.565L662.582,667.394C665.55,674.106 664.924,681.864 660.919,688.014C656.914,694.163 650.072,697.873 642.733,697.873L568.977,697.873L549.933,611.662C549.339,608.975 546.958,607.062 544.206,607.062C541.455,607.062 539.073,608.975 538.48,611.662L519.436,697.873Z"/></symbol>
+  <symbol id="mark" viewBox="99.15 105.83 300 300"><path transform="translate(3.466 10.5) translate(-228.223 -220.814) matrix(0 -.773 .773 0 -1.549 840.267)" d="M514.716,697.873C514.716,697.873,482.556,697.873,482.556,697.873C482.556,697.873,443.825,785.466,443.825,785.466C440.351,793.324,432.568,798.392,423.977,798.392C415.385,798.392,407.603,793.324,404.129,785.466C404.129,785.466,305.601,562.637,305.601,562.637C302.633,555.925,303.259,548.168,307.264,542.018C311.269,535.868,318.111,532.159,325.45,532.159C325.45,532.159,399.207,532.159,399.207,532.159C399.207,532.159,418.25,618.37,418.25,618.37C418.844,621.057,421.225,622.97,423.977,622.97C426.728,622.97,429.11,621.057,429.704,618.37C429.704,618.37,448.747,532.159,448.747,532.159C448.747,532.159,485.627,532.159,485.627,532.159C485.627,532.159,524.358,444.565,524.358,444.565C527.832,436.708,535.615,431.639,544.206,431.639C552.798,431.639,560.58,436.708,564.055,444.565C564.055,444.565,662.582,667.394,662.582,667.394C665.55,674.106,664.924,681.864,660.919,688.014C656.914,694.163,650.072,697.873,642.733,697.873C642.733,697.873,568.977,697.873,568.977,697.873C568.977,697.873,549.933,611.662,549.933,611.662C549.339,608.975,546.958,607.062,544.206,607.062C541.455,607.062,539.073,608.975,538.48,611.662C538.48,611.662,520.614,692.54,520.614,692.54C520.614,692.54,489.365,611.512,489.365,611.512C489.365,611.512,552.242,536.361,552.242,536.361C553.457,534.686,553.084,532.339,551.408,531.124C549.733,529.908,547.386,530.281,546.171,531.957C546.171,531.957,482.056,608.814,482.056,608.814C481.288,609.873,481.127,611.257,481.633,612.464C481.633,612.464,514.716,697.873,514.716,697.873C514.716,697.873,514.716,697.873,514.716,697.873Z"/></symbol>
+</svg>
+
+<main>
+
+<!-- The page is an inbox: ten emails, one per feature, archived as you scroll. -->
+<section id="inbox" data-sc-act="pin" data-sc-span="9.5" aria-label="A tour of sndmail as an inbox">
+  <div data-sc-stage class="sky">
+    <div class="cloud cloud--a" aria-hidden="true"></div>
+    <div class="cloud cloud--b" aria-hidden="true"></div>
+    <div class="cloud cloud--c" aria-hidden="true"></div>
+
+    <div class="win">
+      <header class="win__bar">
+        <a class="brand" href="/"><img src="/logo-120.png" width="28" height="28" alt="">sndmail</a>
+        <p class="find" aria-hidden="true"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg><span id="find-text">Search mail</span><kbd>⌘K</kbd></p>
+        <nav aria-label="Site">
+          <a href="#features">Features</a>
+          <a href="/privacy">Privacy</a>
+          <a href="https://github.com/ArneNostitz/sndmail">GitHub</a>
+        </nav>
+      </header>
+
+      <div class="win__body">
+        <div class="list">
+          <div class="list__head"><strong>Inbox</strong> <span id="count" class="sc-nums">10</span></div>
+          <ol id="rows">
+            <li><button type="button"><i>s</i><b>sndmail</b><span>Email that stays on your Mac</span></button></li>
+            <li><button type="button"><i>O</i><b>One window</b><span>Everything in one window</span></button></li>
+            <li><button type="button"><i>C</i><b>Clean-up</b><span>Nine newsletters, one click</span></button></li>
+            <li><button type="button"><i>L</i><b>Labels</b><span>Two letters and it’s filed</span></button></li>
+            <li><button type="button"><i>T</i><b>Tasks</b><span>Any sentence can be a task</span></button></li>
+            <li><button type="button"><i>A</i><b>Always on</b><span>The code is copied before you ask</span></button></li>
+            <li><button type="button"><i>P</i><b>People</b><span>Everything Theo ever sent you</span></button></li>
+            <li><button type="button"><i>V</i><b>Chat view</b><span>Email that reads like a chat</span></button></li>
+            <li><button type="button"><i>Y</i><b>Your addresses</b><span>One of you, many addresses</span></button></li>
+            <li><button type="button"><i>K</i><b>Keyboard</b><span>Your keys, your rules</span></button></li>
+          </ol>
+          <p class="toast" id="toast" role="status"><span></span><button type="button">Undo</button></p>
+          <p class="list__empty" aria-hidden="true">Nothing left to read.</p>
+        </div>
+
+        <div class="reader">
+          <article class="mail mail--hello">
+            <img class="peek" src="/shots/app-2.webp" width="2720" height="1760" alt="" fetchpriority="high">
+            <img class="icon" src="/logo.png" width="104" height="104" alt="sndmail logo">
+            <h1>Email that stays on your Mac</h1>
+            <p class="say">sndmail is a free, open-source email and calendar app. It talks to Gmail, iCloud, Outlook or any IMAP mailbox directly and keeps your mail on your own computer.</p>
+            <p class="go"><a class="btn" href="#get">Tell me when it’s out</a></p>
+            <p class="ps">This page is an inbox: ten emails, one feature each. Scroll to read them all.</p>
+          </article>
+
+          <article class="mail">
+            <p class="from"><i aria-hidden="true">O</i><b>One window</b> <span>to you</span></p>
+            <h2>Everything in one window</h2>
+            <p class="say">Folders and labels on the left, your mail in the middle, tasks and the person you’re writing with on the right. All your accounts share one inbox.</p>
+            <figure class="film" style="--pos:0% 0%" data-play="hover 1241 145">
+            <div class="film__box">
+              <img src="/shots/app-1.webp" width="2720" height="1760" alt="sndmail with its sidebar, the inbox, an open email and the details pane" decoding="async">
+              <img src="/shots/app-2.webp" width="2720" height="1760" alt="A line connects a task to a sentence in the email" decoding="async">
+            </div>
+            <figcaption><span>The real app, with made-up mail</span><span>Point at a task, and a line shows where it came from</span></figcaption></figure>
+          </article>
+
+          <article class="mail">
+            <p class="from"><i aria-hidden="true">C</i><b>Clean-up</b> <span>to you</span></p>
+            <h2>Nine newsletters, one click</h2>
+            <p class="say">Unsubscribe right from the email. Then show everything that sender ever sent you, and delete it in one go. You have eight seconds to change your mind.</p>
+            <figure class="film" style="--pos:0% 0%" data-play="click 400 225; click 156 50; key ⌥ 196 50; click 196 50; show; point 437 388">
+            <div class="film__box">
+              <img src="/shots/clean-1.webp" width="1512" height="840" alt="A newsletter open in sndmail, with an Unsubscribe link under the sender" decoding="async">
+              <img src="/shots/clean-2.webp" width="1512" height="840" alt="The link now says Unsubscribed" decoding="async">
+              <img src="/shots/clean-3.webp" width="1512" height="840" alt="The list shows nine emails, all from the same sender" decoding="async">
+              <img src="/shots/clean-4.webp" width="1512" height="840" alt="The button has turned into a red bin" decoding="async">
+              <img src="/shots/clean-5.webp" width="1512" height="840" alt="The rows fade, each marked Moving to Trash" decoding="async">
+              <img src="/shots/clean-6.webp" width="1512" height="840" alt="The list is empty, with an Undo button" decoding="async">
+            </div>
+            <figcaption><span>A newsletter you never asked for</span><span>Click Unsubscribe, done</span><span>Show all emails from this sender: nine</span><span>Hold ⌥, and the button becomes a bin</span><span>One click deletes all nine</span><span>Every one of them is gone</span><span>Changed your mind? Undo brings them back</span></figcaption></figure>
+          </article>
+
+          <article class="mail">
+            <p class="from"><i aria-hidden="true">L</i><b>Labels</b> <span>to you</span></p>
+            <h2>Two letters and it’s filed</h2>
+            <p class="say">Press L, type the start of a label, press Return. sndmail uses your Gmail labels, and other mailboxes keep their folders.</p>
+            <figure class="film" style="--pos:0% 100%" data-play="key L; key Home; click 182 279">
+            <div class="film__box">
+              <img src="/shots/label-1.webp" width="1512" height="840" alt="An open email with the label Travel" decoding="async">
+              <img src="/shots/label-2.webp" width="1512" height="840" alt="A small menu with the labels Workshop, Design, Money, Travel and Home" decoding="async">
+              <img src="/shots/label-3.webp" width="1512" height="840" alt="Typing Home leaves one label in the menu" decoding="async">
+              <img src="/shots/label-4.webp" width="1512" height="840" alt="The email now carries the labels Travel and Home" decoding="async">
+            </div>
+            <figcaption><span>Any email, open or in the list</span><span>Press L</span><span>Type to find a label, or to make a new one</span><span>It shows in the list straight away</span></figcaption></figure>
+          </article>
+
+          <article class="mail">
+            <p class="from"><i aria-hidden="true">T</i><b>Tasks</b> <span>to you</span></p>
+            <h2>Any sentence can be a task</h2>
+            <p class="say">Select the part that matters. The task stays tied to those exact words, and it syncs with Apple Reminders and Todoist.</p>
+            <figure class="film" style="--pos:0% 0%" data-play="hover 661 91; click 758 17; click 33 126; hover 727 297; click 727 297">
+            <div class="film__box">
+              <img src="/shots/task-1.webp" width="1560" height="866" alt="An email with two tasks in the pane next to it" decoding="async">
+              <img src="/shots/task-2.webp" width="1560" height="866" alt="A line runs from a sentence in the email to the task Send Anna the guest list" decoding="async">
+              <img src="/shots/task-3.webp" width="1512" height="840" alt="The task page with four tasks" decoding="async">
+              <img src="/shots/task-4.webp" width="1512" height="840" alt="The first task is ticked, crossed out and moved to the bottom" decoding="async">
+              <img src="/shots/task-5.webp" width="1512" height="840" alt="The pointer is on another task, with a bin next to it" decoding="async">
+              <img src="/shots/task-6.webp" width="1512" height="840" alt="That task is gone" decoding="async">
+            </div>
+            <figcaption><span>An email, and the two tasks made from it</span><span>Point at one, and a line shows where it came from</span><span>All your tasks, from every account</span><span>Tick it: done</span><span>Changed your mind about dessert?</span><span>Deleted</span></figcaption></figure>
+          </article>
+
+          <article class="mail">
+            <p class="from"><i aria-hidden="true">A</i><b>Always on</b> <span>to you</span></p>
+            <h2>The code is copied before you ask</h2>
+            <p class="say">A small helper keeps receiving mail while the window is closed. When a login code arrives, it’s copied for you and ready to paste.</p>
+            <figure class="film film--code" style="--pos:0% 0%" data-play="pop; click 157 216; pop">
+            <div class="film__box">
+              <img src="/shots/code-1.webp" width="1200" height="666" alt="An email with a sign-in code, and a Copy code button above it" decoding="async">
+              <img src="/shots/code-2.webp" width="1200" height="666" alt="The button now says Copied" decoding="async">
+            </div>
+            <div class="note" data-pop><img src="/logo-120.png" width="40" height="40" alt=""><div><b>Code copied: 481920</b><small>From Riverside Library, ready to paste</small></div></div>
+            <img class="helper" data-pop src="/shots/helper.webp" width="1360" height="200" alt="The setting Background mail helper: receive mail and login codes while the sndmail window is closed" decoding="async">
+            <figcaption><span>A login email arrives</span><span>The code is copied at once</span><span>Need it again? Click the code</span><span>The helper does this while the window is closed</span></figcaption></figure>
+          </article>
+
+          <article class="mail">
+            <p class="from"><i aria-hidden="true">P</i><b>People</b> <span>to you</span></p>
+            <h2>Everything Theo ever sent you</h2>
+            <p class="say">Every email from one person or a whole company, as a list or as one long thread. All the files they sent are next to it.</p>
+            <figure class="film" style="--pos:0% 0%" data-play="click 156 30; show; point 644 350; click 656 79">
+            <div class="film__box">
+              <img src="/shots/sender-1.webp" width="1512" height="840" alt="An email from Theo Park, with the whole inbox next to it" decoding="async">
+              <img src="/shots/sender-2.webp" width="1512" height="840" alt="The list shows only the three conversations with Theo Park" decoding="async">
+              <img src="/shots/sender-3.webp" width="1560" height="866" alt="The details pane: files from Theo Park with their size and date" decoding="async">
+              <img src="/shots/sender-4.webp" width="1560" height="866" alt="A page called All emails from, with Theo’s emails one after the other" decoding="async">
+            </div>
+            <figcaption><span>An email from Theo</span><span>One click: every email from Theo in the list</span><span>Next to the email, the details about Theo</span><span>With every file Theo ever sent</span><span>Or all the emails as one long page</span></figcaption></figure>
+          </article>
+
+          <article class="mail">
+            <p class="from"><i aria-hidden="true">V</i><b>Chat view</b> <span>to you</span></p>
+            <h2>Email that reads like a chat</h2>
+            <p class="say">Their side, your side. Quotes, signatures and “Sent from my iPhone” are taken out, so you read only what was written. One click brings the full email back.</p>
+            <figure class="film" style="--pos:0% 0%" data-play="show; click 752 22; click 669 359">
+            <div class="film__box">
+              <img src="/shots/chat-1.webp" width="1560" height="866" alt="One short sentence, followed by a signature, a legal note and quoted emails" decoding="async">
+              <img src="/shots/chat-2.webp" width="1560" height="866" alt="The conversation as a normal list of emails, each with quotes and signature" decoding="async">
+              <img src="/shots/chat-3.webp" width="1560" height="866" alt="The menu of the conversation, with Chat view" decoding="async">
+              <img src="/shots/chat-4.webp" width="1560" height="866" alt="The same conversation as chat bubbles with only what each person wrote, the other side on the left and yours in blue on the right" decoding="async">
+            </div>
+            <figcaption><span>One short message, and everything that came with it</span><span>Five emails like that in one conversation</span><span>Open the menu and choose Chat view</span><span>Signatures, quotes and footers are gone. What stays is a clear message</span></figcaption></figure>
+          </article>
+
+          <article class="mail">
+            <p class="from"><i aria-hidden="true">Y</i><b>Your addresses</b> <span>to you</span></p>
+            <h2>One of you, many addresses</h2>
+            <p class="say">Bring all your accounts and their aliases. A reply goes out from the address the email was sent to, and you can pick another one every time.</p>
+            <figure class="film" style="--pos:0% 0%" data-play="click 205 16; click 217 249">
+            <div class="film__box">
+              <img src="/shots/alias-1.webp" width="1240" height="688" alt="The app with two accounts in one inbox" decoding="async">
+              <img src="/shots/alias-2.webp" width="1240" height="688" alt="The account menu lists two accounts and three further addresses" decoding="async">
+              <img src="/shots/alias-3.webp" width="1240" height="688" alt="The address hello@mara.example is chosen" decoding="async">
+            </div>
+            <figcaption><span>Two accounts in one inbox</span><span>Click the account to see every address</span><span>Pick one, and you write as that address</span></figcaption></figure>
+          </article>
+
+          <article class="mail">
+            <p class="from"><i aria-hidden="true">K</i><b>Keyboard</b> <span>to you</span></p>
+            <h2>Your keys, your rules</h2>
+            <p class="say">Start with the keys you know from Gmail or Apple Mail, then change any of them.<span class="try"> These three work on this page.</span></p>
+            <div class="keys">
+              <button type="button" data-key="arrowdown"><kbd>↓</kbd>Next email</button>
+              <button type="button" data-key="arrowup"><kbd>↑</kbd>Previous email</button>
+              <button type="button" data-key="e"><kbd>E</kbd>Archive</button>
+            </div>
+            <figure class="film" style="--pos:100% 40%" data-play="click 630 146; key Y">
+            <div class="film__box">
+              <img src="/shots/keys-1.webp" width="1432" height="796" alt="The shortcut settings. Archive is on E" decoding="async">
+              <img src="/shots/keys-2.webp" width="1432" height="796" alt="Next to Archive it says Press keys" decoding="async">
+              <img src="/shots/keys-3.webp" width="1432" height="796" alt="Archive is now on E and on Y" decoding="async">
+            </div>
+            <figcaption><span>Every action has a key</span><span>Press + next to Archive</span><span>Then the key you want: now Y archives too</span></figcaption></figure>
+          </article>
+        </div>
+      </div>
+
+      <p class="win__foot"><span>Real screenshots. The people and emails in them are made up.</span><span class="win__keys"><kbd>↓</kbd> next email <kbd>↑</kbd> previous</span></p>
+    </div>
+
+
+    <div class="zero">
+      <div class="fly" aria-hidden="true"><svg class="fly__l"><use href="#plane"/></svg><svg class="fly__r"><use href="#plane"/></svg><svg class="fly__mark"><use href="#mark"/></svg></div>
+      <h2>Inbox empty.</h2>
+      <p>That’s how it should feel.</p>
+    </div>
+    <button type="button" class="nudge" id="nudge" tabindex="-1"><i aria-hidden="true"></i>Scroll</button>
+  </div>
+</section>
+
+<section id="features" class="features" data-sc-act="flow" tabindex="-1">
+  <div class="sc-wrap">
+    <h2 class="big" data-sc-in>And everything else it does</h2>
+    <dl>
+      <div><dt>Reading</dt><dd>
+        <p>One inbox for all your accounts</p><p>Chat view, without quotes and signatures</p><p>Quick Look for attachments</p><p>Emails in their own window</p><p>Tabs for updates, promotions and newsletters</p><p>Works offline and catches up later</p></dd></div>
+      <div><dt>Writing</dt><dd>
+        <p>Undo send, for 5 to 30 seconds</p><p>Send later</p><p>Send from any of your addresses</p><p>Templates and signatures</p><p>Drafts that save themselves</p><p>Read receipts, without tracking pixels</p></dd></div>
+      <div><dt>Tidying up</dt><dd>
+        <p>Rules made straight from an email</p><p>Labels, also for a whole sender</p><p>Snooze</p><p>Undo for archive, move and delete</p><p>Unsubscribe in one click</p><p>Newsletters bundled on your schedule</p></dd></div>
+      <div><dt>Tasks and calendar</dt><dd>
+        <p>Sync with Reminders, Todoist, Things and Obsidian</p><p>Repeating tasks</p><p>A nudge when nobody replies</p><p>Google Calendar and CalDAV</p><p>Day, week and month</p></dd></div>
+      <div><dt>Finding</dt><dd>
+        <p>Search by sender, date or attachment</p><p>Search by meaning, not just by word, on your Mac</p><p>Saved searches as folders</p><p>All attachments in one place</p><p>A command palette</p></dd></div>
+      <div><dt>Staying safe</dt><dd>
+        <p>Remote pictures blocked</p><p>Warnings for phishing links</p><p>The full address before a link opens</p><p>Checks whether the sender is genuine</p><p>Encrypted passwords and sign-ins</p></dd></div>
+      <div><dt>AI, if you want it</dt><dd>
+        <p>Summaries and suggested replies</p><p>Questions to your inbox</p><p>Your own key for Claude, OpenAI or Gemini</p><p>Or a model on your own computer</p><p>Off until you set it up</p></dd></div>
+    </dl>
+  </div>
+</section>
+
+<section id="google" class="google" data-sc-act="flow">
+  <div class="sc-wrap">
+    <h2 class="big">Between your Mac and Google, there is nobody</h2>
+    <div class="route" data-sc-reveal="left" data-sc-reveal-at="0.12 0.36" role="img" aria-label="Your Mac connects straight to Google. There is no sndmail server.">
+      <b>Your Mac</b><span class="route__line"><svg aria-hidden="true"><use href="#plane"/></svg></span><b>Google</b>
+    </div>
+    <div class="google__cols">
+      <p class="sc-lede">Adding a Google account is your choice. If you do, sndmail asks Google for the access below and uses it only for what you see and do in the app. There is no sndmail server that your mail could pass through.</p>
+      <dl class="grants">
+        <div><dt>Gmail</dt><dd>Show, search, send, label, archive and delete your mail, and hear about new mail at once.</dd></div>
+        <div><dt>Gmail settings</dt><dd>List and manage the addresses you send from.</dd></div>
+        <div><dt>Google Calendar</dt><dd>Show your calendars, and create and change events.</dd></div>
+        <div><dt>Name and email address</dt><dd>Label the account in the app.</dd></div>
+      </dl>
+    </div>
+    <p class="google__more">No ads, no tracking, nothing sold. The details are in the <a href="/privacy">privacy policy</a>.</p>
+  </div>
+</section>
+
+<section id="get" class="get" data-sc-act="flow">
+  <div class="sc-wrap">
+    <div class="get__say">
+      <h2 class="big">sndmail for Mac isn’t out yet</h2>
+      <p class="sc-lede">Send this email and you’ll hear when it is. Or read the <a href="https://github.com/ArneNostitz/sndmail">source code on GitHub</a>.</p>
+    </div>
+    <form class="compose" id="compose">
+      <p><span>To</span><b>hello@anydaysomething.com</b></p>
+      <p><label for="c-sub">Subject</label><input id="c-sub" value="Tell me when sndmail is out" autocomplete="off"></p>
+      <label class="vh" for="c-txt">Message</label>
+      <textarea id="c-txt" rows="5">Hi, please let me know when I can try sndmail. My mail is with </textarea>
+      <div class="compose__foot"><button class="btn" type="submit">Send<svg aria-hidden="true"><use href="#plane"/></svg></button><small>Opens in the email app you use now. This page stores nothing.</small></div>
+    </form>
+  </div>
+  <footer class="foot"><div class="sc-wrap">
+    <span>© 2026 anydaysomething</span>
+    <a href="/privacy">Privacy policy</a>
+    <a href="/terms">Terms of service</a>
+    <a href="mailto:hello@anydaysomething.com">hello@anydaysomething.com</a>
+  </div></footer>
+</section>
+
 </main>
-<footer><div class="wrap">
-  <span>© 2026 anydaysomething</span>
-  <a href="/privacy">Privacy policy</a>
-  <a href="/terms">Terms of service</a>
-  <a href="mailto:hello@anydaysomething.com">hello@anydaysomething.com</a>
-</div></footer>
+<script src="/scrollcraft.js"></script>
+<script src="/page.js"></script>
 </body>
 </html>

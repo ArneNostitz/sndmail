@@ -1,5 +1,6 @@
-// Small static site for sndmail.anydaysomething.com: home, privacy policy and
-// terms — the pages Google's OAuth consent screen links to.
+// Static site for snd.anydaysomething.com: home, privacy policy and terms, the
+// pages Google's OAuth consent screen links to. sndmail.anydaysomething.com is
+// the earlier address and serves the same pages.
 // Deploy: npx wrangler deploy (from this folder).
 {
   "name": "sndmail-site",
@@ -10,6 +11,7 @@
     "not_found_handling": "404-page"
   },
   "routes": [
+    { "pattern": "snd.anydaysomething.com", "custom_domain": true },
     { "pattern": "sndmail.anydaysomething.com", "custom_domain": true }
   ]
 }

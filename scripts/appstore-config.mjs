@@ -23,7 +23,7 @@ export function appStoreConfig(base, { identity, profilePath, entitlementsPath }
         files: {
           // null removes a key when Tauri merges the two configs
           'Helpers/SndmailWorker.app': null,
-          'embedded.provisionprofile': profilePath,
+          ...(profilePath && { 'embedded.provisionprofile': profilePath }),
         },
       },
     },

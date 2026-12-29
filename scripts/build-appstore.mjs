@@ -4,6 +4,10 @@
  *
  *   APPSTORE_PROFILE=/path/to/sndmail.provisionprofile npm run build:appstore
  *
+ * With `-- --trial` it makes an app to try the sandbox on this Mac instead: signed
+ * with Apple Development and without a profile, because macOS refuses to start
+ * a store-signed app that did not come from the store.
+ *
  * Needs, on this Mac: an "Apple Distribution" certificate, a "Mac Installer
  * Distribution" one (shown as "3rd Party Mac Developer Installer") and a Mac
  * App Store provisioning profile for the app's bundle ID. The Google client
@@ -27,34 +31,38 @@ const run = (cmd, args, env) => execFileSync(cmd, args, { stdio: 'inherit', cwd:
 const fail = (message) => { console.error(message); process.exit(1) }
 
 if (process.platform !== 'darwin') fail('The App Store build needs a Mac.')
-if (!process.env.APPSTORE_PROFILE) fail('Set APPSTORE_PROFILE to the Mac App Store provisioning profile.')
-const profilePath = resolve(process.env.APPSTORE_PROFILE)
-if (!existsSync(profilePath)) fail(`No provisioning profile at ${profilePath}`)
+const trial = process.argv.includes('--trial')
+if (!trial && !process.env.APPSTORE_PROFILE) fail('Set APPSTORE_PROFILE to the Mac App Store provisioning profile.')
+const profilePath = trial ? undefined : resolve(process.env.APPSTORE_PROFILE)
+if (profilePath && !existsSync(profilePath)) fail(`No provisioning profile at ${profilePath}`)
 
 const base = JSON.parse(readFileSync(join(tauriDir, 'tauri.conf.json'), 'utf8'))
 const work = mkdtempSync(join(tmpdir(), 'sndmail-appstore-'))
 
-const profilePlist = join(work, 'profile.plist')
-writeFileSync(profilePlist, read('security', ['cms', '-D', '-i', profilePath]))
-const inProfile = (key) => read('/usr/libexec/PlistBuddy', ['-c', `Print ${key}`, profilePlist]).trim()
-const teamId = inProfile(':TeamIdentifier:0')
-const profileApp = inProfile(':Entitlements:com.apple.application-identifier')
-if (profileApp !== `${teamId}.${base.identifier}`) {
-  fail(`The profile is for ${profileApp}, not ${teamId}.${base.identifier}`)
+let teamId
+if (profilePath) {
+  const profilePlist = join(work, 'profile.plist')
+  writeFileSync(profilePlist, read('security', ['cms', '-D', '-i', profilePath]))
+  const inProfile = (key) => read('/usr/libexec/PlistBuddy', ['-c', `Print ${key}`, profilePlist]).trim()
+  teamId = inProfile(':TeamIdentifier:0')
+  const profileApp = inProfile(':Entitlements:com.apple.application-identifier')
+  if (profileApp !== `${teamId}.${base.identifier}`) {
+    fail(`The profile is for ${profileApp}, not ${teamId}.${base.identifier}`)
+  }
 }
 
 // Picked by hash: a renewed certificate has the same name as the old one
 function identity(kinds, policy) {
   const lines = read('security', ['find-identity', '-v', ...policy]).split('\n')
-  const line = lines.find((l) => l.includes(`(${teamId})`) && kinds.some((kind) => l.includes(`"${kind}:`)))
-  return line?.match(/([0-9A-F]{40})/)?.[1] ?? fail(`No "${kinds[0]}" certificate of team ${teamId} on this Mac.`)
+  const line = lines.find((l) => (!teamId || l.includes(`(${teamId})`)) && kinds.some((kind) => l.includes(`"${kind}:`)))
+  return line?.match(/([0-9A-F]{40})/)?.[1] ?? fail(`No "${kinds[0]}" certificate${teamId ? ` of team ${teamId}` : ''} on this Mac.`)
 }
-const signer = identity(['Apple Distribution', '3rd Party Mac Developer Application'], ['-p', 'codesigning'])
-const installer = identity(['3rd Party Mac Developer Installer', 'Mac Installer Distribution'], [])
+const signer = identity(trial ? ['Apple Development'] : ['Apple Distribution', '3rd Party Mac Developer Application'], ['-p', 'codesigning'])
+const installer = trial ? undefined : identity(['3rd Party Mac Developer Installer', 'Mac Installer Distribution'], [])
 
 const entitlementsPath = join(work, 'Entitlements.plist')
-writeFileSync(entitlementsPath, withIdentifiers(
-  readFileSync(join(tauriDir, 'Entitlements.appstore.plist'), 'utf8'), teamId, base.identifier))
+const entitlements = readFileSync(join(tauriDir, 'Entitlements.appstore.plist'), 'utf8')
+writeFileSync(entitlementsPath, teamId ? withIdentifiers(entitlements, teamId, base.identifier) : entitlements)
 const configPath = join(work, 'tauri.appstore.json')
 writeFileSync(configPath, JSON.stringify(appStoreConfig(base, { identity: signer, profilePath, entitlementsPath })))
 
@@ -75,12 +83,17 @@ const app = join(targetDir, TARGET, 'release', 'bundle', 'macos', `${base.produc
 run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', app])
 const signed = read('codesign', ['-d', '--entitlements', '-', '--xml', app])
 if (!signed.includes('com.apple.security.app-sandbox')) fail('The app is not sandboxed.')
-if (!existsSync(join(app, 'Contents', 'embedded.provisionprofile'))) fail('The provisioning profile is missing.')
+if (!trial && !existsSync(join(app, 'Contents', 'embedded.provisionprofile'))) fail('The provisioning profile is missing.')
 if (existsSync(join(app, 'Contents', 'Helpers'))) fail('The background helper must not be in this build.')
 const programs = readdirSync(join(app, 'Contents', 'MacOS'))
 if (programs.length !== 1) fail(`Expected one program in the app, found: ${programs.join(', ')}`)
 if (readFileSync(join(app, 'Contents', 'MacOS', programs[0])).includes('_inspector')) {
   fail('The web inspector is still in the app. Apple refuses the private calls it makes.')
+}
+
+if (trial) {
+  console.log(`\nSandboxed trial app: ${app}`)
+  process.exit(0)
 }
 
 const outDir = join(targetDir, 'appstore')

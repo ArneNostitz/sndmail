@@ -30,8 +30,9 @@
       {
         "label": "splashscreen",
         "url": "splashscreen.html",
-        "width": 400,
-        "height": 300,
+        "width": 128,
+        "height": 128,
+        "visible": false,
         "decorations": false,
         "resizable": false,
         "center": true,
@@ -61,7 +62,7 @@
       "files": {
         "Helpers/SndmailWorker.app": "binaries/SndmailWorker.app"
       },
-      "bundleVersion": "059"
+      "bundleVersion": "060"
     },
     "resources": {
       "../LICENSE": "LICENSE",

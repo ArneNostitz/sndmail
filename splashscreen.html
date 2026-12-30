@@ -2,71 +2,24 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>sndmail</title>
-  <script src="/splash-theme.js"></script>
   <style>
-    /* The app's own surface and text colors, see src/styles/globals.css */
-    :root {
-      color-scheme: light;
-      --app-bg: #f4f4f5;
-      --text: #18181b;
-      --text-muted: #71717a;
-      --border: rgba(24, 24, 27, 0.1);
-    }
-    :root[data-theme="dark"] {
-      color-scheme: dark;
-      --app-bg: #18181b;
-      --text: #f4f4f5;
-      --text-muted: #a1a1aa;
-      --border: rgba(255, 255, 255, 0.12);
-    }
-
-    * { box-sizing: border-box; }
-
+    /* The logo fills the window, which src-tauri/src/splash_shape.rs cuts to
+       its rounded shape. The blue underneath keeps the cut edge clean. */
     body {
-      height: 100vh;
       margin: 0;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
       overflow: hidden;
-      border: 1px solid var(--border);
-      color: var(--text);
-      background: var(--app-bg);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      -webkit-font-smoothing: antialiased;
-      cursor: default;
-      user-select: none;
-      -webkit-user-select: none;
+      background: #44abff;
     }
 
-    .logo {
+    img {
       display: block;
-      width: 96px;
-      height: 96px;
-    }
-
-    h1 {
-      margin: 16px 0 0;
-      font-size: 20px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-      line-height: 1.2;
-    }
-
-    .status {
-      margin: 6px 0 0;
-      color: var(--text-muted);
-      font-size: 13px;
-      line-height: 1.4;
+      width: 100vw;
+      height: 100vh;
     }
   </style>
 </head>
 <body>
-  <img class="logo" src="/brand/sndmail-opening-animation.svg" alt="" />
-  <h1>sndmail</h1>
-  <p class="status" role="status">Starting your inbox…</p>
+  <img src="/brand/sndmail-opening-animation.svg" alt="sndmail is starting" />
 </body>
 </html>

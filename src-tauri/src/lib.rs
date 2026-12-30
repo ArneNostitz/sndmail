@@ -23,6 +23,8 @@ mod semantic_embed;
 mod semantic_search;
 mod semantic_vectors;
 mod smtp;
+#[cfg(target_os = "macos")]
+mod splash_shape;
 mod task_apps;
 mod window_frame;
 #[path = "worker/login.rs"]
@@ -507,8 +509,13 @@ pub fn run() {
             }
 
             #[cfg(target_os = "macos")]
-            if let Some(window) = app.get_webview_window("main") {
-                window_frame::restore(&window);
+            {
+                if let Some(window) = app.get_webview_window("main") {
+                    window_frame::restore(&window);
+                }
+                if let Some(splash) = app.get_webview_window("splashscreen") {
+                    splash_shape::cut_to_logo(&splash);
+                }
             }
 
             // Start hidden in tray if launched with --hidden (autostart)
@@ -534,6 +541,15 @@ pub fn run() {
             }
 
             Ok(())
+        })
+        // An empty web view is white, so the logo appears once it is loaded
+        .on_page_load(|webview, payload| {
+            if webview.label() == "splashscreen"
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+                && !webview.state::<StartHidden>().0
+            {
+                let _ = webview.window().show();
+            }
         })
         .on_window_event(|window, event| {
             // Minimize to tray on close instead of quitting (main window only)

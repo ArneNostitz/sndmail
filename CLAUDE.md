@@ -110,7 +110,7 @@ Tauri v2 desktop app: Rust backend + React 19 frontend communicating via Tauri I
 
 ### Multi-window support
 
-Thread pop-out windows via `ThreadWindow.tsx`. Entry point in `main.tsx` checks URL params (`?thread=...&account=...`) to render `<ThreadWindow />` or `<App />`. Window label format: `thread-{threadId}`. Tauri capabilities allow `thread-*` wildcard. Default size: 800x700. Splash screen window (400x300, no decorations, always on top) shown during initialization.
+Thread pop-out windows via `ThreadWindow.tsx`. Entry point in `main.tsx` checks URL params (`?thread=...&account=...`) to render `<ThreadWindow />` or `<App />`. Window label format: `thread-{threadId}`. Tauri capabilities allow `thread-*` wildcard. Default size: 800x700. Splash screen window (128x128, only the logo, always on top) shown during initialization.
 
 ### Startup sequence (App.tsx)
 
@@ -213,7 +213,7 @@ Key tables (37 total): `accounts` (with `provider` "gmail_api"|"imap", IMAP/SMTP
 - **Tauri SQL plugin config**: `preload` in tauri.conf.json must be an array `["sqlite:sndmail.db"]` — NOT an object/map
 - **Tauri Emitter trait**: Must `use tauri::Emitter;` to call `.emit()` on windows
 - **Tauri capabilities**: Any new plugin needs explicit permissions added to `src-tauri/capabilities/default.json`. Windows allow `"main"`, `"splashscreen"`, and `"thread-*"` wildcard
-- **Tauri window config**: Custom titlebar — macOS uses `titleBarStyle: "Overlay"`, Windows/Linux removes decorations programmatically in Rust setup. 800x600 minimum. On macOS `window_frame.rs` gives the first start up to 1700x1100 (cut to the screen) so a newsletter fits beside the sidebar and list, and AppKit's frame autosave (`sndmail-main`) restores size and place after that; other platforms open at the configured 1200x800. Splash screen: 400x300, no decorations, center, always on top
+- **Tauri window config**: Custom titlebar — macOS uses `titleBarStyle: "Overlay"`, Windows/Linux removes decorations programmatically in Rust setup. 800x600 minimum. On macOS `window_frame.rs` gives the first start up to 1700x1100 (cut to the screen) so a newsletter fits beside the sidebar and list, and AppKit's frame autosave (`sndmail-main`) restores size and place after that; other platforms open at the configured 1200x800. Splash screen: 128x128, only the logo, cut to its rounded shape by `splash_shape.rs` (a transparent web view needs a private API the App Store refuses), shown once loaded
 - **Single instance**: `tauri-plugin-single-instance` must be first plugin registered. Forwards args for deep linking
 - **Minimize-to-tray**: Use `.on_window_event()` on the Builder, not `window.on_window_event()`
 - **Windows WebView2**: `Chrome_WidgetWin_0` error on close is benign — ignore it

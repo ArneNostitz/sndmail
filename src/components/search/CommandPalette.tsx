@@ -80,7 +80,9 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     // Tasks
     { id: "task-create", label: "Create Task", category: "Tasks", action: () => {
       onClose();
-      useUIStore.getState().setTaskSidebarVisible(true);
+      useUIStore.getState().showDetailsSection("tasks");
+      // Once the palette is gone and the panel has drawn its field
+      setTimeout(() => document.querySelector<HTMLInputElement>("[data-task-quick-add]")?.focus(), 250);
     } },
     { id: "task-extract", label: "Create Task from Email (AI)", shortcut: shortcutHint(keyMap["action.createTaskFromEmail"]), category: "Tasks", action: () => {
       onClose();
@@ -90,7 +92,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       }
     } },
     { id: "task-view", label: "View Tasks", shortcut: shortcutHint(keyMap["nav.goTasks"]), category: "Tasks", action: () => { navigateToLabel("tasks"); onClose(); } },
-    { id: "task-toggle-panel", label: "Toggle Task Panel", category: "Tasks", action: () => { useUIStore.getState().toggleTaskSidebar(); onClose(); } },
+    { id: "task-toggle-panel", label: "Show or Hide Side Panel", category: "Tasks", action: () => { useUIStore.getState().toggleContactSidebar(); onClose(); } },
 
     // AI
     { id: "ask-ai", label: "Ask AI about your inbox", category: "AI", action: () => { onClose(); window.dispatchEvent(new Event("sndmail-toggle-ask-inbox")); } },

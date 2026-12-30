@@ -289,16 +289,6 @@ body {
   background: color-mix(in srgb, var(--color-accent) 6%, transparent);
 }
 
-.task-panel-enter {
-  animation: taskPanelEnter 260ms cubic-bezier(.16, 1, .3, 1) both;
-}
-
-@keyframes taskPanelEnter {
-  from { opacity: 0; transform: translateX(16px) scale(.985); }
-  to { opacity: 1; transform: translateX(0) scale(1); }
-}
-
-.reduce-motion .task-panel-enter,
 .reduce-motion .task-row,
 .reduce-motion .task-check svg {
   animation: none;

@@ -66,7 +66,6 @@ const defaultProps = {
   email: "alice@company.com",
   name: "Alice Smith",
   accountId: "acc-1",
-  onClose: vi.fn(),
 };
 
 describe("ContactSidebar", () => {
@@ -84,13 +83,13 @@ describe("ContactSidebar", () => {
     });
   });
 
-  it("shows 'Add to Contacts' when contact does not exist", async () => {
+  it("shows 'Add to contacts' when contact does not exist", async () => {
     vi.mocked(getContactByEmail).mockResolvedValueOnce(null);
 
     render(<ContactSidebar {...defaultProps} />);
 
     await waitFor(() => {
-      expect(screen.getByText("Add to Contacts")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Add to contacts" })).toBeInTheDocument();
     });
   });
 
@@ -100,7 +99,7 @@ describe("ContactSidebar", () => {
     render(<ContactSidebar {...defaultProps} />);
 
     await waitFor(() => {
-      expect(screen.getByText("Edit name")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Edit name" })).toBeInTheDocument();
     });
   });
 
@@ -127,6 +126,7 @@ describe("ContactSidebar", () => {
       {
         id: "att-1",
         message_id: "msg-1",
+        thread_id: "older",
         account_id: "acc-1",
         gmail_attachment_id: "gid-1",
         filename: "report.pdf",
@@ -140,7 +140,7 @@ describe("ContactSidebar", () => {
     render(<ContactSidebar {...defaultProps} />);
 
     await waitFor(() => {
-      expect(screen.getByText("Shared Files")).toBeInTheDocument();
+      expect(screen.getByText("Shared files")).toBeInTheDocument();
       expect(screen.getByText("report.pdf")).toBeInTheDocument();
     });
   });
@@ -192,7 +192,7 @@ describe("ContactSidebar", () => {
     render(<ContactSidebar {...defaultProps} />);
 
     await waitFor(() => {
-      expect(screen.getByText("Add to Contacts")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Add to contacts" })).toBeInTheDocument();
     });
 
     expect(screen.queryByText("Notes")).not.toBeInTheDocument();

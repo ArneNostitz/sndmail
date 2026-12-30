@@ -28,10 +28,11 @@ import { useThreadSummary } from "@/hooks/useThreadSummary";
 import { latestIncomingMessage, resolveReplyRecipients } from "@/utils/replyRecipients";
 import { SmartReplySuggestions } from "./SmartReplySuggestions";
 import { InlineReply } from "./InlineReply";
-import { ContactSidebar, DetailsPlaceholder } from "./ContactSidebar";
+import { DetailsPanel } from "./DetailsPanel";
+import { ContactSidebar } from "./ContactSidebar";
+import { ThreadFilesSection } from "./ThreadFilesSection";
 import { ResizableDetailsPane } from "@/components/layout/ResizableDetailsPane";
-import { TaskSidebar } from "@/components/tasks/TaskSidebar";
-import { ThreadTasksSection } from "@/components/tasks/ThreadTasksSection";
+import { TASKS_SECTION, ThreadTasksSection } from "@/components/tasks/ThreadTasksSection";
 import { SubjectWithTodos } from "@/components/tasks/SubjectWithTodos";
 import { TodoLinkLines } from "@/components/tasks/TodoLinkLines";
 import { useThreadLabelRefresh } from "@/hooks/useThreadLabelRefresh";
@@ -100,7 +101,6 @@ export function ThreadView({ thread }: ThreadViewProps) {
   const threadViewMode = useUIStore((s) => s.threadViewMode);
   const setThreadViewMode = useUIStore((s) => s.setThreadViewMode);
   const toggleContactSidebar = useUIStore((s) => s.toggleContactSidebar);
-  const taskSidebarVisible = useUIStore((s) => s.taskSidebarVisible);
   // Which side of the chat view a message sits on
   const ownAddressScope = useMemo(
     () => (threadAccountId ? [threadAccountId] : []),
@@ -540,10 +540,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
 
   // A task just made, or its text clicked, needs a list open to be seen in
   useEffect(() => {
-    const handler = () => {
-      const ui = useUIStore.getState();
-      if (!ui.contactSidebarVisible && !ui.taskSidebarVisible) ui.setContactSidebarVisible(true);
-    };
+    const handler = () => useUIStore.getState().showDetailsSection(TASKS_SECTION);
     window.addEventListener(SHOW_TODO_EVENT, handler);
     return () => window.removeEventListener(SHOW_TODO_EVENT, handler);
   }, []);
@@ -640,7 +637,6 @@ export function ThreadView({ thread }: ThreadViewProps) {
           noReply={noReply}
           defaultReplyMode={defaultReplyMode}
           contactSidebarVisible={contactSidebarVisible}
-          taskSidebarVisible={taskSidebarVisible}
           onReply={handleReply}
           onReplyAll={handleReplyAll}
           onForward={handleForward}
@@ -648,7 +644,6 @@ export function ThreadView({ thread }: ThreadViewProps) {
           onExport={handleExport}
           onPopOut={() => handlePopOut(thread)}
           onToggleContactSidebar={toggleContactSidebar}
-          onToggleTaskSidebar={() => useUIStore.getState().toggleTaskSidebar()}
           threadViewMode={threadViewMode}
           onToggleThreadViewMode={() =>
             setThreadViewMode(threadViewMode === "chat" ? "classic" : "chat")
@@ -813,8 +808,8 @@ export function ThreadView({ thread }: ThreadViewProps) {
         </div>
       </div>
 
-      {/* Contact sidebar — overlay at narrow widths, inline at wide */}
-      {contactSidebarVisible && peerAddress && threadAccountId && (
+      {/* Side panel — overlay at narrow widths, inline at wide */}
+      {contactSidebarVisible && threadAccountId && (
         <>
           {/* Backdrop for overlay mode (narrow widths) */}
           <div
@@ -822,38 +817,24 @@ export function ThreadView({ thread }: ThreadViewProps) {
             onClick={toggleContactSidebar}
           />
           <ResizableDetailsPane>
-            <ThreadTasksSection accountId={threadAccountId}>
-            <ContactSidebar
-              email={peerAddress}
-              name={peerName}
-              accountId={threadAccountId}
-              threadId={thread.id}
-              ownAddresses={ownAddresses}
-              onClose={toggleContactSidebar}
-            />
-            </ThreadTasksSection>
+            <DetailsPanel onClose={toggleContactSidebar}>
+              {peerAddress ? (
+                <ContactSidebar
+                  email={peerAddress}
+                  name={peerName}
+                  accountId={threadAccountId}
+                  threadId={thread.id}
+                  ownAddresses={ownAddresses}
+                  tasks={<ThreadTasksSection accountId={threadAccountId} threadId={thread.id} />}
+                />
+              ) : (
+                <>
+                  <ThreadTasksSection accountId={threadAccountId} threadId={thread.id} />
+                  <ThreadFilesSection accountId={threadAccountId} threadId={thread.id} />
+                </>
+              )}
+            </DetailsPanel>
           </ResizableDetailsPane>
-        </>
-      )}
-      {contactSidebarVisible && (!peerAddress || !threadAccountId) && (
-        <ResizableDetailsPane>
-          <ThreadTasksSection accountId={threadAccountId}>
-            <DetailsPlaceholder onClose={toggleContactSidebar} />
-          </ThreadTasksSection>
-        </ResizableDetailsPane>
-      )}
-
-      {/* Task companion — a gentle overlay in compact spaces and part of the
-          workspace once there is enough room for the message and the task. */}
-      {taskSidebarVisible && threadAccountId && (
-        <>
-          <div
-            className="absolute inset-0 z-20 bg-stone-950/15 backdrop-blur-[1px] @[1050px]:hidden"
-            onClick={() => useUIStore.getState().toggleTaskSidebar()}
-          />
-          <div className="task-panel-enter absolute inset-y-2 right-14 z-30 @[1050px]:relative @[1050px]:inset-auto @[1050px]:z-auto @[1050px]:my-2 @[1050px]:mr-2">
-            <TaskSidebar accountId={threadAccountId} threadId={thread.id} />
-          </div>
         </>
       )}
 

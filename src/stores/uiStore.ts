@@ -68,7 +68,8 @@ interface UIState {
   sendAndArchive: boolean;
   inboxViewMode: InboxViewMode;
   threadViewMode: ThreadViewMode;
-  taskSidebarVisible: boolean;
+  /** Side-panel sections the user folded, by section id. */
+  collapsedDetails: string[];
   sidebarNavConfig: SidebarNavItem[] | null;
   reduceMotion: boolean;
   timeFormat: TimeFormat;
@@ -105,8 +106,10 @@ interface UIState {
   setSendAndArchive: (enabled: boolean) => void;
   setInboxViewMode: (mode: InboxViewMode) => void;
   setThreadViewMode: (mode: ThreadViewMode) => void;
-  toggleTaskSidebar: () => void;
-  setTaskSidebarVisible: (visible: boolean) => void;
+  toggleDetailsSection: (id: string) => void;
+  setCollapsedDetails: (ids: string[]) => void;
+  /** Open the side panel with this section unfolded. */
+  showDetailsSection: (id: string) => void;
   setSidebarNavConfig: (config: SidebarNavItem[]) => void;
   restoreSidebarNavConfig: (config: SidebarNavItem[]) => void;
   setReduceMotion: (reduce: boolean) => void;
@@ -143,7 +146,7 @@ export const useUIStore = create<UIState>((set) => ({
   inboxViewMode: "unified",
   threadViewMode: "classic",
   // Open the task companion on demand so email remains the primary reading surface.
-  taskSidebarVisible: false,
+  collapsedDetails: ["notes"],
   sidebarNavConfig: null,
   reduceMotion: false,
   timeFormat: "system",
@@ -221,13 +224,20 @@ export const useUIStore = create<UIState>((set) => ({
     setSetting("thread_view_mode", threadViewMode).catch(() => {});
     set({ threadViewMode });
   },
-  toggleTaskSidebar: () =>
+  toggleDetailsSection: (id) =>
     set((state) => {
-      const visible = !state.taskSidebarVisible;
-      setSetting("task_sidebar_visible", String(visible)).catch(() => {});
-      return { taskSidebarVisible: visible };
+      const collapsedDetails = state.collapsedDetails.includes(id)
+        ? state.collapsedDetails.filter((other) => other !== id)
+        : [...state.collapsedDetails, id];
+      setSetting("details_collapsed", JSON.stringify(collapsedDetails)).catch(() => {});
+      return { collapsedDetails };
     }),
-  setTaskSidebarVisible: (taskSidebarVisible) => set({ taskSidebarVisible }),
+  setCollapsedDetails: (collapsedDetails) => set({ collapsedDetails }),
+  showDetailsSection: (id) =>
+    set((state) => ({
+      contactSidebarVisible: true,
+      collapsedDetails: state.collapsedDetails.filter((other) => other !== id),
+    })),
   setSidebarNavConfig: (sidebarNavConfig) => {
     setSetting("sidebar_nav_config", JSON.stringify(sidebarNavConfig)).catch(() => {});
     set({ sidebarNavConfig });

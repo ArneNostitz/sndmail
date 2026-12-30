@@ -30,7 +30,7 @@ it("shows the details column by default when no conversation is selected", () =>
   useUIStore.setState({ contactSidebarVisible: true });
   render(<ReadingPane />);
   expect(screen.getByText("Details")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Hide details" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Hide side panel" })).toBeInTheDocument();
 });
 
 it("resizes the details pane with keyboard controls", () => {

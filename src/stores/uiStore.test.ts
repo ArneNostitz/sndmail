@@ -32,13 +32,24 @@ describe("uiStore", () => {
     expect(state.sidebarCollapsed).toBe(false);
     expect(state.readingPanePosition).toBe("right");
     expect(state.contactSidebarVisible).toBe(true);
-    expect(state.taskSidebarVisible).toBe(false);
+    expect(state.collapsedDetails).toEqual(["notes"]);
   });
 
   it("persists details visibility using the new pane preference", () => {
     useUIStore.getState().toggleContactSidebar();
     expect(useUIStore.getState().contactSidebarVisible).toBe(false);
     expect(setSetting).toHaveBeenCalledWith("details_pane_visible", "false");
+  });
+
+  it("remembers folded side-panel sections, and unfolds one asked for", () => {
+    useUIStore.setState({ collapsedDetails: [], contactSidebarVisible: false });
+    useUIStore.getState().toggleDetailsSection("tasks");
+    expect(useUIStore.getState().collapsedDetails).toEqual(["tasks"]);
+    expect(setSetting).toHaveBeenCalledWith("details_collapsed", '["tasks"]');
+
+    useUIStore.getState().showDetailsSection("tasks");
+    expect(useUIStore.getState().collapsedDetails).toEqual([]);
+    expect(useUIStore.getState().contactSidebarVisible).toBe(true);
   });
 
   it("persists a bounded details pane width", () => {

@@ -68,7 +68,7 @@ sndmail/
 │   │   ├── calendar/         # CalendarPage, MonthView, WeekView, DayView,
 │   │   │                     # EventCard, EventCreateModal
 │   │   ├── attachments/      # AttachmentLibrary, AttachmentGridItem, AttachmentListItem
-│   │   ├── tasks/            # TasksPage, TaskItem, TaskSidebar, TaskQuickAdd,
+│   │   ├── tasks/            # TasksPage, TaskItem, ThreadTasksSection, TaskQuickAdd,
 │   │   │                     # TaskEmailSidebar,
 │   │   │                     # AiTaskExtractDialog
 │   │   ├── help/             # HelpPage, HelpSidebar, HelpSearchBar,

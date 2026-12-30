@@ -1,7 +1,6 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from "react";
 import {
-  Mail, Clock, X, Send, Copy, Star, UserPlus, Check, PenLine,
-  Paperclip, Building2, ChevronDown, ChevronRight, Pin,
+  Mail, Send, Copy, Star, UserPlus, Check, PenLine, Building2, Pin,
 } from "lucide-react";
 import {
   getContactByEmail, getContactStats,
@@ -19,6 +18,7 @@ import { canOpenPeople, navigateToPeople, navigateToThread } from "@/router/navi
 import { formatRelativeDate } from "@/utils/date";
 import { PUBLIC_DOMAINS } from "@/utils/peopleScope";
 import { formatFileSize, getFileIcon } from "@/utils/fileTypeHelpers";
+import { DetailsSection } from "./DetailsSection";
 import { AuthBadge } from "./AuthBadge";
 import { ThreadFilesSection } from "./ThreadFilesSection";
 import { AttachmentPreview, AttachmentSaveButton, attachmentRef } from "./AttachmentList";
@@ -27,20 +27,6 @@ import type { DbAttachment } from "@/services/db/attachments";
 import { useTimeFormat } from "@/hooks/useTimeFormat";
 
 import { Tooltip } from "@/components/ui/Tooltip";
-export function DetailsPlaceholder({ onClose }: { onClose: () => void }) {
-  return (
-    <aside className="flex h-full w-full flex-col bg-bg-primary">
-      <div className="flex h-12 items-center justify-between border-b border-border-secondary px-3">
-        <h2 className="text-xs font-semibold text-text-primary">Details</h2>
-        <button onClick={onClose} aria-label="Hide details" className="toolbar-icon-button h-7 w-7">
-          <X size={14} />
-        </button>
-      </div>
-      <p className="px-3 py-4 text-xs leading-5 text-text-tertiary">Select a conversation to see contact details.</p>
-    </aside>
-  );
-}
-
 /** Shared-files rows come from the contacts query; the attachment tools want the attachments-table shape. */
 function toDbAttachment(att: ContactAttachment): DbAttachment {
   return {
@@ -64,10 +50,11 @@ interface ContactSidebarProps {
   threadId?: string;
   /** Lowercased addresses the user sends from, so "recent" means an exchange. */
   ownAddresses?: Set<string>;
-  onClose: () => void;
+  /** The conversation's tasks, placed right under the person. */
+  tasks?: ReactNode;
 }
 
-export function ContactSidebar({ email, name, accountId, threadId, ownAddresses, onClose }: ContactSidebarProps) {
+export function ContactSidebar({ email, name, accountId, threadId, ownAddresses, tasks }: ContactSidebarProps) {
   // A Set identity changes every render of the parent; the addresses do not
   const ownAddressKey = ownAddresses ? [...ownAddresses].sort().join(",") : "";
   const ownAddressList = useMemo(
@@ -82,7 +69,6 @@ export function ContactSidebar({ email, name, accountId, threadId, ownAddresses,
   const [contact, setContact] = useState<DbContact | null>(null);
   const [isVip, setIsVip] = useState(false);
   const [notes, setNotes] = useState("");
-  const [notesExpanded, setNotesExpanded] = useState(false);
   const [attachments, setAttachments] = useState<ContactAttachment[]>([]);
   const [filePreviewIndex, setFilePreviewIndex] = useState<number | null>(null);
   // The files ←/→ can move through in the preview: every fetchable shared file
@@ -236,219 +222,155 @@ export function ContactSidebar({ email, name, accountId, threadId, ownAddresses,
   const clearPinnedContact = useUIStore((s) => s.clearPinnedContact);
   const isPinned = pinnedContact?.email === email;
 
+  // Files of the open conversation have their own list above this one
+  const otherFiles = attachments.filter((a) => a.thread_id !== threadId);
+  const facts = stats && [
+    `${stats.emailCount} email${stats.emailCount === 1 ? "" : "s"}`,
+    stats.firstEmail && `first ${formatRelativeDate(stats.firstEmail)}`,
+    stats.lastEmail && `last ${formatRelativeDate(stats.lastEmail)}`,
+  ].filter(Boolean).join(" \u00B7 ");
+  const actionClass = "rounded-lg p-1.5 text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary";
+
   const domain = email.includes("@") ? email.split("@")[1] : null;
 
   return (
-    <div className="h-full w-full overflow-y-auto">
-      <div className="p-3">
-        {/* Pin state + close */}
-        <div className="flex items-center justify-between gap-2 -mt-1 -mr-1 mb-1 min-h-[1.5rem]">
-          {isPinned ? (
-            <Tooltip content="Stop following this contact and go back to the open message's sender"><button
-              onClick={() => clearPinnedContact()}
-
-              className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[0.625rem] text-accent bg-accent/10 hover:bg-accent/20 transition-colors"
-            >
-              <Pin size={10} />
-              Pinned
-            </button></Tooltip>
-          ) : (
-            <span />
-          )}
-          <Tooltip content="Close contact sidebar"><button
-            onClick={onClose}
-
-            className="p-1 text-text-tertiary hover:text-text-primary hover:bg-bg-hover rounded transition-colors"
+    <div>
+      <div className="px-3 py-3">
+        {isPinned && (
+          <Tooltip content="Stop following this contact and go back to the open message's sender"><button
+            onClick={() => clearPinnedContact()}
+            className="mb-2 flex items-center gap-1 rounded bg-accent/10 px-1.5 py-0.5 text-[0.625rem] text-accent transition-colors hover:bg-accent/20"
           >
-            <X size={14} />
+            <Pin size={10} />
+            Pinned
           </button></Tooltip>
-        </div>
+        )}
 
-        {/* Avatar */}
-        <div className="flex flex-col items-center text-center mb-4">
+        {/* Who it is */}
+        <div className="flex items-center gap-2.5">
           {avatarUrl ? (
-            <img
-              src={avatarUrl}
-              alt={displayName}
-              className="w-16 h-16 rounded-full mb-2"
-            />
+            <img src={avatarUrl} alt={displayName} className="h-10 w-10 shrink-0 rounded-full" />
           ) : (
-            <div className="w-16 h-16 rounded-full bg-accent/20 text-accent flex items-center justify-center text-xl font-semibold mb-2">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent/20 text-base font-semibold text-accent">
               {initial}
             </div>
           )}
-
-          {/* Name + Auth Badge */}
-          {editingName ? (
-            <div className="flex items-center gap-1 mb-0.5">
-              <input
-                type="text"
-                value={editNameValue}
-                onChange={(e) => setEditNameValue(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") handleSaveEditName();
-                  if (e.key === "Escape") setEditingName(false);
-                }}
-                autoFocus
-                className="w-36 text-sm text-center bg-bg-primary border border-border-primary rounded px-1.5 py-0.5 text-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
-              />
-              <Tooltip content="Save name"><button
-                onClick={handleSaveEditName}
-
-                className="p-0.5 text-success hover:text-success/80 transition-colors"
-              >
-                <Check size={14} />
-              </button></Tooltip>
-            </div>
-          ) : (
-            <div className="flex items-center gap-1 text-sm font-medium text-text-primary">
-              <span>{displayName}</span>
-              <AuthBadge authResults={authResults} />
-            </div>
-          )}
-
-          <div className="text-xs text-text-tertiary mt-0.5">
-            {email}
+          <div className="min-w-0 flex-1">
+            {editingName ? (
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  aria-label="Contact name"
+                  value={editNameValue}
+                  onChange={(e) => setEditNameValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleSaveEditName();
+                    if (e.key === "Escape") setEditingName(false);
+                  }}
+                  autoFocus
+                  className="min-w-0 flex-1 rounded border border-border-primary bg-bg-primary px-1.5 py-0.5 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
+                />
+                <Tooltip content="Save name"><button
+                  onClick={handleSaveEditName}
+                  aria-label="Save name"
+                  className="p-0.5 text-success transition-colors hover:text-success/80"
+                >
+                  <Check size={14} />
+                </button></Tooltip>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1 text-sm font-medium text-text-primary">
+                <span className="truncate">{displayName}</span>
+                <AuthBadge authResults={authResults} />
+              </div>
+            )}
+            <div className="truncate text-xs text-text-tertiary">{email}</div>
           </div>
         </div>
 
-        {/* Quick Actions Row */}
-        <div className="flex items-center justify-center gap-3 mb-4">
-          <Tooltip content="Send email"><button
-            onClick={handleCompose}
-            aria-label="Send email"
-
-            className="p-2 text-text-secondary hover:text-accent hover:bg-bg-hover rounded-lg transition-colors"
-          >
-            <Send size={16} />
+        {/* What to do with them */}
+        <div className="-ml-1.5 mt-2 flex items-center gap-0.5">
+          <Tooltip content="Send email"><button onClick={handleCompose} aria-label="Send email" className={actionClass}>
+            <Send size={15} />
           </button></Tooltip>
-          <Tooltip content={copyFeedback ? "Copied!" : "Copy email"}><button
-            onClick={handleCopyEmail}
-            aria-label="Copy email"
-
-            className="p-2 text-text-secondary hover:text-accent hover:bg-bg-hover rounded-lg transition-colors"
-          >
-            {copyFeedback ? <Check size={16} className="text-success" /> : <Copy size={16} />}
+          <Tooltip content={copyFeedback ? "Copied!" : "Copy email"}><button onClick={handleCopyEmail} aria-label="Copy email" className={actionClass}>
+            {copyFeedback ? <Check size={15} className="text-success" /> : <Copy size={15} />}
           </button></Tooltip>
           <Tooltip content={isVip ? "Remove VIP" : "Mark as VIP"}><button
             onClick={handleToggleVip}
             aria-label={isVip ? "Remove VIP" : "Mark as VIP"}
-
-            className={`p-2 rounded-lg transition-colors ${
-              isVip
-                ? "text-warning hover:text-warning/80 hover:bg-bg-hover"
-                : "text-text-secondary hover:text-warning hover:bg-bg-hover"
-            }`}
+            className={isVip ? `${actionClass} text-warning hover:text-warning/80` : actionClass}
           >
-            <Star size={16} fill={isVip ? "currentColor" : "none"} />
+            <Star size={15} fill={isVip ? "currentColor" : "none"} />
           </button></Tooltip>
+          {!contact ? (
+            <Tooltip content="Add to contacts"><button onClick={handleAddContact} aria-label="Add to contacts" className={actionClass}>
+              <UserPlus size={15} />
+            </button></Tooltip>
+          ) : addedFeedback ? (
+            <span role="status" className="flex items-center gap-1 px-1.5 text-xs text-success"><Check size={13} />Added</span>
+          ) : !editingName && (
+            <Tooltip content="Edit name"><button onClick={handleStartEditName} aria-label="Edit name" className={actionClass}>
+              <PenLine size={15} />
+            </button></Tooltip>
+          )}
         </div>
 
-        {/* Everything they sent, as one thread */}
-        {canOpenPeople() && <div className="mb-4 space-y-1">
-          <button
-            onClick={() => navigateToPeople([email])}
-            className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text-secondary hover:text-text-primary hover:bg-bg-hover rounded transition-colors"
-          >
-            <Mail size={12} className="text-text-tertiary shrink-0" />
-            <span className="truncate">All emails from this sender</span>
-          </button>
-          {domain && !PUBLIC_DOMAINS.has(domain.toLowerCase()) && (
-            <button
-              onClick={() => navigateToPeople([domain])}
-              className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-text-secondary hover:text-text-primary hover:bg-bg-hover rounded transition-colors"
-            >
-              <Building2 size={12} className="text-text-tertiary shrink-0" />
-              <span className="truncate">All emails from @{domain}</span>
-            </button>
-          )}
-        </div>}
+        {facts && <p className="mt-1.5 text-[0.6875rem] leading-4 text-text-tertiary">{facts}</p>}
+      </div>
 
-        {/* Add / Edit Contact */}
-        {!contact ? (
-          <button
-            onClick={handleAddContact}
-            className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-accent border border-accent/30 rounded-md hover:bg-accent/10 transition-colors mb-4"
-          >
-            {addedFeedback ? (
-              <>
-                <Check size={12} className="text-success" />
-                <span className="text-success">Added!</span>
-              </>
-            ) : (
-              <>
-                <UserPlus size={12} />
-                <span>Add to Contacts</span>
-              </>
-            )}
-          </button>
-        ) : !editingName ? (
-          <button
-            onClick={handleStartEditName}
-            className="w-full flex items-center justify-center gap-1.5 px-3 py-1 text-xs text-text-tertiary hover:text-text-secondary transition-colors mb-4"
-          >
-            <PenLine size={11} />
-            <span>Edit name</span>
-          </button>
-        ) : null}
+      {tasks}
 
-        {/* Stats */}
-        {stats && (
-          <div className="space-y-2 mb-4">
-            <div className="flex items-center gap-2 text-xs text-text-secondary">
-              <Mail size={12} className="text-text-tertiary shrink-0" />
-              <span>{stats.emailCount} emails</span>
-            </div>
-            {stats.firstEmail && (
-              <div className="flex items-center gap-2 text-xs text-text-secondary">
-                <Clock size={12} className="text-text-tertiary shrink-0" />
-                <span>First email: {formatRelativeDate(stats.firstEmail)}</span>
-              </div>
+      {/* Files across all messages of the open thread */}
+      {threadId && <ThreadFilesSection accountId={accountId} threadId={threadId} />}
+
+      {(recentThreads.length > 0 || canOpenPeople()) && (
+        <DetailsSection id="conversations" title="Conversations">
+          <div className="-mx-2">
+              {recentThreads.map((thread) => (
+                <button
+                  key={thread.thread_id}
+                  onClick={() => handleThreadClick(thread.thread_id)}
+                  aria-current={thread.thread_id === threadId || undefined}
+                  className={`block w-full text-left px-2 py-1.5 text-xs rounded hover:bg-bg-hover transition-colors group ${thread.thread_id === threadId ? "bg-bg-selected" : ""}`}
+                >
+                  <div className="text-text-secondary group-hover:text-text-primary truncate">
+                    {thread.subject ?? "(No subject)"}
+                  </div>
+                  {thread.last_message_at && (
+                    <div className="text-text-tertiary text-[0.625rem] mt-0.5">
+                      {formatRelativeDate(thread.last_message_at)}
+                    </div>
+                  )}
+                </button>
+              ))}
+            {/* Everything they sent, as one thread */}
+            {canOpenPeople() && (
+              <button
+                onClick={() => navigateToPeople([email])}
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
+              >
+                <Mail size={12} className="shrink-0 text-text-tertiary" />
+                <span className="truncate">All emails from this sender</span>
+              </button>
             )}
-            {stats.lastEmail && (
-              <div className="flex items-center gap-2 text-xs text-text-secondary">
-                <Clock size={12} className="text-text-tertiary shrink-0" />
-                <span>Last email: {formatRelativeDate(stats.lastEmail)}</span>
-              </div>
+            {canOpenPeople() && domain && !PUBLIC_DOMAINS.has(domain.toLowerCase()) && (
+              <button
+                onClick={() => navigateToPeople([domain])}
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
+              >
+                <Building2 size={12} className="shrink-0 text-text-tertiary" />
+                <span className="truncate">All emails from @{domain}</span>
+              </button>
             )}
           </div>
-        )}
+        </DetailsSection>
+      )}
 
-        {/* Contact Notes */}
-        {contact && (
-          <div className="mb-4">
-            <button
-              onClick={() => setNotesExpanded(!notesExpanded)}
-              className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-text-tertiary mb-2 hover:text-text-secondary transition-colors"
-            >
-              {notesExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-              Notes
-            </button>
-            {notesExpanded && (
-              <textarea
-                value={notes}
-                onChange={(e) => handleNotesChange(e.target.value)}
-                onBlur={handleNotesBlur}
-                placeholder="Add a note..."
-                rows={3}
-                className="w-full text-xs bg-bg-primary border border-border-primary rounded-md px-2 py-1.5 text-text-secondary placeholder:text-text-tertiary focus:outline-none focus:ring-1 focus:ring-accent resize-y"
-              />
-            )}
-          </div>
-        )}
-
-        {/* Files across all messages of the open thread */}
-        {threadId && <ThreadFilesSection accountId={accountId} threadId={threadId} />}
-
-        {/* Shared Files */}
-        {attachments.length > 0 && (
-          <div className="mb-4">
-            <h4 className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-text-tertiary mb-2">
-              <Paperclip size={11} />
-              Shared Files
-            </h4>
-            <div className="space-y-1">
-              {attachments.map((att) => {
+      {otherFiles.length > 0 && (
+        <DetailsSection id="shared-files" title="Shared files" count={otherFiles.length}>
+          <div className="-mx-2">
+              {otherFiles.map((att) => {
                 const dbAtt = toDbAttachment(att);
                 return (
                   <div
@@ -507,26 +429,34 @@ export function ContactSidebar({ email, name, accountId, threadId, ownAddresses,
                   </div>
                 );
               })}
-            </div>
           </div>
-        )}
+        </DetailsSection>
+      )}
 
-        {filePreviewIndex !== null && openableFiles.length > 0 && (
-          <AttachmentPreview
-            attachments={openableFiles}
-            startIndex={filePreviewIndex}
-            onClose={() => setFilePreviewIndex(null)}
+      {filePreviewIndex !== null && openableFiles.length > 0 && (
+        <AttachmentPreview
+          attachments={openableFiles}
+          startIndex={filePreviewIndex}
+          onClose={() => setFilePreviewIndex(null)}
+        />
+      )}
+
+      {contact && (
+        <DetailsSection id="notes" title="Notes">
+          <textarea
+            value={notes}
+            onChange={(e) => handleNotesChange(e.target.value)}
+            onBlur={handleNotesBlur}
+            placeholder="Add a note..."
+            rows={3}
+            className="w-full resize-y rounded-md border border-border-primary bg-bg-primary px-2 py-1.5 text-xs text-text-secondary placeholder:text-text-tertiary focus:outline-none focus:ring-1 focus:ring-accent"
           />
-        )}
+        </DetailsSection>
+      )}
 
-        {/* Same-Domain Contacts */}
-        {sameDomainContacts.length > 0 && domain && (
-          <div className="mb-4">
-            <h4 className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-text-tertiary mb-2">
-              <Building2 size={11} />
-              Others at @{domain}
-            </h4>
-            <div className="space-y-1">
+      {sameDomainContacts.length > 0 && domain && (
+        <DetailsSection id="same-domain" title={`Others at @${domain}`} count={sameDomainContacts.length}>
+          <div className="-mx-2">
               {sameDomainContacts.map((c) => (
                 <div
                   key={c.email}
@@ -547,37 +477,9 @@ export function ContactSidebar({ email, name, accountId, threadId, ownAddresses,
                   </div>
                 </div>
               ))}
-            </div>
           </div>
-        )}
-
-        {/* Recent threads */}
-        {recentThreads.length > 0 && (
-          <div>
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-text-tertiary mb-2">
-              Recent Conversations
-            </h4>
-            <div className="space-y-1">
-              {recentThreads.map((thread) => (
-                <button
-                  key={thread.thread_id}
-                  onClick={() => handleThreadClick(thread.thread_id)}
-                  className="w-full text-left px-2 py-1.5 text-xs rounded hover:bg-bg-hover transition-colors group"
-                >
-                  <div className="text-text-secondary group-hover:text-text-primary truncate">
-                    {thread.subject ?? "(No subject)"}
-                  </div>
-                  {thread.last_message_at && (
-                    <div className="text-text-tertiary text-[0.625rem] mt-0.5">
-                      {formatRelativeDate(thread.last_message_at)}
-                    </div>
-                  )}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
+        </DetailsSection>
+      )}
     </div>
   );
 }

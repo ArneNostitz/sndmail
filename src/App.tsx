@@ -422,10 +422,13 @@ export default function App() {
           ui.restoreTimeFormat(savedTimeFormat);
         }
 
-        // Restore task sidebar visibility
-        const savedTaskSidebar = await getSetting("task_sidebar_visible");
-        if (savedTaskSidebar === "true") {
-          ui.setTaskSidebarVisible(true);
+        // Restore which side-panel sections are folded
+        const savedCollapsedDetails = await getSetting("details_collapsed");
+        if (savedCollapsedDetails) {
+          try {
+            const ids: unknown = JSON.parse(savedCollapsedDetails);
+            if (Array.isArray(ids)) ui.setCollapsedDetails(ids.filter((id): id is string => typeof id === "string"));
+          } catch { /* unreadable: keep the default */ }
         }
 
         // Restore sidebar nav config

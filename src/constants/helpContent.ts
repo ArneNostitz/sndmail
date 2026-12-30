@@ -272,7 +272,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         description:
           "Opens every email from a person, from everyone at a host such as acme.com, or from any mix of the two as one long thread, newest first and across all your mailboxes. Their emails start open and your own replies start folded. Trash and spam are left out.",
         tips: [
-          { text: "Open it from the contact sidebar, from \"Earlier with ...\" under a thread, or by right-clicking an email." },
+          { text: "Open it from the side panel, from \"Earlier with ...\" under a thread, or by right-clicking an email." },
           { text: "\"Unfold all\", \"Collapse all\" and \"Unfold sender\" set every email at once." },
           { text: "Add another sender or host at the top to read them together." },
           { text: "Click a subject to open that conversation and reply." },
@@ -299,7 +299,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Download & Quick Look attachments",
         summary: "Save files with one click or preview them instantly.",
         description:
-          "Every attachment — in a message, in the \"Files in this thread\" list, and in the contact sidebar's Shared Files — has a download button. A plain click saves the file straight into your Downloads folder (configurable in Settings), while ⌘-click lets you pick a folder. Clicking the file name opens it in macOS Quick Look; on other platforms (or when Quick Look can't show it) the built-in preview opens instead. Duplicate files in a conversation are collapsed so you only see the latest copy.",
+          "Every attachment — in a message, in the \"Files in this thread\" list, and in the side panel's Shared files — has a download button. A plain click saves the file straight into your Downloads folder (configurable in Settings), while ⌘-click lets you pick a folder. Clicking the file name opens it in macOS Quick Look; on other platforms (or when Quick Look can't show it) the built-in preview opens instead. Duplicate files in a conversation are collapsed so you only see the latest copy.",
         tips: [
           { text: "Click the download icon to save to your Downloads folder." },
           { text: "⌘-click the download icon to choose a different folder." },
@@ -1096,16 +1096,15 @@ export const HELP_CATEGORIES: HelpCategory[] = [
       {
         id: "contact-sidebar",
         icon: Users,
-        title: "Contact sidebar",
-        summary: "View contact details, history, and quick actions.",
+        title: "Side panel",
+        summary: "Contact, tasks, files and history beside an email.",
         description:
-          "Click on a sender's name or avatar to open the contact sidebar. It shows their profile photo (via Gravatar), email address, how often you've emailed them, when you first connected, recent conversation threads, shared attachments, and quick actions (compose new email, copy address). The sidebar gives you context about who you're communicating with without leaving your inbox.",
+          "The button at the right of an email's top bar shows or hides the side panel. It holds everything about the open conversation in one place: who it is with, its tasks, its files, your other conversations with that person, files they sent before, your notes and other people at the same company. Click a heading to fold a section; sndMail remembers which ones you folded.",
         tips: [
-          { text: "Click any sender name or avatar to open the contact sidebar." },
-          { text: "Shows profile photo, email, contact frequency, and first contact date." },
-          { text: "Quick actions: compose new email, copy address." },
-          { text: "Browse recent shared threads and attachments." },
-          { text: "\"Files in this thread\" lists every attachment in the open conversation — preview any file or save them all to a folder at once." },
+          { text: "Drag the panel's left edge to make it wider or narrower." },
+          { text: "Under the name: send an email, copy the address, mark as VIP, add to contacts or edit the name." },
+          { text: "\"Files in this thread\" lists every attachment in the open conversation. Preview any file, or save them all to a folder at once." },
+          { text: "Conversations also opens all emails from the sender or their company." },
           { text: "Add notes about contacts for your own reference." },
         ],
         relatedSettingsTab: "people",
@@ -1219,7 +1218,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         tips: [
           { text: "Go to Tasks page", shortcutId: "nav.goTasks" },
           { text: "Open tasks from the Tasks item in the sidebar." },
-          { text: "Quick-add a task from the input at the bottom of the task sidebar." },
+          { text: "Quick-add a task from the input at the Tasks section of an email's side panel." },
           { text: "The sidebar badge shows your incomplete task count." },
           { text: "Filter tasks by status (all, active, completed) or priority." },
           { text: "Group tasks by priority, due date, or tag." },
@@ -1276,16 +1275,16 @@ export const HELP_CATEGORIES: HelpCategory[] = [
       {
         id: "task-sidebar",
         icon: ListTodo,
-        title: "Task sidebar panel",
-        summary: "View and manage tasks linked to the current thread.",
+        title: "Tasks in the side panel",
+        summary: "See and add tasks beside the open email.",
         description:
-          "Toggle the task sidebar panel from the action bar (ListTodo icon) to see tasks associated with the current email thread. The panel shows linked tasks with their status, priority, and due date. You can quickly add new tasks from the panel, toggle completion, or click through to the full Tasks page. Tasks created via AI extraction are automatically linked to their source thread.",
+          "The side panel beside an email has a Tasks section with everything linked to that conversation. Tick a task off, edit it, or type a new one in the field below the list. Click a task made from the email's text to go to that text.",
         tips: [
-          { text: "Toggle the task panel from the action bar button." },
-          { text: "Quick-add tasks with the input at the bottom of the panel." },
+          { text: "Show or hide the side panel with the button at the right of the email's top bar." },
+          { text: "Type in \"Add a task\" and press Enter to add one to this conversation." },
           { text: "Threads with an open task show a checkbox marker in the email list." },
           { text: "On the Tasks page, selecting a task created from an email opens that email in a reference panel." },
-          { text: "Click 'View all tasks' to go to the full Tasks page." },
+          { text: "The arrow beside the Tasks heading opens the full Tasks page." },
           { text: "AI-extracted tasks are automatically linked to the email." },
         ],
       },
@@ -1361,7 +1360,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Layout customization",
         summary: "Adjust sidebar, reading pane, and list width.",
         description:
-          "Customize your workspace layout: collapse the sidebar to icon-only mode for more screen space, choose the reading pane position (right, bottom, or hidden), drag the divider to resize the email list width, and toggle the contact sidebar. All layout preferences are saved and restored automatically on startup. The sidebar toggle also has a keyboard shortcut for quick access.",
+          "Customize your workspace layout: collapse the sidebar to icon-only mode for more screen space, choose the reading pane position (right, bottom, or hidden), drag the divider to resize the email list width, and toggle the side panel beside an email. All layout preferences are saved and restored automatically on startup. The sidebar toggle also has a keyboard shortcut for quick access.",
         tips: [
           { text: "Toggle sidebar", shortcutId: "app.toggleSidebar" },
           { text: "Collapse sidebar to icons-only for more screen space." },

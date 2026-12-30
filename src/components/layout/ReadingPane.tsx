@@ -6,7 +6,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { ReadingPaneIllustration } from "../ui/illustrations";
 import { ErrorBoundary } from "../ui/ErrorBoundary";
 import { useUIStore } from "@/stores/uiStore";
-import { DetailsPlaceholder } from "../email/ContactSidebar";
+import { DetailsPanel } from "../email/DetailsPanel";
 import { ResizableDetailsPane } from "./ResizableDetailsPane";
 
 export function ReadingPane() {
@@ -43,7 +43,9 @@ export function ReadingPane() {
         </div>
         {contactSidebarVisible && (
           <ResizableDetailsPane>
-            <DetailsPlaceholder onClose={toggleContactSidebar} />
+            <DetailsPanel onClose={toggleContactSidebar}>
+              <p className="px-3 py-4 text-xs leading-5 text-text-tertiary">Select an email to see its tasks, files and contact.</p>
+            </DetailsPanel>
           </ResizableDetailsPane>
         )}
       </div>

@@ -10,7 +10,7 @@ import { deleteConversations } from "@/services/deleteMail";
 import { snoozeThread } from "@/services/snooze/snoozeManager";
 import { SnoozeDialog } from "./SnoozeDialog";
 import { FollowUpDialog } from "./FollowUpDialog";
-import { Archive, Trash2, MailOpen, Mail, Star, Clock, Ban, Pin, MailMinus, BellRing, VolumeX, Reply, ReplyAll, Forward, FolderInput, Tag, Printer, Download, ExternalLink, PanelRightClose, PanelRightOpen, ListTodo, MessagesSquare, MoreHorizontal } from "lucide-react";
+import { Archive, Trash2, MailOpen, Mail, Star, Clock, Ban, Pin, MailMinus, BellRing, VolumeX, Reply, ReplyAll, Forward, FolderInput, Tag, Printer, Download, ExternalLink, PanelRightClose, PanelRightOpen, MessagesSquare, MoreHorizontal } from "lucide-react";
 import type { DbMessage } from "@/services/db/messages";
 import type { ThreadViewMode } from "@/stores/uiStore";
 import { insertFollowUpReminder, getFollowUpForThread, cancelFollowUpForThread } from "@/services/db/followUpReminders";
@@ -24,7 +24,6 @@ interface ActionBarProps {
   noReply?: boolean;
   defaultReplyMode?: "reply" | "replyAll";
   contactSidebarVisible?: boolean;
-  taskSidebarVisible?: boolean;
   onReply?: () => void;
   onReplyAll?: () => void;
   onForward?: () => void;
@@ -32,7 +31,6 @@ interface ActionBarProps {
   onExport?: () => void;
   onPopOut?: () => void;
   onToggleContactSidebar?: () => void;
-  onToggleTaskSidebar?: () => void;
   threadViewMode?: ThreadViewMode;
   onToggleThreadViewMode?: () => void;
 }
@@ -68,7 +66,7 @@ function MoreActionItem({
   );
 }
 
-export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply", contactSidebarVisible, taskSidebarVisible, onReply, onReplyAll, onForward, onPrint, onExport, onPopOut, onToggleContactSidebar, onToggleTaskSidebar, threadViewMode, onToggleThreadViewMode }: ActionBarProps) {
+export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply", contactSidebarVisible, onReply, onReplyAll, onForward, onPrint, onExport, onPopOut, onToggleContactSidebar, threadViewMode, onToggleThreadViewMode }: ActionBarProps) {
   const updateThread = useThreadStore((s) => s.updateThread);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   // Every action here targets the open thread, which in a unified list can
@@ -353,11 +351,19 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
               <MoreActionItem icon={<Printer size={15} />} label="Print" onClick={runMoreAction(() => onPrint?.())} />
               <MoreActionItem icon={<Download size={15} />} label="Export as .eml" onClick={runMoreAction(() => onExport?.())} />
               <MoreActionItem icon={<ExternalLink size={15} />} label="Open in new window" onClick={runMoreAction(() => onPopOut?.())} />
-              <MoreActionItem icon={<ListTodo size={15} />} label={taskSidebarVisible ? "Hide task panel" : "Show task panel"} active={taskSidebarVisible} onClick={runMoreAction(() => onToggleTaskSidebar?.())} />
-              <MoreActionItem icon={contactSidebarVisible ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />} label={contactSidebarVisible ? "Hide contact sidebar" : "Show contact sidebar"} active={contactSidebarVisible} onClick={runMoreAction(() => onToggleContactSidebar?.())} />
             </div>
           )}
         </div>
+        {onToggleContactSidebar && (
+          <Tooltip content={contactSidebarVisible ? "Hide side panel" : "Show side panel"}><Button
+            variant="secondary"
+            iconOnly
+            icon={contactSidebarVisible ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
+            onClick={onToggleContactSidebar}
+            aria-label="Side panel"
+            aria-pressed={!!contactSidebarVisible}
+          /></Tooltip>
+        )}
       </div>
 
       <SnoozeDialog

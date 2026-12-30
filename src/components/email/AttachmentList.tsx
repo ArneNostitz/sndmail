@@ -146,9 +146,11 @@ interface AttachmentListProps {
   referencedCids?: Set<string>;
   /** When set, opening is delegated (the caller renders the shared viewer). */
   onOpenAttachment?: (att: DbAttachment) => void;
+  /** Just the files, without the count and rule above them. */
+  compact?: boolean;
 }
 
-export function AttachmentList({ accountId, attachments, referencedCids, onOpenAttachment }: AttachmentListProps) {
+export function AttachmentList({ accountId, attachments, referencedCids, onOpenAttachment, compact }: AttachmentListProps) {
   const ownViewer = useAttachmentViewer(accountId, attachments, referencedCids);
   const fileAttachments = ownViewer.fileAttachments;
   const handleOpen = onOpenAttachment ?? ownViewer.openAttachment;
@@ -157,10 +159,10 @@ export function AttachmentList({ accountId, attachments, referencedCids, onOpenA
 
   return (
     <>
-      <div className="mt-3 pt-3 border-t border-border-secondary">
-        <div className="text-xs text-text-tertiary mb-2">
+      <div className={compact ? "mt-1" : "mt-3 pt-3 border-t border-border-secondary"}>
+        {!compact && <div className="text-xs text-text-tertiary mb-2">
           {fileAttachments.length} attachment{fileAttachments.length !== 1 ? "s" : ""}
-        </div>
+        </div>}
         <div className="flex flex-wrap gap-2">
           {fileAttachments.map((att) => (
             <div

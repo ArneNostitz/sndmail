@@ -1,18 +1,10 @@
-import { useState, useEffect, useCallback } from "react";
+import { useCallback } from "react";
 import { X, ExternalLink, ListTodo, Sparkles } from "lucide-react";
 import { useTaskStore } from "@/stores/taskStore";
 import { useUIStore } from "@/stores/uiStore";
-import {
-  getTasksForThread,
-  insertTask,
-  completeTask,
-  uncompleteTask,
-  deleteTask as dbDeleteTask,
-  getSubtasks,
-} from "@/services/db/tasks";
-import type { DbTask } from "@/services/db/tasks";
-import { handleRecurringTaskCompletion } from "@/services/tasks/taskManager";
-import { TaskItem } from "./TaskItem";
+import { insertTask } from "@/services/db/tasks";
+import { notifyTasksChanged } from "@/services/tasks/taskSource";
+import { ThreadTaskList } from "./ThreadTaskList";
 import { TaskQuickAdd } from "./TaskQuickAdd";
 import { navigateToLabel } from "@/router/navigate";
 
@@ -24,16 +16,7 @@ interface TaskSidebarProps {
 
 export function TaskSidebar({ accountId, threadId }: TaskSidebarProps) {
   const threadTasks = useTaskStore((s) => s.threadTasks);
-  const setThreadTasks = useTaskStore((s) => s.setThreadTasks);
   const toggleTaskSidebar = useUIStore((s) => s.toggleTaskSidebar);
-
-  useEffect(() => {
-    let cancelled = false;
-    getTasksForThread(accountId, threadId).then((tasks) => {
-      if (!cancelled) setThreadTasks(tasks);
-    });
-    return () => { cancelled = true; };
-  }, [accountId, threadId, setThreadTasks]);
 
   const handleAddTask = useCallback(async (title: string) => {
     await insertTask({
@@ -42,58 +25,11 @@ export function TaskSidebar({ accountId, threadId }: TaskSidebarProps) {
       threadId,
       threadAccountId: accountId,
     });
-    // Refresh
-    const tasks = await getTasksForThread(accountId, threadId);
-    setThreadTasks(tasks);
     useTaskStore.getState().setIncompleteCount(
       useTaskStore.getState().incompleteCount + 1,
     );
-  }, [accountId, threadId, setThreadTasks]);
-
-  const handleToggleComplete = useCallback(async (id: string, completed: boolean) => {
-    if (completed) {
-      const task = threadTasks.find((t) => t.id === id);
-      if (task?.recurrence_rule) {
-        await handleRecurringTaskCompletion(id);
-      } else {
-        await completeTask(id);
-      }
-    } else {
-      await uncompleteTask(id);
-    }
-    const tasks = await getTasksForThread(accountId, threadId);
-    setThreadTasks(tasks);
-    // Update count
-    const { getIncompleteTaskCount } = await import("@/services/db/tasks");
-    const count = await getIncompleteTaskCount(accountId);
-    useTaskStore.getState().setIncompleteCount(count);
-  }, [accountId, threadId, setThreadTasks, threadTasks]);
-
-  const handleDelete = useCallback(async (id: string) => {
-    await dbDeleteTask(id);
-    const tasks = await getTasksForThread(accountId, threadId);
-    setThreadTasks(tasks);
-    const { getIncompleteTaskCount } = await import("@/services/db/tasks");
-    const count = await getIncompleteTaskCount(accountId);
-    useTaskStore.getState().setIncompleteCount(count);
-  }, [accountId, threadId, setThreadTasks]);
-
-  // Load subtasks for each task
-  const [subtaskMap, setSubtaskMap] = useState<Record<string, DbTask[]>>({});
-
-  useEffect(() => {
-    let cancelled = false;
-    async function loadSubtasks() {
-      const map: Record<string, DbTask[]> = {};
-      for (const task of threadTasks) {
-        const subs = await getSubtasks(task.id);
-        if (subs.length > 0) map[task.id] = subs;
-      }
-      if (!cancelled) setSubtaskMap(map);
-    }
-    loadSubtasks();
-    return () => { cancelled = true; };
-  }, [threadTasks]);
+    notifyTasksChanged();
+  }, [accountId, threadId]);
 
   return (
     <aside
@@ -138,20 +74,10 @@ export function TaskSidebar({ accountId, threadId }: TaskSidebarProps) {
               <Sparkles size={19} />
             </span>
             <p className="text-sm font-medium text-text-primary">Nothing to hold onto yet</p>
-            <p className="mt-1 max-w-52 text-xs leading-5 text-text-tertiary">Add the next small step, or extract tasks from the message toolbar.</p>
+            <p className="mt-1 max-w-52 text-xs leading-5 text-text-tertiary">Select text in the email to make a task from it, or add one below.</p>
           </div>
         ) : (
-          <div className="space-y-1.5">
-            {threadTasks.map((task) => (
-              <TaskItem
-                key={task.id}
-                task={task}
-                subtasks={subtaskMap[task.id]}
-                onToggleComplete={handleToggleComplete}
-                onDelete={handleDelete}
-              />
-            ))}
-          </div>
+          <ThreadTaskList accountId={accountId} />
         )}
       </div>
 

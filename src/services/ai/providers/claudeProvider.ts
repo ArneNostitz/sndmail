@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type { AiProviderClient, AiCompletionRequest } from "../types";
+import { AiError } from "../errors";
+import { DEFAULT_MAX_TOKENS, type AiProviderClient, type AiCompletionRequest } from "../types";
 import { createProviderFactory } from "../providerFactory";
 
 const factory = createProviderFactory(
@@ -13,20 +14,28 @@ export function createClaudeProvider(apiKey: string, model: string): AiProviderC
     async complete(req: AiCompletionRequest): Promise<string> {
       const response = await client.messages.create({
         model,
-        max_tokens: req.maxTokens ?? 1024,
+        max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
         system: req.systemPrompt,
         messages: [{ role: "user", content: req.userContent }],
       });
 
-      const textBlock = response.content.find((b) => b.type === "text");
-      return textBlock?.text ?? "";
+      if (response.stop_reason === "refusal") {
+        throw new AiError("REFUSED", "The AI declined to answer this request");
+      }
+      const text = response.content
+        .map((block) => (block.type === "text" ? block.text : ""))
+        .join("");
+      if (!text && response.stop_reason === "max_tokens") {
+        throw new AiError("TRUNCATED", "The AI ran out of room before it could answer");
+      }
+      return text;
     },
 
     async testConnection(): Promise<boolean> {
       try {
         await client.messages.create({
           model,
-          max_tokens: 10,
+          max_tokens: 1024,
           messages: [{ role: "user", content: "Say hi" }],
         });
         return true;

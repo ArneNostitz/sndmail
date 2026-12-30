@@ -12,5 +12,14 @@
     -->
     <key>NSUserNotificationAlertStyle</key>
     <string>alert</string>
+
+    <!-- Shown by macOS when task sync first asks. The first key is read from
+         macOS 14 on, the second before that. -->
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>sndMail keeps your tasks in step with a list in Reminders.</string>
+    <key>NSRemindersUsageDescription</key>
+    <string>sndMail keeps your tasks in step with a list in Reminders.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>sndMail keeps your tasks in step with a project in Things.</string>
 </dict>
 </plist>

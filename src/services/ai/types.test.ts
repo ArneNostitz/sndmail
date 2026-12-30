@@ -12,6 +12,12 @@ describe("resolveModelId", () => {
     expect(resolveModelId("gemini-2.5-pro-preview-05-06")).toBe("gemini-3.1-pro-preview");
   });
 
+  it("maps the Claude and GPT ids that no longer answer", () => {
+    expect(resolveModelId("claude-sonnet-4-20250514")).toBe("claude-sonnet-5-6");
+    expect(resolveModelId("claude-opus-4-20250514")).toBe("claude-opus-5-6");
+    expect(resolveModelId("gpt-4o-mini")).toBe("gpt-6-luna");
+  });
+
   it("never points a retired id at another retired id", () => {
     for (const replacement of Object.values(RETIRED_MODELS)) {
       expect(RETIRED_MODELS[replacement]).toBeUndefined();

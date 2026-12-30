@@ -116,6 +116,7 @@ describe("choosing a backend", () => {
     await settle();
     expect(mockShowNative).not.toHaveBeenCalled();
     expect(mockSendPlugin).not.toHaveBeenCalled();
+    expect(mockReportError).not.toHaveBeenCalled();
   });
 
   it("does not warn that mail alerts are broken when the worker owns them", async () => {
@@ -288,5 +289,16 @@ describe("what gets sent", () => {
     expect(mockShowNative).toHaveBeenCalledWith(
       expect.objectContaining({ categoryId: "otp-code", context: { code: "123456" } }),
     );
+  });
+
+  it("asks macOS again, so allowing notifications in System Settings needs no restart", async () => {
+    nativeGranted = false;
+    await initNotifications();
+    expect(await sendTestNotification()).toBe("off");
+    expect(mockShowNative).not.toHaveBeenCalled();
+
+    nativeGranted = true;
+    expect(await sendTestNotification()).toBe("native");
+    expect(mockShowNative).toHaveBeenCalledTimes(1);
   });
 });

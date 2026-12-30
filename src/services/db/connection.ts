@@ -37,47 +37,29 @@ export function buildDynamicUpdate(
   };
 }
 
-/**
- * Simple async mutex to prevent concurrent SQLite transactions.
- * SQLite only supports one writer at a time; overlapping BEGIN/COMMIT/ROLLBACK
- * on the same connection causes "cannot start a transaction within a transaction"
- * or "database is locked" errors.
- */
-let txQueue: Promise<void> = Promise.resolve();
+let writeQueue: Promise<void> = Promise.resolve();
 
-export async function withTransaction(fn: (db: Database) => Promise<void>): Promise<void> {
-  // Queue this transaction behind any currently-running one.
-  // This serialises all transactions without blocking non-transactional reads.
-  const prev = txQueue;
+/**
+ * Run a group of writes without another such group interleaving with it.
+ *
+ * This is not a transaction. The SQL plugin runs every `execute()` on whichever
+ * pooled connection is free, so BEGIN and COMMIT can land on different ones:
+ * "no transaction is active", or an open transaction that keeps the database
+ * locked. An error or a quit leaves the earlier writes in place, so callers
+ * order them such that the next run repairs what is left.
+ */
+export async function withWriteLock(fn: (db: Database) => Promise<void>): Promise<void> {
+  const prev = writeQueue;
   let resolve!: () => void;
-  txQueue = new Promise<void>((r) => {
+  writeQueue = new Promise<void>((r) => {
     resolve = r;
   });
 
   try {
-    await prev; // wait for previous transaction to finish
-  } catch {
-    // previous transaction errored — that's fine, we can still proceed
-  }
-
-  const database = await getDb();
-  try {
-    await database.execute("BEGIN TRANSACTION", []);
-    try {
-      await fn(database);
-      await database.execute("COMMIT", []);
-    } catch (err) {
-      // SQLite may auto-rollback on certain errors — guard against
-      // "cannot rollback - no transaction is active"
-      try {
-        await database.execute("ROLLBACK", []);
-      } catch {
-        // ROLLBACK failed (already rolled back) — safe to ignore
-      }
-      throw err;
-    }
+    await prev; // never rejects: every holder only resolves
+    await fn(await getDb());
   } finally {
-    resolve(); // always unblock the next queued transaction
+    resolve();
   }
 }
 

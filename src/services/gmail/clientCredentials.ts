@@ -42,3 +42,17 @@ export function validateClientSecret(raw: string): string | null {
   }
   return null;
 }
+
+/** Read the JSON file Google offers when a client is created. Null when it is not one. */
+export function parseClientFile(text: string): { clientId: string; clientSecret: string } | null {
+  try {
+    const file = JSON.parse(text) as Record<string, { client_id?: unknown; client_secret?: unknown } | undefined>;
+    const client = file.installed ?? file.web;
+    const { client_id: clientId, client_secret: clientSecret } = client ?? {};
+    if (typeof clientId !== "string" || typeof clientSecret !== "string") return null;
+    if (validateClientId(clientId) || validateClientSecret(clientSecret)) return null;
+    return { clientId, clientSecret };
+  } catch {
+    return null;
+  }
+}

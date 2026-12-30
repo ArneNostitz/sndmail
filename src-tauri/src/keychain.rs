@@ -11,8 +11,7 @@
 
 use keyring::Entry;
 
-const SERVICE: &str = "com.anydaysomething.sndmail";
-const ACCOUNT: &str = "db-encryption-key";
+use crate::credentials::{KEYCHAIN_ACCOUNT as ACCOUNT, KEYCHAIN_SERVICE as SERVICE};
 
 fn entry() -> Result<Entry, String> {
     Entry::new(SERVICE, ACCOUNT).map_err(|e| format!("Keychain unavailable: {e}"))

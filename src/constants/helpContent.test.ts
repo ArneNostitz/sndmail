@@ -7,8 +7,8 @@ import {
 } from "./helpContent";
 
 const VALID_SETTINGS_TABS = [
-  "general", "notifications", "composing", "mail-rules", "people",
-  "plugins", "accounts", "shortcuts", "ai", "semantic-search", "about",
+  "general", "notifications", "composing", "mail-rules", "tasks", "people",
+  "accounts", "shortcuts", "ai", "about",
 ];
 
 describe("helpContent", () => {

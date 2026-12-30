@@ -1,4 +1,5 @@
 import type { DbMessage } from "@/services/db/messages";
+import { isSentByMe } from "@/services/accounts/sentByMe";
 import { createMailLink } from "@/utils/mailLink";
 import { normalizeEmail } from "@/utils/emailUtils";
 
@@ -15,7 +16,7 @@ export function createListMessageLink(
     .sort((a, b) => b.date - a.date || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
   const own = new Set(ownAddresses.map(normalizeEmail));
   const target = activeLabel === "inbox"
-    ? ordered.find((message) => !message.from_address || !own.has(normalizeEmail(message.from_address))) ?? ordered[0]
+    ? ordered.find((message) => !isSentByMe(message, own)) ?? ordered[0]
     : ordered[0];
   return target ? createMailLink({ accountId, threadId, messageId: target.id }) : null;
 }

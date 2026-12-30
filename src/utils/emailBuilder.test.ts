@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildRawEmail } from "./emailBuilder";
+import { buildRawEmail, readBuiltEmail } from "./emailBuilder";
 
 describe("emailBuilder", () => {
   it("builds a basic email", () => {
@@ -23,8 +23,65 @@ describe("emailBuilder", () => {
     expect(decoded).toContain("Subject: Test Subject");
     expect(decoded).toContain("MIME-Version: 1.0");
     expect(decoded).toContain("multipart/alternative");
-    expect(decoded).toContain("Content-Transfer-Encoding: 8bit");
+    expect(decoded).toContain("Content-Transfer-Encoding: quoted-printable");
     expect(decoded).toContain("<p>Hello World</p>");
+  });
+
+  const build = (over: Partial<Parameters<typeof buildRawEmail>[0]> = {}) =>
+    decodeBase64Url(
+      buildRawEmail({
+        from: "sender@example.com",
+        to: ["to@example.com"],
+        subject: "Test",
+        htmlBody: "<p>Hi</p>",
+        ...over,
+      }),
+    );
+
+  it("sends long non-ASCII bodies as quoted-printable in short CRLF lines", () => {
+    const htmlBody = `<p>${"Grüße = 你好 ".repeat(200)}</p>\n<p>trailing </p> \nend`;
+    const decoded = build({ htmlBody });
+
+    for (const line of decoded.slice(decoded.indexOf("\r\n\r\n")).split("\r\n")) {
+      expect(line.length).toBeLessThanOrEqual(76);
+      expect(line).toMatch(/^[\x20-\x7e]*$/);
+    }
+    expect(decoded.replace(/\r\n/g, "")).not.toContain("\n");
+    expect(readBuiltEmail(decoded).bodyHtml).toBe(htmlBody.replace(/\n/g, "\r\n"));
+    expect(readBuiltEmail(decoded).bodyText).toContain("Grüße = 你好");
+  });
+
+  it.each([
+    ["Jane Doe", "From: Jane Doe <sender@example.com>"],
+    ['Doe, Jane "JD"', 'From: "Doe, Jane \\"JD\\"" <sender@example.com>'],
+    ["Jürgen Müller", "From: =?UTF-8?B?"],
+  ])("puts the display name %s in From", (fromName, header) => {
+    const decoded = build({ fromName, requestReadReceipt: true });
+    expect(decoded).toContain(header);
+    expect(decoded).toContain("Disposition-Notification-To: sender@example.com");
+    expect(readBuiltEmail(decoded)).toMatchObject({ fromName, fromAddress: "sender@example.com" });
+  });
+
+  it("folds long headers", () => {
+    const to = Array.from({ length: 80 }, (_, i) => `recipient${i}@example.com`);
+    const references = Array.from({ length: 60 }, (_, i) => `<message-${i}@example.com>`).join(" ");
+    const decoded = build({ to, references });
+    const head = decoded.slice(0, decoded.indexOf("\r\n\r\n"));
+
+    for (const line of head.split("\r\n")) expect(line.length).toBeLessThanOrEqual(100);
+    const unfolded = head.replace(/\r\n(?= )/g, "");
+    expect(unfolded).toContain(`To: ${to.join(", ")}\r\n`);
+    expect(unfolded).toContain(`References: ${references}\r\n`);
+  });
+
+  it("encodes a non-ASCII attachment name, with an ASCII fallback", () => {
+    const decoded = build({
+      attachments: [{ filename: "Übersicht (1).pdf", mimeType: "application/pdf", content: "A".repeat(400) }],
+    });
+    expect(decoded).toContain("filename*=UTF-8''%C3%9Cbersicht%20%281%29.pdf;");
+    expect(decoded).toContain('filename="_bersicht (1).pdf"');
+    expect(decoded).toMatch(/^[\x00-\x7f]*$/);
+    for (const line of decoded.split("\r\n")) expect(line.length).toBeLessThanOrEqual(100);
   });
 
   it("includes Date and Message-ID headers", () => {

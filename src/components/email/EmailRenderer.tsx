@@ -1,13 +1,23 @@
 import { useRef, useCallback, useLayoutEffect, useMemo, useState, useEffect } from "react";
 import { ImageOff } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { stripRemoteImages, hasBlockedImages } from "@/utils/imageBlocker";
+import { stripRemoteImages, hasRemoteImages } from "@/utils/imageBlocker";
 import { addToAllowlist } from "@/services/db/imageAllowlist";
 import { sanitizeHtml } from "@/utils/sanitize";
 import { linkifyPlainText } from "@/utils/linkify";
 import { useUIStore } from "@/stores/uiStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
+import { useTaskStore } from "@/stores/taskStore";
+import { watchAltKey } from "@/hooks/useAltKey";
+import { SHOW_TODO_EVENT, todoMarksForMessage } from "@/services/tasks/taskSource";
+import {
+  TODO_MARK_ATTR,
+  applyTodoMarks,
+  captureTextAnchor,
+  clearTodoMarks,
+  type TextAnchor,
+} from "@/utils/textAnchor";
 import { reportError, notify } from "@/stores/toastStore";
 import { LinkConfirmDialog } from "./LinkConfirmDialog";
 import { EmailDataActionMenu } from "./EmailDataActionMenu";
@@ -32,12 +42,18 @@ import {
   registerEmailNavigationHandler,
 } from "@/services/links/emailNavigation";
 import { highlightSearchTerms } from "@/utils/searchHighlight";
-import { EMAIL_FRAME_CSP, EMAIL_FRAME_SANDBOX } from "@/utils/emailFramePolicy";
+import { fitEmailPadding } from "@/utils/emailBleed";
+import { EMAIL_FRAME_CSP, EMAIL_FRAME_CSP_BLOCKED, EMAIL_FRAME_SANDBOX } from "@/utils/emailFramePolicy";
 
 export interface EmailSelectionRequest {
   position: { x: number; y: number };
   text: string;
   contextMenu?: boolean;
+  /**
+   * Describes the selected text so it can be found again. A function because
+   * it reads the whole body, and this request is made on every step of a drag.
+   */
+  getAnchor?: () => TextAnchor | null;
 }
 
 /**
@@ -70,6 +86,44 @@ function findAnalysis(
   return scanResult.links.find((l) => normalise(l.url) === target) ?? null;
 }
 
+/**
+ * One look for every bubble. Whatever font, size and colour a mail client
+ * wrote into the message is overruled, so an Outlook reply and a phone reply
+ * read the same, and black text never lands on a coloured bubble.
+ */
+function bubbleStyles(mine: boolean, isDark: boolean): string {
+  return `
+    body {
+      box-sizing: border-box;
+      width: fit-content;
+      max-width: 100%;
+      padding: 9px 14px;
+      line-height: 1.45;
+      color: ${mine ? "#ffffff" : isDark ? "#f4f4f5" : "#18181b"};
+      background: transparent;
+    }
+    body * {
+      max-width: 100% !important;
+      font-family: inherit !important;
+      font-size: inherit !important;
+      line-height: inherit !important;
+      color: inherit !important;
+    }
+    body *:not(mark) { background: transparent !important; }
+    div, p { width: auto !important; min-width: 0 !important; }
+    [style*="nowrap"] { white-space: normal !important; }
+    pre, code { white-space: pre-wrap !important; }
+    p { margin: 0 !important; }
+    * + p, p + * { margin-top: 0.6em !important; }
+    p.MsoNormal { margin: 0 !important; }
+    ul, ol { margin: 0.3em 0; padding-left: 1.4em; }
+    a { ${mine || isDark ? "" : "color: #2563eb !important;"} text-decoration: underline; text-underline-offset: 2px; }
+    /* A hint under the link would be cut off by the bubble's edge */
+    a[data-sndmail-tooltip]::after { display: none !important; }
+    mark[data-sndmail-search-match="true"] { color: #18181b !important; }
+  `;
+}
+
 interface EmailRendererProps {
   html: string | null;
   text: string | null;
@@ -85,6 +139,21 @@ interface EmailRendererProps {
   highlightTerms?: readonly string[];
   /** Lets the surrounding message offer sndmail actions for selected email text. */
   onSelectionContextMenu?: (request: EmailSelectionRequest) => void;
+  /** Run the body across the message's own 1rem side padding, edge to edge. */
+  fullBleed?: boolean;
+  /** Set for a chat bubble: plain text in the bubble's colours, as wide as its words. */
+  bubble?: ChatBubble;
+}
+
+export interface ChatBubble {
+  mine: boolean;
+  /** The column the bubble sits in, which limits how wide it may grow. */
+  lane: React.RefObject<HTMLElement | null>;
+}
+
+/** Widest a bubble gets: always short of the column, and still a readable line. */
+export function bubbleMaxWidth(laneWidth: number): number {
+  return Math.min(Math.round(laneWidth * 0.8), 680);
 }
 
 export function EmailRenderer({
@@ -99,6 +168,8 @@ export function EmailRenderer({
   scanResult,
   highlightTerms,
   onSelectionContextMenu,
+  fullBleed = false,
+  bubble,
 }: EmailRendererProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const observerRef = useRef<ResizeObserver | null>(null);
@@ -122,6 +193,19 @@ export function EmailRenderer({
   useEffect(() => {
     selectionContextMenuRef.current = onSelectionContextMenu;
   }, [onSelectionContextMenu]);
+
+  // Tasks made from this message's text, marked in the body. In a ref for the
+  // same reason as the scan: a new task must not rewrite the document.
+  const threadTasks = useTaskStore((s) => s.threadTasks);
+  const todos = useMemo(
+    () => todoMarksForMessage(threadTasks, accountId, messageId),
+    [threadTasks, accountId, messageId],
+  );
+  const todosKey = todos.map((todo) => `${todo.id}:${todo.done}`).join();
+  const todosRef = useRef(todos);
+  useLayoutEffect(() => {
+    todosRef.current = todos;
+  }, [todos]);
 
   // Held in a ref so a scan arriving after render does not force the iframe
   // document to be rewritten (which would reset scroll position and images).
@@ -213,7 +297,7 @@ export function EmailRenderer({
 
   const blocked = useMemo(() => {
     if (!shouldBlock || !sanitizedBody) return false;
-    return hasBlockedImages(stripRemoteImages(sanitizedBody));
+    return hasRemoteImages(sanitizedBody);
   }, [shouldBlock, sanitizedBody]);
 
   const openExternal = useCallback((url: string) => {
@@ -269,6 +353,9 @@ export function EmailRenderer({
     confirm: setPendingLink,
   }), [rendererId, runNavigationAction, showDataActions]);
 
+  const bubbleMine = bubble?.mine;
+  const laneRef = bubble?.lane;
+
   // Write content directly into iframe document — synchronous, no srcDoc async parsing
   useLayoutEffect(() => {
     const iframe = iframeRef.current;
@@ -284,8 +371,26 @@ export function EmailRenderer({
 
     const applyHeight = (activeDocument: Document) => {
       if (!activeDocument.body) return;
+      if (laneRef) {
+        // Measured at the widest it may be, then drawn in to the text. Both in
+        // one go, so the wide state is never painted.
+        const max = bubbleMaxWidth(laneRef.current?.clientWidth ?? 0);
+        if (max > 0) {
+          iframe.style.width = `${max}px`;
+          const width = Math.ceil(activeDocument.body.getBoundingClientRect().width);
+          if (width > 0) iframe.style.width = `${Math.min(width, max)}px`;
+        }
+      } else {
+        iframe.style.removeProperty("width");
+        fitEmailPadding(activeDocument);
+      }
       const h = activeDocument.body.scrollHeight;
       if (h > 0) iframe.style.height = h + "px";
+    };
+
+    const anchorReader = (range: Range) => () => {
+      const body = iframe.contentDocument?.body;
+      return body ? captureTextAnchor(body, range) : null;
     };
 
     const showSelectionActions = (event?: Event): boolean => {
@@ -313,6 +418,7 @@ export function EmailRenderer({
         },
         text: selectedText,
         ...(event?.type === "contextmenu" ? { contextMenu: true } : {}),
+        ...(range ? { getAnchor: anchorReader(range.cloneRange()) } : {}),
       });
       return true;
     };
@@ -340,7 +446,29 @@ export function EmailRenderer({
       if (event.key !== "Escape") return;
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     };
+    const todoAt = (target: EventTarget | null): string | null =>
+      (target as Element | null)?.closest?.(`mark[${TODO_MARK_ATTR}]`)?.getAttribute(TODO_MARK_ATTR) ?? null;
+    let hoveredTodo: string | null = null;
+    const setHoveredTodo = (id: string | null) => {
+      if (id === hoveredTodo) return;
+      hoveredTodo = id;
+      useTaskStore.getState().setHoveredTaskId(id);
+    };
+    const handleMouseOver = (event: MouseEvent) => setHoveredTodo(todoAt(event.target));
+    const handleMouseOut = (event: MouseEvent) => setHoveredTodo(todoAt(event.relatedTarget));
+    const handleClick = (event: MouseEvent) => {
+      const id = todoAt(event.target);
+      // A link stays a link, and finishing a selection is not a click
+      if (!id || (event.target as Element).closest("a") || iframe.contentDocument?.getSelection()?.toString()) return;
+      useTaskStore.getState().setSelectedTaskId(id);
+      window.dispatchEvent(new CustomEvent(SHOW_TODO_EVENT));
+    };
+    let unwatchAltKey: (() => void) | undefined;
     const unbindDocument = () => {
+      unwatchAltKey?.();
+      boundDocument?.removeEventListener("mouseover", handleMouseOver);
+      boundDocument?.removeEventListener("mouseout", handleMouseOut);
+      boundDocument?.removeEventListener("click", handleClick);
       boundDocument?.removeEventListener("contextmenu", handleSelectionContextMenu);
       boundDocument?.removeEventListener("mouseup", showSelectionActions);
       boundDocument?.removeEventListener("selectionchange", showSelectionActions);
@@ -353,11 +481,16 @@ export function EmailRenderer({
       if (!activeDocument?.body) return;
       unbindDocument();
       boundDocument = activeDocument;
+      unwatchAltKey = watchAltKey(activeDocument);
       activeDocument.addEventListener("contextmenu", handleSelectionContextMenu);
       activeDocument.addEventListener("mouseup", showSelectionActions);
       activeDocument.addEventListener("selectionchange", showSelectionActions);
       activeDocument.addEventListener("mousedown", handlePointerDown);
       activeDocument.addEventListener("keydown", handleKeyDown);
+      activeDocument.addEventListener("mouseover", handleMouseOver);
+      activeDocument.addEventListener("mouseout", handleMouseOut);
+      activeDocument.addEventListener("click", handleClick);
+      clearTodoMarks(activeDocument.body);
       highlightSearchTerms(activeDocument.body, highlightTerms ?? []);
       decorateEmailData(activeDocument);
       const actions = instrumentEmailActions(activeDocument, rendererId);
@@ -366,12 +499,14 @@ export function EmailRenderer({
       } else if (!activeDocument.querySelector("[data-sndmail-action-id]")) {
         navigationActionsRef.current.clear();
       }
+      applyTodoMarks(activeDocument.body, todosRef.current);
       observerRef.current?.disconnect();
       const resizeObserver = new ResizeObserver(() => {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = requestAnimationFrame(() => applyHeight(activeDocument));
       });
       resizeObserver.observe(activeDocument.body);
+      if (laneRef?.current) resizeObserver.observe(laneRef.current);
       observerRef.current = resizeObserver;
       applyHeight(activeDocument);
     };
@@ -384,11 +519,14 @@ export function EmailRenderer({
     // Plain text: blend with app theme (dark text on light bg, light text on dark bg)
     // HTML emails: always render on a light background since senders design for white/light
     const plainTextDark = isDark && isPlainText;
-    const htmlDark = isDark && !isPlainText;
+    const htmlDark = isDark && !isPlainText && bubbleMine === undefined;
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--color-accent").trim() || "#6366f1";
+    // On the user's own bubble the accent is the background
+    const markColor = bubbleMine ? "#ffffff" : accent;
     doc.write(`<!DOCTYPE html>
 <html>
 <head>
-  <meta http-equiv="Content-Security-Policy" content="${EMAIL_FRAME_CSP}">
+  <meta http-equiv="Content-Security-Policy" content="${shouldBlock ? EMAIL_FRAME_CSP_BLOCKED : EMAIL_FRAME_CSP}">
   <style>
     body {
       margin: 0;
@@ -445,6 +583,20 @@ export function EmailRenderer({
       border-radius: 2px;
       padding: 0 1px;
     }
+    mark[${TODO_MARK_ATTR}] {
+      background: color-mix(in srgb, ${markColor} 14%, transparent);
+      box-shadow: inset 0 -2px 0 color-mix(in srgb, ${markColor} 55%, transparent);
+      color: inherit;
+      cursor: pointer;
+    }
+    mark[${TODO_MARK_ATTR}][data-done] {
+      background: transparent;
+      box-shadow: inset 0 -1px 0 color-mix(in srgb, ${markColor} 35%, transparent);
+    }
+    mark[${TODO_MARK_ATTR}][data-active] {
+      background: color-mix(in srgb, ${markColor} 32%, transparent);
+    }
+    ${bubbleMine === undefined ? "" : bubbleStyles(bubbleMine, isDark)}
   </style>
 </head>
 <body>${bodyHtml}</body>
@@ -460,7 +612,20 @@ export function EmailRenderer({
       cancelAnimationFrame(rafRef.current);
       cancelAnimationFrame(bindRaf);
     };
-  }, [bodyHtml, isDark, isPlainText, rendererId, highlightKey]);
+  }, [bodyHtml, isDark, isPlainText, rendererId, highlightKey, shouldBlock, bubbleMine, laneRef]);
+
+  // A task made, finished or deleted while the message is open
+  const appliedTodosKeyRef = useRef(todosKey);
+  useEffect(() => {
+    if (appliedTodosKeyRef.current === todosKey) return;
+    appliedTodosKeyRef.current = todosKey;
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc?.body) return;
+    // Marking the selected text moves the selection's ends, which reads as a
+    // new selection and would offer to make the same task again
+    doc.getSelection()?.removeAllRanges();
+    applyTodoMarks(doc.body, todosRef.current);
+  }, [todosKey]);
 
   const handleLoadImages = useCallback(() => {
     setOverrideShow(true);
@@ -575,9 +740,12 @@ export function EmailRenderer({
         </div>
       )}
       <iframe
+        // A document keeps every CSP it was ever given, across doc.open() too:
+        // loading images needs a new frame, not a rewritten one
+        key={shouldBlock ? "blocked" : "open"}
         ref={iframeRef}
         sandbox={EMAIL_FRAME_SANDBOX}
-        className={`w-full border-0 ${isDark && !isPlainText ? "rounded-md" : ""}`}
+        className={`border-0 ${bubble ? "block" : fullBleed ? "-mx-4 w-[calc(100%+2rem)] max-w-none" : `w-full ${isDark && !isPlainText ? "rounded-md" : ""}`}`}
         style={{ overflow: "hidden" }}
         title="Email content"
       />

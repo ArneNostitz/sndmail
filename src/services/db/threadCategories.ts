@@ -67,21 +67,13 @@ export async function getCategoriesForThreads(
 ): Promise<Map<string, string>> {
   if (threadIds.length === 0) return new Map();
   const db = await getDb();
-  // Query in batches to avoid too many params
-  const map = new Map<string, string>();
-  const batchSize = 100;
-  for (let i = 0; i < threadIds.length; i += batchSize) {
-    const batch = threadIds.slice(i, i + batchSize);
-    const placeholders = batch.map((_, idx) => `$${idx + 2}`).join(",");
-    const rows = await db.select<DbThreadCategory[]>(
-      `SELECT thread_id, category FROM thread_categories WHERE account_id = $1 AND thread_id IN (${placeholders})`,
-      [accountId, ...batch],
-    );
-    for (const row of rows) {
-      map.set(row.thread_id, row.category);
-    }
-  }
-  return map;
+  // One JSON parameter: a list can hold more ids than SQLite takes parameters
+  const rows = await db.select<DbThreadCategory[]>(
+    `SELECT thread_id, category FROM thread_categories
+     WHERE account_id = $1 AND thread_id IN (SELECT value FROM json_each($2))`,
+    [accountId, JSON.stringify(threadIds)],
+  );
+  return new Map(rows.map((row) => [row.thread_id, row.category]));
 }
 
 export async function setThreadCategory(

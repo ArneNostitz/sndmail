@@ -102,6 +102,23 @@ export async function findSpecialFolder(
 }
 
 /**
+ * The server folder path for a move destination given as a label id
+ * ("folder-Projects", "archive"). Anything that is no folder label is taken to
+ * be a path already.
+ */
+export async function resolveFolderPath(
+  accountId: string,
+  labelIdOrPath: string,
+): Promise<string> {
+  const db = await getDb();
+  const rows = await db.select<{ imap_folder_path: string | null }[]>(
+    "SELECT imap_folder_path FROM labels WHERE account_id = $1 AND id = $2 LIMIT 1",
+    [accountId, labelIdOrPath],
+  );
+  return rows[0]?.imap_folder_path ?? labelIdOrPath;
+}
+
+/**
  * Map DB security values to ImapConfig/SmtpConfig security types.
  * DB stores 'ssl'/'starttls'/'none', but configs use 'tls'/'starttls'/'none'.
  */

@@ -2,15 +2,20 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { MoveToFolderDialog } from "./MoveToFolderDialog";
 
+const mockProvider = vi.hoisted(() => ({ current: "gmail_api" }));
+
 // Mock dependencies
-vi.mock("@/stores/labelStore", () => ({
-  useLabelStore: vi.fn((selector: (s: { labels: { id: string; name: string; accountId: string; type: string; colorBg: string | null; colorFg: string | null; sortOrder: number }[] }) => unknown) =>
+vi.mock("@/stores/labelStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/labelStore")>()),
+  useLabelStore: vi.fn((selector: (s: { labelsByAccount: Record<string, { id: string; name: string; accountId: string; type: string; colorBg: string | null; colorFg: string | null; sortOrder: number }[]> }) => unknown) =>
     selector({
-      labels: [
+      labelsByAccount: { "acc-1": [
         { id: "label-1", name: "Work", accountId: "acc-1", type: "user", colorBg: null, colorFg: null, sortOrder: 0 },
         { id: "label-2", name: "Personal", accountId: "acc-1", type: "user", colorBg: null, colorFg: null, sortOrder: 1 },
         { id: "label-3", name: "Finance", accountId: "acc-1", type: "user", colorBg: null, colorFg: null, sortOrder: 2 },
-      ],
+      ], "acc-2": [
+        { id: "label-1", name: "Holidays", accountId: "acc-2", type: "user", colorBg: null, colorFg: null, sortOrder: 0 },
+      ] },
     }),
   ),
 }));
@@ -19,7 +24,7 @@ vi.mock("@/stores/accountStore", () => ({
   useAccountStore: vi.fn((selector: (s: { activeAccountId: string; accounts: { id: string; provider?: string }[] }) => unknown) =>
     selector({
       activeAccountId: "acc-1",
-      accounts: [{ id: "acc-1", provider: "gmail_api" }],
+      accounts: [{ id: "acc-1", provider: mockProvider.current }],
     }),
   ),
 }));
@@ -29,7 +34,11 @@ vi.mock("@/stores/threadStore", () => ({
     vi.fn(() => ({})),
     {
       getState: () => ({
-        threads: [{ id: "thread-1", accountId: "acc-1", labelIds: ["INBOX"] }],
+        threadMap: new Map([
+          ["thread-1", { id: "thread-1", accountId: "acc-1", labelIds: ["INBOX"] }],
+          ["thread-2", { id: "thread-2", accountId: "acc-2", labelIds: ["INBOX"] }],
+        ]),
+        cachedThreads: new Map(),
         beginThreadRemoval: vi.fn(),
       }),
     },
@@ -42,7 +51,7 @@ vi.mock("@/services/emailActions", () => ({
   spamThread: vi.fn(() => Promise.resolve({ success: true })),
   addThreadLabel: vi.fn(() => Promise.resolve({ success: true })),
   removeThreadLabel: vi.fn(() => Promise.resolve({ success: true })),
-  moveThread: vi.fn(() => Promise.resolve({ success: true })),
+  moveImapThread: vi.fn(() => Promise.resolve({ success: true })),
 }));
 
 vi.mock("@/hooks/useRouteNavigation", () => ({
@@ -61,7 +70,8 @@ vi.mock("react-transition-group", () => ({
   },
 }));
 
-import { archiveThread, trashThread, spamThread, addThreadLabel, removeThreadLabel } from "@/services/emailActions";
+import { UndoGroup } from "@/services/undo";
+import { archiveThread, trashThread, spamThread, addThreadLabel, removeThreadLabel, moveImapThread } from "@/services/emailActions";
 
 const defaultProps = {
   isOpen: true,
@@ -71,7 +81,11 @@ const defaultProps = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockProvider.current = "gmail_api";
 });
+
+/** Every move can be taken back */
+const UNDO = expect.any(UndoGroup);
 
 describe("MoveToFolderDialog", () => {
   it("renders system destinations and user labels when open", () => {
@@ -84,6 +98,13 @@ describe("MoveToFolderDialog", () => {
     expect(screen.getByText("Work")).toBeInTheDocument();
     expect(screen.getByText("Personal")).toBeInTheDocument();
     expect(screen.getByText("Finance")).toBeInTheDocument();
+  });
+
+  it("offers the labels of the thread's own account, not the active one", () => {
+    render(<MoveToFolderDialog {...defaultProps} threadIds={["thread-2"]} />);
+
+    expect(screen.getByText("Holidays")).toBeInTheDocument();
+    expect(screen.queryByText("Work")).not.toBeInTheDocument();
   });
 
   it("does not render when isOpen is false", () => {
@@ -118,7 +139,7 @@ describe("MoveToFolderDialog", () => {
     fireEvent.click(screen.getByText("Archive"));
 
     expect(defaultProps.onClose).toHaveBeenCalled();
-    expect(archiveThread).toHaveBeenCalledWith("acc-1", "thread-1", []);
+    expect(archiveThread).toHaveBeenCalledWith("acc-1", "thread-1", [], UNDO);
   });
 
   it("calls trashThread when Trash is selected", async () => {
@@ -127,7 +148,7 @@ describe("MoveToFolderDialog", () => {
     fireEvent.click(screen.getByText("Trash"));
 
     expect(defaultProps.onClose).toHaveBeenCalled();
-    expect(trashThread).toHaveBeenCalledWith("acc-1", "thread-1", []);
+    expect(trashThread).toHaveBeenCalledWith("acc-1", "thread-1", [], UNDO);
   });
 
   it("calls spamThread when Spam is selected", async () => {
@@ -136,7 +157,7 @@ describe("MoveToFolderDialog", () => {
     fireEvent.click(screen.getByText("Spam"));
 
     expect(defaultProps.onClose).toHaveBeenCalled();
-    expect(spamThread).toHaveBeenCalledWith("acc-1", "thread-1", [], true);
+    expect(spamThread).toHaveBeenCalledWith("acc-1", "thread-1", [], true, UNDO);
   });
 
   it("calls addThreadLabel + removeThreadLabel for Gmail label selection", async () => {
@@ -145,10 +166,10 @@ describe("MoveToFolderDialog", () => {
     fireEvent.click(screen.getByText("Work"));
 
     expect(defaultProps.onClose).toHaveBeenCalled();
-    expect(addThreadLabel).toHaveBeenCalledWith("acc-1", "thread-1", "label-1");
+    expect(addThreadLabel).toHaveBeenCalledWith("acc-1", "thread-1", "label-1", UNDO);
     // removeThreadLabel is called after addThreadLabel resolves — wait for microtasks
     await vi.waitFor(() => {
-      expect(removeThreadLabel).toHaveBeenCalledWith("acc-1", "thread-1", "INBOX");
+      expect(removeThreadLabel).toHaveBeenCalledWith("acc-1", "thread-1", "INBOX", UNDO);
     });
   });
 
@@ -158,7 +179,19 @@ describe("MoveToFolderDialog", () => {
     fireEvent.click(screen.getByText("Inbox"));
 
     expect(defaultProps.onClose).toHaveBeenCalled();
-    expect(addThreadLabel).toHaveBeenCalledWith("acc-1", "thread-1", "INBOX");
+    expect(addThreadLabel).toHaveBeenCalledWith("acc-1", "thread-1", "INBOX", UNDO);
+  });
+
+  it("moves on IMAP instead of labelling", async () => {
+    mockProvider.current = "imap";
+    render(<MoveToFolderDialog {...defaultProps} />);
+
+    fireEvent.click(screen.getByText("Work"));
+
+    await vi.waitFor(() => {
+      expect(moveImapThread).toHaveBeenCalledWith("acc-1", "thread-1", [], "label-1", undefined, UNDO);
+    });
+    expect(addThreadLabel).not.toHaveBeenCalled();
   });
 
   it("closes on Escape key", () => {
@@ -180,7 +213,7 @@ describe("MoveToFolderDialog", () => {
     fireEvent.keyDown(input, { key: "Enter" });
 
     expect(defaultProps.onClose).toHaveBeenCalled();
-    expect(archiveThread).toHaveBeenCalledWith("acc-1", "thread-1", []);
+    expect(archiveThread).toHaveBeenCalledWith("acc-1", "thread-1", [], UNDO);
   });
 
   it("handles multiple threadIds", async () => {
@@ -191,8 +224,8 @@ describe("MoveToFolderDialog", () => {
     await vi.waitFor(() => {
       expect(archiveThread).toHaveBeenCalledTimes(2);
     });
-    expect(archiveThread).toHaveBeenCalledWith("acc-1", "thread-1", []);
-    expect(archiveThread).toHaveBeenCalledWith("acc-1", "thread-2", []);
+    expect(archiveThread).toHaveBeenCalledWith("acc-1", "thread-1", [], UNDO);
+    expect(archiveThread).toHaveBeenCalledWith("acc-2", "thread-2", [], UNDO);
   });
 
   it("closes when clicking the backdrop", () => {

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const mockInvoke = vi.fn(() => Promise.resolve());
 const listeners = new Map<string, (event: { payload: unknown }) => void>();
@@ -6,15 +6,11 @@ const mockListen = vi.fn((name: string, handler: (event: { payload: unknown }) =
   listeners.set(name, handler);
   return Promise.resolve(() => listeners.delete(name));
 });
-const settings = new Map<string, string>();
 let accounts: Record<string, unknown>[] = [];
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => mockInvoke(...a) }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: (name: string, handler: (event: { payload: unknown }) => void) => mockListen(name, handler),
-}));
-vi.mock("@/services/db/settings", () => ({
-  getSetting: (k: string) => Promise.resolve(settings.get(k) ?? null),
 }));
 vi.mock("@/services/db/accounts", () => ({ getAllAccounts: () => Promise.resolve(accounts) }));
 vi.mock("@/services/oauth/oauthTokenManager", () => ({
@@ -38,7 +34,6 @@ const imap = { id: "i1", email: "b@host.tld", provider: "imap", auth_method: "pa
 describe("startIdleWatchers", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
-    settings.clear();
     accounts = [];
     await stopIdleWatchers();
     vi.clearAllMocks();
@@ -82,13 +77,6 @@ describe("startIdleWatchers", () => {
     });
   });
 
-  it("does nothing at all when the setting is off", async () => {
-    settings.set("imap_idle", "false");
-    accounts = [gmail];
-    await startIdleWatchers();
-    expect(mockInvoke).not.toHaveBeenCalledWith("imap_start_idle", expect.anything());
-  });
-
   it("skips a disabled account", async () => {
     accounts = [{ ...gmail, is_active: 0 }];
     await startIdleWatchers();
@@ -118,7 +106,6 @@ import { useIdleStatusStore } from "@/stores/idleStatusStore";
 describe("startIdleWatchers - what it tells the status store", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
-    settings.clear();
     accounts = [];
     await stopIdleWatchers();
     vi.clearAllMocks();
@@ -171,7 +158,6 @@ describe("recovering from a stopped watcher", () => {
   beforeEach(async () => {
     vi.useRealTimers();
     vi.clearAllMocks();
-    settings.clear();
     accounts = [];
     await stopIdleWatchers();
     vi.clearAllMocks();
@@ -246,10 +232,50 @@ describe("recovering from a stopped watcher", () => {
   });
 });
 
+describe("answering the doorbell", () => {
+  const synced = vi.fn((e: Event) => (e as CustomEvent<{ accountId: string }>).detail.accountId);
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    await stopIdleWatchers();
+    synced.mockClear();
+    mockWorkerOwnsSync.mockReturnValue(false);
+    accounts = [gmail];
+    window.addEventListener("sndmail-idle-sync", synced);
+    await startIdleWatchers();
+  });
+
+  afterEach(() => {
+    window.removeEventListener("sndmail-idle-sync", synced);
+    vi.useRealTimers();
+  });
+
+  const ring = () => listeners.get("sndmail-idle-activity")?.({ payload: { account_id: "g1" } });
+
+  it("syncs at once and looks again, so nothing rung in between is lost", async () => {
+    ring();
+    expect(synced).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    ring();
+    expect(synced).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(synced).toHaveBeenCalledTimes(2);
+
+    // and then it is quiet: no timer keeps asking
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(synced).toHaveBeenCalledTimes(2);
+  });
+
+  it("catches up whenever the connection comes back", () => {
+    listeners.get("sndmail-idle-status")?.({ payload: { account_id: "g1", state: "connected" } });
+    expect(synced).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("reconnectAccount", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
-    settings.clear();
     accounts = [];
     await stopIdleWatchers();
     vi.clearAllMocks();

@@ -9,6 +9,8 @@ export interface EmailAttachment {
 
 export interface EmailDraft {
   from: string;
+  /** Display name of the sender, put next to the address in From. */
+  fromName?: string | null;
   to: string[];
   cc?: string[];
   bcc?: string[];
@@ -70,6 +72,83 @@ export function encodeMimeHeader(value: string): string {
     .join("\r\n ");
 }
 
+/** RFC 2045 quoted-printable: UTF-8, CRLF line ends, lines of at most 76. */
+function encodeQuotedPrintable(text: string): string {
+  const encoder = new TextEncoder();
+  return text
+    .split(/\r\n|\r|\n/)
+    .map((line) => {
+      const bytes = encoder.encode(line);
+      let done = "";
+      let current = "";
+      bytes.forEach((byte, i) => {
+        const isBlank = byte === 32 || byte === 9;
+        const literal =
+          (byte >= 33 && byte <= 126 && byte !== 61) || (isBlank && i < bytes.length - 1);
+        const token = literal
+          ? String.fromCharCode(byte)
+          : `=${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+        // One column is left for the "=" of a soft break
+        if (current.length + token.length > 75) {
+          done += `${current}=\r\n`;
+          current = "";
+        }
+        current += token;
+      });
+      return done + current;
+    })
+    .join("\r\n");
+}
+
+/** Fold a header at its spaces, keeping lines near the recommended 78. */
+function foldHeader(header: string): string {
+  return header
+    .split("\r\n")
+    .map((line) => {
+      let done = "";
+      let current = "";
+      for (const token of line.split(/(?= )/)) {
+        if (current && !current.endsWith(":") && current.length + token.length > 78 && token.trim()) {
+          done += `${current}\r\n`;
+          current = token;
+        } else {
+          current += token;
+        }
+      }
+      return done + current;
+    })
+    .join("\r\n");
+}
+
+function formatSender(address: string, name?: string | null): string {
+  const clean = name?.replace(/[\r\n]+/g, " ").trim();
+  if (!clean || clean === address) return address;
+  if (!/^[\x20-\x7e]*$/.test(clean)) return `${encodeMimeHeader(clean)} <${address}>`;
+  const isAtomText = /^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~ ]*$/.test(clean) && !clean.includes("=?");
+  return `${isAtomText ? clean : `"${clean.replace(/[\\"]/g, "\\$&")}"`} <${address}>`;
+}
+
+function attachmentHeaders({ filename, mimeType }: EmailAttachment): string[] {
+  const fallback = filename.replace(/[^\x20-\x7e]|["\\]/g, "_");
+  if (fallback === filename) {
+    return [
+      `Content-Type: ${mimeType}; name="${filename}"`,
+      "Content-Transfer-Encoding: base64",
+      `Content-Disposition: attachment; filename="${filename}"`,
+    ];
+  }
+  const extended = encodeURIComponent(filename).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  // filename* goes first: our own parser (mail-parser) takes the first it sees
+  return [
+    `Content-Type: ${mimeType};\r\n name="${fallback}"`,
+    "Content-Transfer-Encoding: base64",
+    `Content-Disposition: attachment;\r\n filename*=UTF-8''${extended};\r\n filename="${fallback}"`,
+  ];
+}
+
 function htmlToPlainText(html: string): string {
   return html
     .replace(/<br\s*\/?>/gi, "\n")
@@ -88,16 +167,16 @@ function buildAlternativePart(boundary: string, htmlBody: string): string[] {
 
   lines.push(`--${boundary}`);
   lines.push("Content-Type: text/plain; charset=UTF-8");
-  lines.push("Content-Transfer-Encoding: 8bit");
+  lines.push("Content-Transfer-Encoding: quoted-printable");
   lines.push("");
-  lines.push(textContent);
+  lines.push(encodeQuotedPrintable(textContent));
   lines.push("");
 
   lines.push(`--${boundary}`);
   lines.push("Content-Type: text/html; charset=UTF-8");
-  lines.push("Content-Transfer-Encoding: 8bit");
+  lines.push("Content-Transfer-Encoding: quoted-printable");
   lines.push("");
-  lines.push(htmlBody);
+  lines.push(encodeQuotedPrintable(htmlBody));
   lines.push("");
 
   lines.push(`--${boundary}--`);
@@ -140,27 +219,27 @@ function generateMessageId(from: string): string {
 export function buildRawEmail(draft: EmailDraft): string {
   const messageId = generateMessageId(draft.from);
   const lines: string[] = [
-    `From: ${draft.from}`,
-    `To: ${draft.to.join(", ")}`,
+    foldHeader(`From: ${formatSender(draft.from, draft.fromName)}`),
+    foldHeader(`To: ${draft.to.join(", ")}`),
   ];
 
   if (draft.cc && draft.cc.length > 0) {
-    lines.push(`Cc: ${draft.cc.join(", ")}`);
+    lines.push(foldHeader(`Cc: ${draft.cc.join(", ")}`));
   }
   if (draft.bcc && draft.bcc.length > 0) {
-    lines.push(`Bcc: ${draft.bcc.join(", ")}`);
+    lines.push(foldHeader(`Bcc: ${draft.bcc.join(", ")}`));
   }
 
   lines.push(`Date: ${new Date().toUTCString()}`);
   lines.push(`Message-ID: ${messageId}`);
-  lines.push(`Subject: ${encodeMimeHeader(draft.subject)}`);
+  lines.push(foldHeader(`Subject: ${encodeMimeHeader(draft.subject)}`));
   lines.push(`MIME-Version: 1.0`);
 
   if (draft.inReplyTo) {
-    lines.push(`In-Reply-To: ${draft.inReplyTo}`);
+    lines.push(foldHeader(`In-Reply-To: ${draft.inReplyTo}`));
   }
   if (draft.references) {
-    lines.push(`References: ${draft.references}`);
+    lines.push(foldHeader(`References: ${draft.references}`));
   }
   if (draft.requestReadReceipt) {
     lines.push(`Disposition-Notification-To: ${draft.from}`);
@@ -218,9 +297,7 @@ export function buildRawEmail(draft: EmailDraft): string {
       // Attachment parts
       for (const att of draft.attachments!) {
         lines.push(`--${mixedBoundary}`);
-        lines.push(`Content-Type: ${att.mimeType}; name="${att.filename}"`);
-        lines.push("Content-Transfer-Encoding: base64");
-        lines.push(`Content-Disposition: attachment; filename="${att.filename}"`);
+        lines.push(...attachmentHeaders(att));
         lines.push("");
         const raw = att.content;
         for (let i = 0; i < raw.length; i += 76) {
@@ -238,4 +315,50 @@ export function buildRawEmail(draft: EmailDraft): string {
   }
 
   return base64UrlEncode(lines.join("\r\n"));
+}
+
+function decodeEncodedWords(value: string): string {
+  return value
+    .replace(/(\?=)\s+(?==\?)/g, "$1")
+    .replace(/=\?UTF-8\?B\?([^?]*)\?=/gi, (_match, data: string) =>
+      new TextDecoder().decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0))),
+    );
+}
+
+function decodeQuotedPrintable(value: string): string {
+  return value
+    .replace(/=\r\n/g, "")
+    .replace(/(?:=[0-9A-F]{2})+/g, (run) =>
+      new TextDecoder().decode(
+        Uint8Array.from(run.slice(1).split("="), (hex) => parseInt(hex, 16)),
+      ),
+    );
+}
+
+/**
+ * Read back a message made by `buildRawEmail`, already base64url decoded, for
+ * whoever stores a local copy of what was sent. Not a general MIME parser.
+ */
+export function readBuiltEmail(raw: string) {
+  const headers = raw.slice(0, raw.indexOf("\r\n\r\n")).replace(/\r\n(?=[ \t])/g, "");
+  const header = (name: string) =>
+    headers.match(new RegExp(`^${name}: (.*)$`, "m"))?.[1]?.trim() ?? null;
+  const part = (type: string) => {
+    const body = raw.match(
+      new RegExp(`Content-Type: ${type}; charset=UTF-8\r\n[^\r]*\r\n\r\n([\\s\\S]*?)\r\n\r\n--`),
+    )?.[1];
+    return body === undefined ? null : decodeQuotedPrintable(body);
+  };
+
+  const from = header("From") ?? "";
+  const named = from.match(/^(.*?)\s*<([^<>]+)>$/);
+  const name = named?.[1]?.replace(/^"(.*)"$/, "$1").replace(/\\(.)/g, "$1");
+  const subject = header("Subject");
+  return {
+    fromName: name ? decodeEncodedWords(name) : null,
+    fromAddress: named?.[2] ?? from,
+    subject: subject === null ? null : decodeEncodedWords(subject),
+    bodyText: part("text/plain"),
+    bodyHtml: part("text/html"),
+  };
 }

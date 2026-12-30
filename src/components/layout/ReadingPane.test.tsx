@@ -7,6 +7,7 @@ const route = vi.hoisted(() => ({ id: "broken", accountId: null as string | null
 vi.mock("@/hooks/useRouteNavigation", () => ({
   useSelectedThreadId: () => route.id,
   useLinkedAccountId: () => route.accountId,
+  usePeopleParam: () => "",
 }));
 vi.mock("../email/ThreadView", () => ({
   ThreadView: ({ thread }: { thread: Thread }) => {
@@ -29,7 +30,7 @@ it("shows the details column by default when no conversation is selected", () =>
   useUIStore.setState({ contactSidebarVisible: true });
   render(<ReadingPane />);
   expect(screen.getByText("Details")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Hide details" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Hide side panel" })).toBeInTheDocument();
 });
 
 it("resizes the details pane with keyboard controls", () => {

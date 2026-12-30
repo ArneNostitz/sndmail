@@ -21,12 +21,8 @@ fn main() {
         println!("bundle_id={}", bundle.bundleIdentifier().map(|id| id.to_string()).unwrap_or_default());
         return;
     }
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-
-    let main_thread = MainThreadMarker::new().expect("worker main thread marker unavailable");
-    let application = NSApplication::sharedApplication(main_thread);
-    let _ = application.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+    // First, so that mail does not wait for AppKit, which can take seconds to
+    // come up on a busy Mac
     std::thread::Builder::new().name("sndmail-worker-runtime".into()).spawn(move || {
         let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
             .map_err(|error| format!("worker runtime: {error}"))
@@ -37,6 +33,13 @@ fn main() {
         }
         std::process::exit(0);
     }).expect("cannot start worker runtime");
+
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+
+    let main_thread = MainThreadMarker::new().expect("worker main thread marker unavailable");
+    let application = NSApplication::sharedApplication(main_thread);
+    let _ = application.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
     application.run();
 }
 

@@ -54,7 +54,24 @@ describe("useThreadSummary", () => {
     const { result } = renderSummary();
 
     await waitFor(() => expect(result.current.summary).toBe("Ever so slightly stale"));
-    expect(getAiCache).toHaveBeenCalledWith("acc1", "t1", "summary");
+    expect(getAiCache).toHaveBeenCalledWith("acc1", "t1", "summary", "2:m2");
+    expect(summarizeThread).not.toHaveBeenCalled();
+  });
+
+  it("drops the summary when a new message arrives", async () => {
+    vi.mocked(getAiCache).mockImplementation(async (_a, _t, _type, basis) =>
+      basis === "2:m2" ? "Before the reply" : null,
+    );
+    const { result, rerender } = renderHook(
+      (props: { messages: DbMessage[] }) =>
+        useThreadSummary({ threadId: "t1", accountId: "acc1", messages: props.messages }),
+      { initialProps: { messages } },
+    );
+    await waitFor(() => expect(result.current.summary).toBe("Before the reply"));
+
+    rerender({ messages: [...messages, { id: "m3" } as unknown as DbMessage] });
+
+    await waitFor(() => expect(result.current.summary).toBeNull());
     expect(summarizeThread).not.toHaveBeenCalled();
   });
 

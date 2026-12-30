@@ -93,7 +93,8 @@ pub fn notification_native_available() -> bool {
 }
 
 /// Ask macOS for permission. The first call shows the system prompt; later
-/// calls answer from the stored decision.
+/// calls answer from the stored decision. `false` means the user has
+/// notifications switched off; an error means that asking itself failed.
 #[tauri::command]
 pub async fn notification_native_request_permission() -> Result<bool, String> {
     imp::request_permission().await
@@ -184,7 +185,7 @@ mod imp {
         NSArray, NSBundle, NSDictionary, NSError, NSObject, NSObjectProtocol, NSSet, NSString,
     };
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
+        UNAuthorizationOptions, UNErrorCode, UNMutableNotificationContent, UNNotification,
         UNNotificationAction as UNAction, UNNotificationActionOptions, UNNotificationCategory,
         UNNotificationCategoryOptions, UNNotificationDefaultActionIdentifier,
         UNNotificationDismissActionIdentifier, UNNotificationPresentationOptions,
@@ -313,6 +314,12 @@ mod imp {
         let handler = RcBlock::new(move |granted: Bool, error: *mut NSError| {
             let outcome = if error.is_null() {
                 Ok(granted.as_bool())
+            } else if is_not_allowed(error) {
+                // How macOS answers every request once the user has switched
+                // notifications off: their choice, not a failure. An unsigned
+                // build gets the same error and is treated the same way.
+                log::info!("Notifications are switched off for this app in macOS");
+                Ok(false)
             } else {
                 Err(describe(error))
             };
@@ -489,6 +496,13 @@ mod imp {
         let value = info.objectForKey(key)?;
         let text = value.downcast_ref::<NSString>()?.to_string();
         serde_json::from_str(&text).ok()
+    }
+
+    fn is_not_allowed(error: *mut NSError) -> bool {
+        // SAFETY: the centre hands a live NSError for the duration of the block
+        let error = unsafe { &*error };
+        error.domain().to_string() == "UNErrorDomain"
+            && error.code() == UNErrorCode::NotificationsNotAllowed.0
     }
 
     fn describe(error: *mut NSError) -> String {

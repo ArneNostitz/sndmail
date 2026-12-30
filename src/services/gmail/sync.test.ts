@@ -11,6 +11,10 @@ vi.mock("../db/threads", () => ({
 vi.mock("../db/messages", () => ({
   upsertMessage: vi.fn(),
 }));
+vi.mock("../db/trashedMessages", () => ({
+  binMessages: vi.fn(),
+  clearBinnedMessages: vi.fn(),
+}));
 vi.mock("../db/attachments", () => ({
   upsertAttachment: vi.fn(),
 }));
@@ -45,7 +49,7 @@ vi.mock("@/services/gmail/sentPrune", () => ({
 }));
 vi.mock("@/services/threading/threadLinker", () => ({
   linkSplitThreads: vi.fn(() => Promise.resolve(0)),
-  linkThreadsBySubject: vi.fn(() => Promise.resolve(0)),
+  linkThreadsByPeople: vi.fn(() => Promise.resolve(0)),
 }));
 vi.mock("@/services/ai/categorizationManager", () => ({
   categorizeNewThreads: vi.fn(),

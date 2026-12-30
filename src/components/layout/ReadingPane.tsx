@@ -1,16 +1,18 @@
 import { ThreadView } from "../email/ThreadView";
 import { useThreadStore } from "@/stores/threadStore";
-import { useLinkedAccountId, useSelectedThreadId } from "@/hooks/useRouteNavigation";
+import { PeopleThread } from "../email/PeopleThread";
+import { useLinkedAccountId, usePeopleParam, useSelectedThreadId } from "@/hooks/useRouteNavigation";
 import { EmptyState } from "../ui/EmptyState";
 import { ReadingPaneIllustration } from "../ui/illustrations";
 import { ErrorBoundary } from "../ui/ErrorBoundary";
 import { useUIStore } from "@/stores/uiStore";
-import { DetailsPlaceholder } from "../email/ContactSidebar";
+import { DetailsPanel } from "../email/DetailsPanel";
 import { ResizableDetailsPane } from "./ResizableDetailsPane";
 
 export function ReadingPane() {
   const contactSidebarVisible = useUIStore((s) => s.contactSidebarVisible);
   const toggleContactSidebar = useUIStore((s) => s.toggleContactSidebar);
+  const people = usePeopleParam();
   const selectedThreadId = useSelectedThreadId();
   const linkedAccountId = useLinkedAccountId();
   // Falls back to the detached cache so a thread opened from the contact
@@ -23,6 +25,16 @@ export function ReadingPane() {
     return listed?.accountId === linkedAccountId ? listed : cached?.accountId === linkedAccountId ? cached : null;
   });
 
+  if (people) {
+    return (
+      <div className="flex flex-1 min-w-0 bg-bg-primary overflow-hidden">
+        <ErrorBoundary key={people} name="PeopleThread">
+          <PeopleThread people={people} />
+        </ErrorBoundary>
+      </div>
+    );
+  }
+
   if (!selectedThread) {
     return (
       <div className="@container relative flex flex-1 min-w-0 bg-bg-primary">
@@ -31,7 +43,9 @@ export function ReadingPane() {
         </div>
         {contactSidebarVisible && (
           <ResizableDetailsPane>
-            <DetailsPlaceholder onClose={toggleContactSidebar} />
+            <DetailsPanel onClose={toggleContactSidebar}>
+              <p className="px-3 py-4 text-xs leading-5 text-text-tertiary">Select an email to see its tasks, files and contact.</p>
+            </DetailsPanel>
           </ResizableDetailsPane>
         )}
       </div>

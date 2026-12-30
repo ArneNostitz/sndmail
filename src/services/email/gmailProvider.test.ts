@@ -191,17 +191,12 @@ describe("GmailApiProvider", () => {
   });
 
   describe("trash", () => {
-    it("calls modifyThread adding TRASH and removing INBOX", async () => {
-      vi.mocked(mockClient.modifyThread).mockResolvedValue({
-        id: "thread-1",
-        historyId: "123",
-        messages: [],
-      });
-
+    it("moves only the named messages to Trash, never the thread", async () => {
       await provider.trash("thread-1", ["msg-1"]);
 
-      expect(mockClient.modifyThread).toHaveBeenCalledWith(
-        "thread-1",
+      expect(mockClient.modifyThread).not.toHaveBeenCalled();
+      expect(mockClient.modifyMessages).toHaveBeenCalledWith(
+        ["msg-1"],
         ["TRASH"],
         ["INBOX"],
       );
@@ -209,12 +204,20 @@ describe("GmailApiProvider", () => {
   });
 
   describe("permanentDelete", () => {
-    it("calls deleteThread", async () => {
-      vi.mocked(mockClient.deleteThread).mockResolvedValue(undefined);
+    it("deletes only named messages that Gmail says are in Trash", async () => {
+      vi.mocked(mockClient.getThread).mockResolvedValue({
+        id: "thread-1",
+        historyId: "123",
+        messages: [
+          { id: "binned", labelIds: ["TRASH"] },
+          { id: "restored", labelIds: ["INBOX"] },
+          { id: "not-asked-for", labelIds: ["TRASH"] },
+        ],
+      } as never);
 
-      await provider.permanentDelete("thread-1", ["msg-1"]);
+      await provider.permanentDelete("thread-1", ["binned", "restored"]);
 
-      expect(mockClient.deleteThread).toHaveBeenCalledWith("thread-1");
+      expect(mockClient.deleteMessages).toHaveBeenCalledWith(["binned"]);
     });
   });
 

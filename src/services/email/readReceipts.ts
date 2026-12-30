@@ -7,6 +7,7 @@
  * governed by the `read_receipt_response` setting: "ask" (default) shows a
  * banner, "always" answers automatically, "never" suppresses the prompt.
  */
+import { isSentByMe } from "@/services/accounts/sentByMe";
 import { base64UrlEncode, encodeMimeHeader } from "@/utils/emailBuilder";
 import type { ParsedMessage } from "@/services/gmail/messageParser";
 import type { DbMessage } from "@/services/db/messages";
@@ -57,17 +58,14 @@ export function isReceiptAddressSuspicious(
 export function needsReadReceipt(
   message: Pick<
     DbMessage,
-    "disposition_notification_to" | "read_receipt_status" | "from_address"
+    "disposition_notification_to" | "read_receipt_status" | "from_address" | "sent_by_me"
   >,
   ownAddresses: ReadonlySet<string>,
 ): boolean {
   if (!message.disposition_notification_to) return false;
   if (message.read_receipt_status) return false;
   if (!parseReceiptAddress(message.disposition_notification_to)) return false;
-  if (message.from_address && ownAddresses.has(message.from_address.toLowerCase())) {
-    return false;
-  }
-  return true;
+  return !isSentByMe(message, ownAddresses);
 }
 
 export interface MdnOptions {

@@ -1,12 +1,13 @@
 import { useState, useEffect } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Paperclip, Download } from "lucide-react";
+import { Download } from "lucide-react";
 import { getAttachmentsForThread, type DbAttachment } from "@/services/db/attachments";
 import {
   quickLookAttachments,
   saveAttachmentToFolder,
 } from "@/services/attachments/attachmentActions";
 import { formatFileSize, getFileIcon } from "@/utils/fileTypeHelpers";
+import { DetailsSection } from "./DetailsSection";
 import { AttachmentPreview, AttachmentSaveButton, attachmentRef } from "./AttachmentList";
 
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -107,12 +108,7 @@ export function ThreadFilesSection({ accountId, threadId }: ThreadFilesSectionPr
   };
 
   return (
-    <div className="mb-4">
-      <div className="flex items-center justify-between mb-2">
-        <h4 className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-text-tertiary">
-          <Paperclip size={11} />
-          Files in this thread
-        </h4>
+    <DetailsSection id="files" title="Files in this thread" count={files.length} action={
         <Tooltip content="Save all files to a folder"><button
           onClick={handleSaveAll}
           disabled={saveState.phase === "saving"}
@@ -128,8 +124,8 @@ export function ThreadFilesSection({ accountId, threadId }: ThreadFilesSectionPr
                 ? "Failed — retry"
                 : "Save all"}
         </button></Tooltip>
-      </div>
-      <div className="space-y-1">
+    }>
+      <div className="-mx-2">
         {files.map((att) => (
           <div
             key={att.id}
@@ -165,6 +161,6 @@ export function ThreadFilesSection({ accountId, threadId }: ThreadFilesSectionPr
           onClose={() => setPreviewIndex(null)}
         />
       )}
-    </div>
+    </DetailsSection>
   );
 }

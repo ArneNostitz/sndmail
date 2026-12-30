@@ -19,6 +19,8 @@ export function TaskQuickAdd({ onAdd, placeholder = "Add a task..." }: TaskQuick
       await onAdd(trimmed);
       setValue("");
       inputRef.current?.focus();
+    } catch {
+      // Reported by the caller; the text stays so it can be tried again
     } finally {
       setIsAdding(false);
     }
@@ -30,6 +32,8 @@ export function TaskQuickAdd({ onAdd, placeholder = "Add a task..." }: TaskQuick
       <input
         ref={inputRef}
         type="text"
+        data-task-quick-add=""
+        aria-label={placeholder}
         value={value}
         onChange={(e) => setValue(e.target.value)}
         disabled={isAdding}
@@ -40,7 +44,7 @@ export function TaskQuickAdd({ onAdd, placeholder = "Add a task..." }: TaskQuick
           }
         }}
         placeholder={placeholder}
-        className="flex-1 bg-transparent text-sm text-text-primary placeholder:text-text-tertiary outline-none disabled:opacity-60"
+        className="min-w-0 flex-1 bg-transparent text-sm text-text-primary placeholder:text-text-tertiary outline-none disabled:opacity-60"
       />
     </div>
   );

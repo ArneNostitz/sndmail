@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { ThreadCard } from "./ThreadCard";
 import type { Thread } from "@/stores/threadStore";
+import { TRASH_NOTE, trashSomeNote, type RowNote } from "@/utils/rowNote";
 
 vi.mock("@dnd-kit/core", () => ({
   useDraggable: () => ({
@@ -12,16 +13,23 @@ vi.mock("@dnd-kit/core", () => ({
   }),
 }));
 
+let selected = new Set<string>();
+const { toggleThreadSelection, clearMultiSelect } = vi.hoisted(() => ({
+  toggleThreadSelection: vi.fn(),
+  clearMultiSelect: vi.fn(),
+}));
+
 vi.mock("@/stores/threadStore", () => ({
   useThreadStore: Object.assign(
     (selector: (s: Record<string, unknown>) => unknown) =>
       selector({
-        selectedThreadIds: new Set(),
-        removingThreadIds: new Set(),
-        toggleThreadSelection: vi.fn(),
+        selectedThreadIds: selected,
+        removingThreadIds: removing,
+        rowNotes: notes,
+        toggleThreadSelection,
         selectThreadRange: vi.fn(),
       }),
-    { getState: () => ({ selectedThreadIds: new Set() }) },
+    { getState: () => ({ selectedThreadIds: selected, clearMultiSelect }) },
   ),
 }));
 
@@ -48,10 +56,21 @@ vi.mock("@/hooks/useRouteNavigation", () => ({
 }));
 
 let activeLabel = "inbox";
+let removing = new Set<string>();
+let notes = new Map<string, RowNote>();
 
-vi.mock("@/stores/labelStore", () => ({
+vi.mock("@/stores/labelStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/labelStore")>()),
   useLabelStore: (selector: (s: Record<string, unknown>) => unknown) =>
-    selector({ labels: [{ id: "Label_1", name: "Receipts" }] }),
+    selector({ labelsByAccount: {
+      a1: [
+        { id: "Label_1", name: "Receipts", type: "user" },
+        { id: "Label_2", name: "Work/Travel", type: "user" },
+        { id: "Label_3", name: "Third", type: "user" },
+        { id: "all-mail", name: "All Mail", type: "system" },
+      ],
+      a2: [{ id: "Label_1", name: "Holidays", type: "user" }],
+    } }),
 }));
 
 function makeThread(overrides: Partial<Thread> = {}): Thread {
@@ -202,11 +221,15 @@ describe("ThreadCard - who spoke last", () => {
       expect(tag.className).toContain("text-text-secondary");
     });
 
-    it("names the user label a hit is filed under", () => {
-      render(
-        <ThreadCard thread={makeThread({ labelIds: ["Label_1"] })} isSelected={false} onClick={onClick} showFolder />,
-      );
-      expect(screen.getByTestId("thread-folder")).toHaveTextContent("Receipts");
+    it("says Archive in search, but not in All Mail or next to a label", () => {
+      const card = (labelIds: string[]) => <ThreadCard thread={makeThread({ labelIds })} isSelected={false} onClick={onClick} showFolder />;
+      const { rerender } = render(card([]));
+      expect(screen.getByTestId("thread-folder")).toHaveTextContent("Archive");
+      rerender(card(["Label_1"]));
+      expect(screen.queryByTestId("thread-folder")).not.toBeInTheDocument();
+      activeLabel = "all";
+      rerender(card([]));
+      expect(screen.queryByTestId("thread-folder")).not.toBeInTheDocument();
     });
 
     it("does not add a redundant Inbox pill", () => {
@@ -215,5 +238,63 @@ describe("ThreadCard - who spoke last", () => {
       );
       expect(screen.queryByTestId("thread-folder")).not.toBeInTheDocument();
     });
+  });
+
+  describe("what is happening to the mail", () => {
+    afterEach(() => { removing = new Set(); notes = new Map(); });
+
+    it("says it on a row that is leaving", () => {
+      removing = new Set(["t1"]);
+      notes = new Map([["t1", TRASH_NOTE]]);
+      render(<ThreadCard thread={makeThread()} isSelected={false} onClick={onClick} />);
+      expect(screen.getByTestId("row-note")).toHaveTextContent("Moving to Trash");
+      expect(screen.getByRole("button")).toHaveClass("thread-exit-noted");
+    });
+
+    it("says it on a row that stays, without taking it away", () => {
+      notes = new Map([["t1", trashSomeNote(1)]]);
+      render(<ThreadCard thread={makeThread()} isSelected={false} onClick={onClick} />);
+      expect(screen.getByTestId("row-note")).toHaveTextContent("Moving 1 email to Trash");
+      expect(screen.getByRole("button")).not.toHaveClass("thread-exit-noted");
+    });
+  });
+
+  describe("label chips", () => {
+    beforeEach(() => { activeLabel = "inbox"; });
+    const chips = () => screen.queryAllByTestId("label-chip").map((el) => el.textContent);
+    const card = (overrides: Partial<Thread>) => render(<ThreadCard thread={makeThread(overrides)} isSelected={false} onClick={onClick} />);
+
+    it("shows user labels only, nested ones by their last part, and counts the rest", () => {
+      card({ labelIds: ["INBOX", "all-mail", "Label_1", "Label_2", "Label_3"] });
+      expect(chips()).toEqual(["Receipts", "Travel"]);
+      expect(screen.getByText("+1")).toBeInTheDocument();
+    });
+
+    it("leaves out the label being looked at", () => {
+      activeLabel = "Label_1";
+      card({ labelIds: ["Label_1", "Label_3"] });
+      expect(chips()).toEqual(["Third"]);
+    });
+
+    it("names a label by the email's own account", () => {
+      card({ accountId: "a2", labelIds: ["Label_1"] });
+      expect(chips()).toEqual(["Holidays"]);
+    });
+  });
+
+  it("drops the selection and opens the mail on a plain click", () => {
+    selected = new Set(["t1", "t2"]);
+    const onClick = vi.fn();
+    render(<ThreadCard thread={makeThread()} isSelected={false} onClick={onClick} />);
+
+    fireEvent.click(screen.getByRole("button"), { metaKey: true });
+    expect(toggleThreadSelection).toHaveBeenCalledWith("t1");
+    expect(onClick).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button"));
+    expect(clearMultiSelect).toHaveBeenCalledTimes(1);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(toggleThreadSelection).toHaveBeenCalledTimes(1);
+    selected = new Set();
   });
 });

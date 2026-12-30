@@ -703,6 +703,13 @@ export default function App() {
     }
   }, [colorTheme, theme]);
 
+  // The splash screen opens before the database does, so it reads the theme
+  // from here (public/splash-theme.js). Not before the saved one is restored:
+  // the default would overwrite it while the splash screen is reading.
+  useEffect(() => {
+    if (initialized) localStorage.setItem("theme", theme);
+  }, [initialized, theme]);
+
   const handleAddAccountSuccess = useCallback(async () => {
     setShowAddAccount(false);
     await refreshAfterAccountAdded();
